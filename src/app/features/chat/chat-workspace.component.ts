@@ -15,13 +15,7 @@ import { ChatPromptInputComponent } from './components/chat-prompt-input/chat-pr
     class: 'flex h-full min-h-0 flex-1 flex-col bg-background text-foreground',
   },
   template: `
-    <app-chat-header
-      [threadTitle]="store.activeThread().title"
-      [hasMessages]="store.activeThread().messages.length > 0"
-      (newChat)="onNewChat()"
-      (exportChat)="downloadTranscript()"
-      (clearChat)="store.clearActiveThread()"
-    />
+    <app-chat-header [threadTitle]="store.activeThread().title" />
 
     <app-chat-message-thread
       [messages]="store.activeThread().messages"

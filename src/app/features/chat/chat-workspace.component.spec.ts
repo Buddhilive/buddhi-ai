@@ -53,7 +53,13 @@ describe('ChatWorkspaceComponent', () => {
 
     expect(store.activeThreadId()).toBe(created.id);
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('app-chat-header')).toBeTruthy();
+    const header = compiled.querySelector('app-chat-header');
+    expect(header).toBeTruthy();
+    expect(header?.querySelector('app-mode-toggle')).toBeTruthy();
+    const headerText = header?.textContent ?? '';
+    expect(headerText).not.toContain('New chat');
+    expect(headerText).not.toContain('Export');
+    expect(headerText).not.toContain('Clear');
     expect(compiled.querySelector('app-chat-message-thread')).toBeTruthy();
     expect(compiled.querySelector('app-chat-prompt-input')).toBeTruthy();
   });

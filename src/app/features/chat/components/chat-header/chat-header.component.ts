@@ -1,11 +1,6 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import {
-  DownloadIcon,
-  LucideAngularModule,
-  MessageSquarePlusIcon,
-  RotateCcwIcon,
-} from 'lucide-angular';
+import { ModeToggleComponent } from '../../../../components/mode-toggle/mode-toggle.component';
 import {
   LkBreadcrumb,
   LkBreadcrumbItem,
@@ -14,7 +9,6 @@ import {
   LkBreadcrumbPage,
   LkBreadcrumbSeparator,
 } from '../../../../components/ui/breadcrumb';
-import { LkButton } from '../../../../components/ui/button';
 import { LkSeparator } from '../../../../components/ui/separator';
 import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
 
@@ -22,14 +16,13 @@ import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
   selector: 'app-chat-header',
   imports: [
     RouterLink,
-    LucideAngularModule,
+    ModeToggleComponent,
     LkBreadcrumb,
     LkBreadcrumbItem,
     LkBreadcrumbLink,
     LkBreadcrumbList,
     LkBreadcrumbPage,
     LkBreadcrumbSeparator,
-    LkButton,
     LkSeparator,
     LkSidebarTrigger,
   ],
@@ -55,54 +48,11 @@ import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
         </lk-breadcrumb>
       </div>
       <div class="ml-auto flex shrink-0 items-center gap-1.5">
-        <button
-          lkButton
-          variant="ghost"
-          size="sm"
-          type="button"
-          class="gap-1.5 whitespace-nowrap"
-          (click)="newChat.emit()"
-        >
-          <lucide-icon [img]="MessageSquarePlusIcon" class="size-3.5" aria-hidden="true" />
-          <span class="hidden sm:inline">New chat</span>
-        </button>
-        <button
-          lkButton
-          variant="ghost"
-          size="sm"
-          type="button"
-          class="gap-1.5 whitespace-nowrap"
-          [disabled]="!hasMessages()"
-          (click)="exportChat.emit()"
-        >
-          <lucide-icon [img]="DownloadIcon" class="size-3.5" aria-hidden="true" />
-          <span class="hidden md:inline">Export</span>
-        </button>
-        <button
-          lkButton
-          variant="ghost"
-          size="sm"
-          type="button"
-          class="gap-1.5 whitespace-nowrap text-muted-foreground hover:text-foreground"
-          [disabled]="!hasMessages()"
-          (click)="clearChat.emit()"
-        >
-          <lucide-icon [img]="RotateCcwIcon" class="size-3.5" aria-hidden="true" />
-          <span class="hidden md:inline">Clear</span>
-        </button>
+        <app-mode-toggle />
       </div>
     </header>
   `,
 })
 export class ChatHeaderComponent {
   readonly threadTitle = input.required<string>();
-  readonly hasMessages = input.required<boolean>();
-
-  readonly newChat = output<void>();
-  readonly exportChat = output<void>();
-  readonly clearChat = output<void>();
-
-  protected readonly MessageSquarePlusIcon = MessageSquarePlusIcon;
-  protected readonly DownloadIcon = DownloadIcon;
-  protected readonly RotateCcwIcon = RotateCcwIcon;
 }
