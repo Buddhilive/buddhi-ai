@@ -1,0 +1,92 @@
+import { InjectionToken } from '@angular/core';
+import type { ChatSubmitStatus } from '../../components/ui/prompt-input';
+
+export interface ChatModelOption {
+  readonly id: string;
+  readonly name: string;
+  readonly provider: 'google' | 'anthropic' | 'openai' | 'deepseek';
+  readonly group: string;
+  readonly summary: string;
+  readonly shortcut?: string;
+}
+
+export interface ChatSourceLink {
+  readonly title: string;
+  readonly href: string;
+}
+
+export interface ChatAttachmentItem {
+  readonly id: string;
+  readonly filename: string;
+  readonly mediaType: string;
+  readonly size: number;
+  readonly url?: string;
+}
+
+export interface ChatResponseBranch {
+  readonly id: string;
+  readonly reasoning?: string;
+  readonly reasoningDuration?: number;
+  readonly isReasoningStreaming?: boolean;
+  readonly sources: readonly ChatSourceLink[];
+  readonly content: string;
+  readonly isStreaming?: boolean;
+}
+
+export interface ChatMessage {
+  readonly id: string;
+  readonly role: 'user' | 'assistant';
+  readonly timestamp: string;
+  readonly content?: string;
+  readonly attachments?: readonly ChatAttachmentItem[];
+  readonly modelId?: string;
+  readonly activeBranchIndex?: number;
+  readonly branches?: readonly ChatResponseBranch[];
+  readonly feedback?: 'up' | 'down' | null;
+}
+
+export interface ChatThread {
+  readonly id: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly modelId: string;
+  readonly messages: readonly ChatMessage[];
+}
+
+export interface ChatSuggestionItem {
+  readonly label: string;
+  readonly prompt: string;
+}
+
+export interface ChatWorkspaceStatus {
+  readonly status: ChatSubmitStatus;
+}
+
+export interface ChatResponseRequest {
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly branchId: string;
+  readonly prompt: string;
+  readonly model: ChatModelOption;
+  readonly webSearch: boolean;
+  readonly attachmentNames: readonly string[];
+  readonly variantIndex: number;
+}
+
+export interface ChatResponseCallbacks {
+  readonly onStatusChange: (status: ChatSubmitStatus) => void;
+  readonly onPatchBranch: (updater: (branch: ChatResponseBranch) => ChatResponseBranch) => void;
+  readonly onComplete: () => void;
+}
+
+/**
+ * Abstraction for generating assistant responses so real on-device or API AI
+ * providers can replace the default mock provider without changing UI components.
+ */
+export interface ChatResponseProvider {
+  streamResponse(request: ChatResponseRequest, callbacks: ChatResponseCallbacks): () => void;
+}
+
+export const CHAT_RESPONSE_PROVIDER = new InjectionToken<ChatResponseProvider>(
+  'CHAT_RESPONSE_PROVIDER',
+);

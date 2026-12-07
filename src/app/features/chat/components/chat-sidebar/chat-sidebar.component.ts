@@ -1,0 +1,264 @@
+import { Component, input, output } from '@angular/core';
+import { RouterLink } from '@angular/router';
+import {
+  ChevronsUpDown,
+  Download,
+  MessageCircle,
+  MessageSquare,
+  MoreHorizontal,
+  Plus,
+  PlusCircle,
+  Trash2,
+} from 'lucide-angular';
+import { LkAvatar, LkAvatarFallback } from '../../../../components/ui/avatar';
+import {
+  LkDropdownMenuContent,
+  LkDropdownMenuItem,
+  LkDropdownMenuLabel,
+  LkDropdownMenuSeparator,
+  LkDropdownMenuShortcut,
+  LkDropdownMenuTrigger,
+} from '../../../../components/ui/dropdown-menu';
+import { LkIcon } from '../../../../components/ui/icon/icon';
+import {
+  LkSidebar,
+  LkSidebarContent,
+  LkSidebarFooter,
+  LkSidebarGroup,
+  LkSidebarGroupAction,
+  LkSidebarGroupLabel,
+  LkSidebarHeader,
+  LkSidebarMenu,
+  LkSidebarMenuAction,
+  LkSidebarMenuButton,
+  LkSidebarMenuItem,
+  LkSidebarRail,
+} from '../../../../components/ui/sidebar';
+import type { ChatThread } from '../../chat.models';
+
+@Component({
+  selector: 'app-chat-sidebar',
+  imports: [
+    RouterLink,
+    LkAvatar,
+    LkAvatarFallback,
+    LkDropdownMenuContent,
+    LkDropdownMenuItem,
+    LkDropdownMenuLabel,
+    LkDropdownMenuSeparator,
+    LkDropdownMenuShortcut,
+    LkDropdownMenuTrigger,
+    LkIcon,
+    LkSidebar,
+    LkSidebarContent,
+    LkSidebarFooter,
+    LkSidebarGroup,
+    LkSidebarGroupAction,
+    LkSidebarGroupLabel,
+    LkSidebarHeader,
+    LkSidebarMenu,
+    LkSidebarMenuAction,
+    LkSidebarMenuButton,
+    LkSidebarMenuItem,
+    LkSidebarRail,
+  ],
+  template: `
+    <lk-sidebar
+      collapsible="icon"
+      ariaLabel="buddhi-ai navigation and conversation history"
+    >
+      <lk-sidebar-header>
+        <ul lkSidebarMenu>
+          <li lkSidebarMenuItem>
+            <button
+              lkSidebarMenuButton
+              size="lg"
+              type="button"
+              [lkDropdownMenuTrigger]="workspaceMenu"
+              class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+            >
+              <div
+                class="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary font-mono text-xs font-bold text-sidebar-primary-foreground"
+              >
+                b
+              </div>
+              <div class="grid flex-1 text-left text-sm leading-tight">
+                <span class="truncate font-medium">buddhi-ai</span>
+                <span class="truncate text-xs text-muted-foreground">Local Research Workspace</span>
+              </div>
+              <lk-icon [icon]="ChevronsIcon" class="ml-auto size-4" />
+            </button>
+            <ng-template #workspaceMenu>
+              <lk-dropdown-menu-content class="min-w-56 rounded-lg">
+                <lk-dropdown-menu-label class="text-xs text-muted-foreground">
+                  Workspace
+                </lk-dropdown-menu-label>
+                <a
+                  lkDropdownMenuItem
+                  routerLink="/"
+                  class="gap-2 p-2"
+                  (click)="navigateHome.emit()"
+                >
+                  <div class="flex size-6 items-center justify-center rounded-md border">
+                    <lk-icon [icon]="MessageSquareIcon" class="size-3.5 shrink-0" />
+                  </div>
+                  <span>Chat Workspace</span>
+                  <span lkDropdownMenuShortcut>⌘1</span>
+                </a>
+                <lk-dropdown-menu-separator />
+                <button
+                  type="button"
+                  lkDropdownMenuItem
+                  class="gap-2 p-2"
+                  (click)="newChat.emit()"
+                >
+                  <div
+                    class="flex size-6 items-center justify-center rounded-md border bg-transparent"
+                  >
+                    <lk-icon [icon]="PlusIcon" class="size-4" />
+                  </div>
+                  <span class="font-medium text-muted-foreground">New conversation</span>
+                </button>
+              </lk-dropdown-menu-content>
+            </ng-template>
+          </li>
+        </ul>
+      </lk-sidebar-header>
+
+      <lk-sidebar-content>
+        <lk-sidebar-group>
+          <ul lkSidebarMenu>
+            <li lkSidebarMenuItem>
+              <button
+                lkSidebarMenuButton
+                type="button"
+                tooltip="New Chat"
+                class="bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
+                (click)="newChat.emit()"
+              >
+                <lk-icon [icon]="PlusCircleIcon" class="size-4" />
+                <span>New Chat</span>
+              </button>
+            </li>
+          </ul>
+        </lk-sidebar-group>
+
+        <lk-sidebar-group class="group-data-[collapsible=icon]:hidden">
+          <lk-sidebar-group-label>Conversations</lk-sidebar-group-label>
+          <button
+            lkSidebarGroupAction
+            type="button"
+            aria-label="New conversation"
+            title="New conversation"
+            (click)="newChat.emit()"
+          >
+            <lk-icon [icon]="PlusIcon" class="size-4" />
+            <span class="sr-only">New conversation</span>
+          </button>
+          <ul lkSidebarMenu>
+            @for (thread of threads(); track thread.id) {
+              <li lkSidebarMenuItem>
+                <button
+                  lkSidebarMenuButton
+                  type="button"
+                  [isActive]="activeThreadId() === thread.id"
+                  (click)="selectThread.emit(thread.id)"
+                >
+                  <lk-icon [icon]="MessageCircleIcon" class="size-4 opacity-70" />
+                  <span class="truncate">{{ thread.title }}</span>
+                </button>
+                <button
+                  lkSidebarMenuAction
+                  [showOnHover]="true"
+                  type="button"
+                  [lkDropdownMenuTrigger]="threadMenu"
+                  aria-label="Conversation options"
+                >
+                  <lk-icon [icon]="MoreIcon" class="size-4" />
+                  <span class="sr-only">Conversation options</span>
+                </button>
+                <ng-template #threadMenu>
+                  <lk-dropdown-menu-content class="w-44 rounded-lg">
+                    <button
+                      type="button"
+                      lkDropdownMenuItem
+                      (click)="selectThread.emit(thread.id)"
+                    >
+                      <lk-icon [icon]="MessageSquareIcon" class="size-4 text-muted-foreground" />
+                      <span>Open Chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      lkDropdownMenuItem
+                      [disabled]="thread.messages.length === 0"
+                      (click)="exportThread.emit(thread.id)"
+                    >
+                      <lk-icon [icon]="DownloadIcon" class="size-4 text-muted-foreground" />
+                      <span>Export Markdown</span>
+                    </button>
+                    <lk-dropdown-menu-separator />
+                    <button
+                      type="button"
+                      lkDropdownMenuItem
+                      variant="destructive"
+                      (click)="onDeleteClick($event, thread.id)"
+                    >
+                      <lk-icon [icon]="Trash2Icon" class="size-4" />
+                      <span>Delete Chat</span>
+                    </button>
+                  </lk-dropdown-menu-content>
+                </ng-template>
+              </li>
+            }
+          </ul>
+        </lk-sidebar-group>
+      </lk-sidebar-content>
+
+      <lk-sidebar-footer>
+        <ul lkSidebarMenu>
+          <li lkSidebarMenuItem>
+            <button
+              lkSidebarMenuButton
+              size="lg"
+              type="button"
+              class="cursor-default"
+            >
+              <lk-avatar class="size-8 rounded-lg">
+                <lk-avatar-fallback class="rounded-lg">BA</lk-avatar-fallback>
+              </lk-avatar>
+              <div class="grid flex-1 text-left text-sm leading-tight">
+                <span class="truncate font-medium">buddhi-ai</span>
+                <span class="truncate text-xs text-muted-foreground">On-device mode</span>
+              </div>
+            </button>
+          </li>
+        </ul>
+      </lk-sidebar-footer>
+      <button lkSidebarRail aria-label="Toggle sidebar"></button>
+    </lk-sidebar>
+  `,
+})
+export class ChatSidebarComponent {
+  readonly threads = input.required<readonly ChatThread[]>();
+  readonly activeThreadId = input.required<string>();
+
+  readonly newChat = output<void>();
+  readonly selectThread = output<string>();
+  readonly deleteThread = output<string>();
+  readonly exportThread = output<string>();
+  readonly navigateHome = output<void>();
+
+  protected readonly ChevronsIcon = ChevronsUpDown;
+  protected readonly PlusIcon = Plus;
+  protected readonly PlusCircleIcon = PlusCircle;
+  protected readonly MoreIcon = MoreHorizontal;
+  protected readonly MessageSquareIcon = MessageSquare;
+  protected readonly MessageCircleIcon = MessageCircle;
+  protected readonly Trash2Icon = Trash2;
+  protected readonly DownloadIcon = Download;
+
+  protected onDeleteClick(event: Event, threadId: string): void {
+    event.stopPropagation();
+    this.deleteThread.emit(threadId);
+  }
+}
