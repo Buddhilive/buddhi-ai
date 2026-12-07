@@ -7,7 +7,8 @@ export type FontName =
   | 'ibm-plex-sans'
   | 'jetbrains-mono'
   | 'geist-mono'
-  | 'merriweather';
+  | 'merriweather'
+  | 'source-serif-4';
 
 export interface FontDefinition {
   readonly name: FontName;
@@ -65,6 +66,13 @@ export const FONT_DEFINITIONS: readonly FontDefinition[] = [
     title: 'Merriweather',
     type: 'serif',
     family: 'Merriweather, ui-serif, Georgia, serif',
+    variable: '--font-serif',
+  },
+  {
+    name: 'source-serif-4',
+    title: 'Source Serif 4',
+    type: 'serif',
+    family: '"Source Serif 4", ui-serif, Georgia, serif',
     variable: '--font-serif',
   },
 ];

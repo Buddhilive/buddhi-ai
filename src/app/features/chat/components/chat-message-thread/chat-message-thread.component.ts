@@ -139,7 +139,7 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
                         }
                       </lk-attachment-group>
                     }
-                    <lk-bubble variant="default" align="end">
+                    <lk-bubble variant="secondary" align="end">
                       <lk-bubble-content class="px-3.5 py-2">{{ msg.content }}</lk-bubble-content>
                     </lk-bubble>
                     <lk-message-footer class="px-0.5">{{ msg.timestamp }}</lk-message-footer>
