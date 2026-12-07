@@ -1,7 +1,8 @@
 import { Component, input, output } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
   ChevronsUpDown,
+  Cpu,
   Download,
   MessageCircle,
   MessageSquare,
@@ -40,6 +41,7 @@ import type { ChatThread } from '../../chat.models';
   selector: 'app-chat-sidebar',
   imports: [
     RouterLink,
+    RouterLinkActive,
     LkAvatar,
     LkAvatarFallback,
     LkDropdownMenuContent,
@@ -139,6 +141,21 @@ import type { ChatThread } from '../../chat.models';
                 <lk-icon [icon]="PlusCircleIcon" class="size-4" />
                 <span>New Chat</span>
               </button>
+            </li>
+            <li lkSidebarMenuItem>
+              <a
+                lkSidebarMenuButton
+                routerLink="/models"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #modelsLink="routerLinkActive"
+                [isActive]="modelsLink.isActive"
+                [attr.aria-current]="modelsLink.isActive ? 'page' : null"
+                tooltip="Models"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="CpuIcon" class="size-4" />
+                <span>Models</span>
+              </a>
             </li>
           </ul>
         </lk-sidebar-group>
@@ -283,6 +300,7 @@ export class ChatSidebarComponent {
   readonly navigateHome = output<void>();
 
   protected readonly ChevronsIcon = ChevronsUpDown;
+  protected readonly CpuIcon = Cpu;
   protected readonly PlusIcon = Plus;
   protected readonly PlusCircleIcon = PlusCircle;
   protected readonly MoreIcon = MoreHorizontal;

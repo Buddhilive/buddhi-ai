@@ -63,4 +63,22 @@ describe('ChatWorkspaceComponent', () => {
     expect(compiled.querySelector('app-chat-message-thread')).toBeTruthy();
     expect(compiled.querySelector('app-chat-prompt-input')).toBeTruthy();
   });
+
+  it('surfaces on-device AI readiness and Manage Models link in the model selector', async () => {
+    const fixture = TestBed.createComponent(ChatWorkspaceComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    const trigger = compiled.querySelector('[lkModelSelectorTrigger]') as HTMLButtonElement | null;
+    expect(trigger).toBeTruthy();
+    trigger?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const statusBadge = document.querySelector('[data-testid="chat-local-ai-status"]');
+    const manageLink = document.querySelector('[data-testid="manage-models-link"]');
+    expect(statusBadge).toBeTruthy();
+    expect(manageLink?.getAttribute('href')).toBe('/models');
+  });
 });

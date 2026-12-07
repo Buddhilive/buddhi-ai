@@ -15,6 +15,11 @@ export const routes: Routes = [
         path: 'chat/:id',
         component: ChatWorkspaceComponent,
       },
+      {
+        path: 'models',
+        loadComponent: () =>
+          import('./features/models/models-page.component').then((m) => m.ModelsPageComponent),
+      },
     ],
   },
   {

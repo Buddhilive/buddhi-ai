@@ -1,0 +1,642 @@
+import { isPlatformBrowser } from '@angular/common';
+import {
+  computed,
+  DestroyRef,
+  effect,
+  inject,
+  Injectable,
+  PLATFORM_ID,
+  signal,
+} from '@angular/core';
+import { MODEL_CACHE_NAME, MODEL_CATALOG } from './model-catalog';
+import type {
+  DownloadAbilityResult,
+  DownloadProgressEventLike,
+  LanguageModelApiLike,
+  LanguageModelMonitor,
+  LanguageModelSessionLike,
+  ManagedModelDefinition,
+  ManagedModelView,
+  ModelAvailabilityStatus,
+  ModelDownloadState,
+  SummarizerApiLike,
+  SummarizerSessionLike,
+  SystemCapabilityProfile,
+} from './model-management.types';
+
+const INITIAL_DOWNLOAD_STATE = (modelId: string): ModelDownloadState => ({
+  modelId,
+  status: 'idle',
+  loadedBytes: 0,
+  totalBytes: 0,
+  percentage: 0,
+  indeterminate: false,
+});
+
+const INITIAL_SYSTEM_PROFILE: SystemCapabilityProfile = {
+  isBrowser: false,
+  promptApiSupported: false,
+  promptApiStatus: 'unavailable',
+  summarizerSupported: false,
+  summarizerStatus: 'unavailable',
+  webGpuAvailable: false,
+  deviceMemoryGb: null,
+  hardwareConcurrency: null,
+  availableStorageBytes: null,
+  storageQuotaBytes: null,
+  online: true,
+  recommendedModelId: null,
+  recommendationReason: 'Checking system capabilities…',
+};
+
+@Injectable({ providedIn: 'root' })
+export class ModelManagementService {
+  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
+  private readonly destroyRef = inject(DestroyRef);
+
+  private readonly catalog = signal<readonly ManagedModelDefinition[]>(MODEL_CATALOG);
+  private readonly statuses = signal<Record<string, ModelAvailabilityStatus>>({});
+  private readonly cachedBytesMap = signal<Record<string, number>>({});
+  private readonly downloadsMap = signal<Record<string, ModelDownloadState>>({});
+  readonly systemProfile = signal<SystemCapabilityProfile>(INITIAL_SYSTEM_PROFILE);
+  readonly isRefreshing = signal<boolean>(false);
+
+  private readonly abortControllers = new Map<string, AbortController>();
+  private readonly activeSessions = new Map<
+    string,
+    LanguageModelSessionLike | SummarizerSessionLike
+  >();
+  private beforeUnloadAttached = false;
+
+  readonly hasActiveDownloads = computed(() =>
+    Object.values(this.downloadsMap()).some((d) => d.status === 'downloading'),
+  );
+
+  readonly models = computed<readonly ManagedModelView[]>(() => {
+    const statusRecord = this.statuses();
+    const cachedRecord = this.cachedBytesMap();
+    const downloadRecord = this.downloadsMap();
+    const profile = this.systemProfile();
+
+    return this.catalog().map((model) => {
+      const downloadState = downloadRecord[model.id] ?? INITIAL_DOWNLOAD_STATE(model.id);
+      const baseStatus = statusRecord[model.id] ?? 'unavailable';
+      const status: ModelAvailabilityStatus =
+        downloadState.status === 'downloading' ? 'downloading' : baseStatus;
+
+      return {
+        ...model,
+        status,
+        downloadAbility: this.canDownload(model, profile, status),
+        downloadState,
+        isRecommended: profile.recommendedModelId === model.id,
+        cachedBytes: cachedRecord[model.id],
+      };
+    });
+  });
+
+  private readonly beforeUnloadHandler = (event: BeforeUnloadEvent): void => {
+    if (!this.hasActiveDownloads()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  };
+
+  constructor() {
+    effect(() => {
+      if (!this.isBrowser) return;
+      const active = this.hasActiveDownloads();
+      if (active && !this.beforeUnloadAttached) {
+        globalThis.addEventListener('beforeunload', this.beforeUnloadHandler);
+        this.beforeUnloadAttached = true;
+      } else if (!active && this.beforeUnloadAttached) {
+        globalThis.removeEventListener('beforeunload', this.beforeUnloadHandler);
+        this.beforeUnloadAttached = false;
+      }
+    });
+
+    this.destroyRef.onDestroy(() => {
+      if (this.isBrowser && this.beforeUnloadAttached) {
+        globalThis.removeEventListener('beforeunload', this.beforeUnloadHandler);
+        this.beforeUnloadAttached = false;
+      }
+      for (const controller of this.abortControllers.values()) {
+        controller.abort();
+      }
+      this.abortControllers.clear();
+      for (const session of this.activeSessions.values()) {
+        session.destroy?.();
+      }
+      this.activeSessions.clear();
+    });
+  }
+
+  async refreshStatus(): Promise<void> {
+    if (!this.isBrowser) {
+      this.systemProfile.set(INITIAL_SYSTEM_PROFILE);
+      return;
+    }
+
+    this.isRefreshing.set(true);
+    try {
+      const [promptStatus, summarizerStatus, webGpuAvailable, storageEstimate, cachedMap] =
+        await Promise.all([
+          this.probeBuiltInAvailability('language-model'),
+          this.probeBuiltInAvailability('summarizer'),
+          this.probeWebGpu(),
+          this.probeStorage(),
+          this.probeCacheEntries(),
+        ]);
+
+      const nav = globalThis.navigator as Navigator & { deviceMemory?: number };
+      const deviceMemoryGb = typeof nav?.deviceMemory === 'number' ? nav.deviceMemory : null;
+      const hardwareConcurrency =
+        typeof nav?.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : null;
+      const online = typeof nav?.onLine === 'boolean' ? nav.onLine : true;
+
+      const nextStatuses: Record<string, ModelAvailabilityStatus> = {};
+      for (const model of this.catalog()) {
+        if (model.sourceType === 'built-in') {
+          nextStatuses[model.id] =
+            model.apiKind === 'summarizer' ? summarizerStatus : promptStatus;
+        } else {
+          nextStatuses[model.id] = cachedMap[model.id] !== undefined ? 'available' : 'downloadable';
+        }
+      }
+
+      const recommendation = this.recommendBestModel(
+        {
+          promptApiStatus: promptStatus,
+          webGpuAvailable,
+          deviceMemoryGb,
+          availableStorageBytes: storageEstimate.availableBytes,
+        },
+        nextStatuses,
+      );
+
+      this.statuses.set(nextStatuses);
+      this.cachedBytesMap.set(cachedMap);
+      this.systemProfile.set({
+        isBrowser: true,
+        promptApiSupported: this.getLanguageModelApi() !== null,
+        promptApiStatus: promptStatus,
+        summarizerSupported: this.getSummarizerApi() !== null,
+        summarizerStatus,
+        webGpuAvailable,
+        deviceMemoryGb,
+        hardwareConcurrency,
+        availableStorageBytes: storageEstimate.availableBytes,
+        storageQuotaBytes: storageEstimate.quotaBytes,
+        online,
+        recommendedModelId: recommendation.modelId,
+        recommendationReason: recommendation.reason,
+      });
+    } finally {
+      this.isRefreshing.set(false);
+    }
+  }
+
+  canDownload(
+    model: ManagedModelDefinition,
+    profile: SystemCapabilityProfile = this.systemProfile(),
+    currentStatus?: ModelAvailabilityStatus,
+  ): DownloadAbilityResult {
+    const reasons: string[] = [];
+
+    if (!profile.isBrowser) {
+      return { allowed: false, reasons: ['Model downloads require a browser environment.'] };
+    }
+
+    if (model.sourceType === 'built-in') {
+      if (model.apiKind === 'language-model' && !profile.promptApiSupported) {
+        reasons.push('Chrome Prompt API (LanguageModel) is not enabled in this browser.');
+      } else if (model.apiKind === 'summarizer' && !profile.summarizerSupported) {
+        reasons.push('Chrome Summarizer API is not enabled in this browser.');
+      } else if (currentStatus === 'unavailable') {
+        reasons.push('Chrome reported this built-in model as unavailable on this device.');
+      }
+    } else {
+      if (!('caches' in globalThis)) {
+        reasons.push('Cache API is unavailable (requires HTTPS or localhost).');
+      }
+      if (!model.downloadUrl?.startsWith('https://')) {
+        reasons.push('Model download URL must use HTTPS.');
+      }
+      if (model.requiresWebGpu && !profile.webGpuAvailable) {
+        reasons.push('WebGPU acceleration is not available on this device.');
+      }
+    }
+
+    if (!profile.online && currentStatus !== 'available') {
+      reasons.push('You are currently offline.');
+    }
+
+    if (
+      profile.availableStorageBytes !== null &&
+      profile.availableStorageBytes < model.estimatedSizeBytes
+    ) {
+      reasons.push('Insufficient browser storage quota for this model.');
+    }
+
+    if (
+      model.minMemoryGb !== undefined &&
+      profile.deviceMemoryGb !== null &&
+      profile.deviceMemoryGb < model.minMemoryGb
+    ) {
+      reasons.push(`Device memory (${profile.deviceMemoryGb} GB) is below ${model.minMemoryGb} GB.`);
+    }
+
+    return {
+      allowed: reasons.length === 0,
+      reasons,
+    };
+  }
+
+  async downloadModel(modelId: string): Promise<void> {
+    if (this.abortControllers.has(modelId)) {
+      return;
+    }
+
+    const model = this.catalog().find((m) => m.id === modelId);
+    if (!model) return;
+
+    const ability = this.canDownload(model, this.systemProfile(), this.statuses()[modelId]);
+    if (!ability.allowed) {
+      this.patchDownloadState(modelId, {
+        modelId,
+        status: 'error',
+        loadedBytes: 0,
+        totalBytes: model.estimatedSizeBytes,
+        percentage: 0,
+        indeterminate: false,
+        errorMessage: ability.reasons[0] ?? 'Download is not possible on this device.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    this.abortControllers.set(modelId, controller);
+    this.patchDownloadState(modelId, {
+      modelId,
+      status: 'downloading',
+      loadedBytes: 0,
+      totalBytes: model.estimatedSizeBytes,
+      percentage: 0,
+      indeterminate: false,
+      startedAt: Date.now(),
+    });
+
+    try {
+      if (model.sourceType === 'built-in') {
+        await this.downloadBuiltInModel(model, controller.signal);
+      } else {
+        await this.cacheModel(model, controller.signal);
+      }
+
+      this.statuses.update((prev) => ({ ...prev, [modelId]: 'available' }));
+      this.patchDownloadState(modelId, {
+        modelId,
+        status: 'completed',
+        loadedBytes: model.estimatedSizeBytes,
+        totalBytes: model.estimatedSizeBytes,
+        percentage: 100,
+        indeterminate: false,
+      });
+    } catch (error) {
+      if (this.isAbortError(error) || controller.signal.aborted) {
+        this.patchDownloadState(modelId, {
+          modelId,
+          status: 'cancelled',
+          loadedBytes: 0,
+          totalBytes: model.estimatedSizeBytes,
+          percentage: 0,
+          indeterminate: false,
+        });
+      } else {
+        this.patchDownloadState(modelId, {
+          modelId,
+          status: 'error',
+          loadedBytes: 0,
+          totalBytes: model.estimatedSizeBytes,
+          percentage: 0,
+          indeterminate: false,
+          errorMessage: this.formatDownloadError(error),
+        });
+      }
+    } finally {
+      this.abortControllers.delete(modelId);
+    }
+  }
+
+  cancelDownload(modelId: string): void {
+    const controller = this.abortControllers.get(modelId);
+    if (controller) {
+      controller.abort();
+    }
+  }
+
+  async cacheModel(model: ManagedModelDefinition, signal?: AbortSignal): Promise<void> {
+    if (!this.isBrowser || !('caches' in globalThis)) {
+      throw new Error('Cache API is unavailable in this environment.');
+    }
+    if (!model.downloadUrl || !model.downloadUrl.startsWith('https://')) {
+      throw new Error('Model download URL must use HTTPS.');
+    }
+
+    const response = await globalThis.fetch(model.downloadUrl, { signal });
+    if (!response.ok) {
+      throw new Error(`Download failed with HTTP ${response.status}.`);
+    }
+
+    const headerTotal = Number(response.headers.get('Content-Length') ?? '0');
+    const totalBytes = Number.isFinite(headerTotal) && headerTotal > 0
+      ? headerTotal
+      : model.estimatedSizeBytes;
+
+    let cachedResponse: Response;
+    let totalLoaded = 0;
+
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: BlobPart[] = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(new Uint8Array(value));
+          totalLoaded += value.byteLength;
+          this.updateProgress(model.id, totalLoaded, headerTotal > 0 ? headerTotal : totalBytes);
+        }
+      }
+
+      const blob = new Blob(chunks, {
+        type: response.headers.get('Content-Type') ?? 'application/octet-stream',
+      });
+      totalLoaded = blob.size || totalLoaded;
+      cachedResponse = new Response(blob, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    } else {
+      const buffer = await response.arrayBuffer();
+      totalLoaded = buffer.byteLength;
+      this.updateProgress(model.id, totalLoaded, totalBytes);
+      cachedResponse = new Response(buffer, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
+
+    const cache = await globalThis.caches.open(MODEL_CACHE_NAME);
+    await cache.put(model.downloadUrl, cachedResponse);
+    this.cachedBytesMap.update((prev) => ({ ...prev, [model.id]: totalLoaded }));
+  }
+
+  async getCachedModels(): Promise<readonly string[]> {
+    if (!this.isBrowser || !('caches' in globalThis)) {
+      return [];
+    }
+    const cache = await globalThis.caches.open(MODEL_CACHE_NAME);
+    const keys = await cache.keys();
+    return keys.map((req) => req.url);
+  }
+
+  async deleteModel(modelId: string): Promise<void> {
+    const model = this.catalog().find((m) => m.id === modelId);
+    if (!model) return;
+
+    if (model.sourceType === 'cache-api') {
+      if (this.isBrowser && 'caches' in globalThis && model.downloadUrl) {
+        const cache = await globalThis.caches.open(MODEL_CACHE_NAME);
+        await cache.delete(model.downloadUrl);
+      }
+      this.cachedBytesMap.update((prev) => {
+        const next = { ...prev };
+        delete next[modelId];
+        return next;
+      });
+      this.statuses.update((prev) => ({ ...prev, [modelId]: 'downloadable' }));
+      this.patchDownloadState(modelId, INITIAL_DOWNLOAD_STATE(modelId));
+      return;
+    }
+
+    const session = this.activeSessions.get(modelId);
+    if (session) {
+      session.destroy?.();
+      this.activeSessions.delete(modelId);
+    }
+    this.patchDownloadState(modelId, INITIAL_DOWNLOAD_STATE(modelId));
+    await this.refreshStatus();
+  }
+
+  private async downloadBuiltInModel(
+    model: ManagedModelDefinition,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const attachMonitor = (monitor: LanguageModelMonitor) => {
+      monitor.addEventListener('downloadprogress', (event: DownloadProgressEventLike) => {
+        this.updateProgress(
+          model.id,
+          event.loaded ?? 0,
+          event.total && event.total > 0 ? event.total : 0,
+        );
+      });
+    };
+
+    if (model.apiKind === 'summarizer') {
+      const api = this.getSummarizerApi();
+      if (!api) {
+        throw new Error('Chrome Summarizer API is not enabled.');
+      }
+      const session = await api.create({ signal, monitor: attachMonitor });
+      this.activeSessions.set(model.id, session);
+      return;
+    }
+
+    const api = this.getLanguageModelApi();
+    if (!api) {
+      throw new Error('Chrome Prompt API (LanguageModel) is not enabled.');
+    }
+    const session = await api.create({
+      expectedInputs: [{ type: 'text', languages: ['en'] }],
+      expectedOutputs: [{ type: 'text', languages: ['en'] }],
+      signal,
+      monitor: attachMonitor,
+    });
+    this.activeSessions.set(model.id, session);
+  }
+
+  private updateProgress(modelId: string, loaded: number, total: number): void {
+    const indeterminate = total <= 0;
+    const percentage = indeterminate ? 0 : Math.min(100, Math.round((loaded / total) * 100));
+    this.patchDownloadState(modelId, {
+      modelId,
+      status: 'downloading',
+      loadedBytes: loaded,
+      totalBytes: total,
+      percentage,
+      indeterminate,
+    });
+  }
+
+  private patchDownloadState(modelId: string, state: ModelDownloadState): void {
+    this.downloadsMap.update((prev) => ({ ...prev, [modelId]: state }));
+  }
+
+  private recommendBestModel(
+    signals: {
+      promptApiStatus: ModelAvailabilityStatus;
+      webGpuAvailable: boolean;
+      deviceMemoryGb: number | null;
+      availableStorageBytes: number | null;
+    },
+    statuses: Record<string, ModelAvailabilityStatus>,
+  ): { modelId: string | null; reason: string } {
+    if (
+      signals.promptApiStatus === 'available' ||
+      signals.promptApiStatus === 'downloadable' ||
+      signals.promptApiStatus === 'downloading'
+    ) {
+      return {
+        modelId: 'gemini-nano-prompt',
+        reason:
+          'Chrome Built-in AI (Gemini Nano) is supported by your browser and hardware with zero app-cache overhead.',
+      };
+    }
+
+    const hasEnoughRam = signals.deviceMemoryGb === null || signals.deviceMemoryGb >= 4;
+    const hasEnoughStorage =
+      signals.availableStorageBytes === null || signals.availableStorageBytes >= 260_000_000;
+
+    if (
+      signals.webGpuAvailable &&
+      hasEnoughRam &&
+      hasEnoughStorage &&
+      statuses['smollm2-360m-instruct-onnx'] !== 'unavailable'
+    ) {
+      return {
+        modelId: 'smollm2-360m-instruct-onnx',
+        reason:
+          'WebGPU acceleration is available; SmolLM2-360M-Instruct offers local text generation cached in the Cache API.',
+      };
+    }
+
+    return {
+      modelId: 'all-minilm-l6-v2-onnx',
+      reason:
+        'Compact 23 MB embedding model runs reliably on CPU/WASM with minimal memory and storage requirements.',
+    };
+  }
+
+  private async probeBuiltInAvailability(
+    kind: 'language-model' | 'summarizer',
+  ): Promise<ModelAvailabilityStatus> {
+    try {
+      if (kind === 'summarizer') {
+        const api = this.getSummarizerApi();
+        if (!api) return 'unavailable';
+        return await api.availability();
+      }
+      const api = this.getLanguageModelApi();
+      if (!api) return 'unavailable';
+      return await api.availability({
+        expectedInputs: [{ type: 'text', languages: ['en'] }],
+        expectedOutputs: [{ type: 'text', languages: ['en'] }],
+      });
+    } catch {
+      return 'unavailable';
+    }
+  }
+
+  private async probeWebGpu(): Promise<boolean> {
+    try {
+      const nav = globalThis.navigator as Navigator & {
+        gpu?: { requestAdapter?: () => Promise<unknown | null> };
+      };
+      if (!nav?.gpu?.requestAdapter) return false;
+      const adapter = await nav.gpu.requestAdapter();
+      return adapter !== null && adapter !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  private async probeStorage(): Promise<{
+    availableBytes: number | null;
+    quotaBytes: number | null;
+  }> {
+    try {
+      const estimate = await globalThis.navigator?.storage?.estimate?.();
+      if (!estimate || typeof estimate.quota !== 'number') {
+        return { availableBytes: null, quotaBytes: null };
+      }
+      const usage = typeof estimate.usage === 'number' ? estimate.usage : 0;
+      return {
+        availableBytes: Math.max(0, estimate.quota - usage),
+        quotaBytes: estimate.quota,
+      };
+    } catch {
+      return { availableBytes: null, quotaBytes: null };
+    }
+  }
+
+  private async probeCacheEntries(): Promise<Record<string, number>> {
+    const result: Record<string, number> = {};
+    if (!('caches' in globalThis)) return result;
+
+    try {
+      const cache = await globalThis.caches.open(MODEL_CACHE_NAME);
+      for (const model of this.catalog()) {
+        if (model.sourceType !== 'cache-api' || !model.downloadUrl) continue;
+        const match = await cache.match(model.downloadUrl);
+        if (match) {
+          const headerLen = Number(match.headers.get('Content-Length') ?? '0');
+          if (Number.isFinite(headerLen) && headerLen > 0) {
+            result[model.id] = headerLen;
+          } else {
+            const blob = await match.clone().blob();
+            result[model.id] = blob.size;
+          }
+        }
+      }
+    } catch {
+      return result;
+    }
+    return result;
+  }
+
+  private getLanguageModelApi(): LanguageModelApiLike | null {
+    const g = globalThis as unknown as {
+      LanguageModel?: LanguageModelApiLike;
+      ai?: { languageModel?: LanguageModelApiLike };
+    };
+    return g.LanguageModel ?? g.ai?.languageModel ?? null;
+  }
+
+  private getSummarizerApi(): SummarizerApiLike | null {
+    const g = globalThis as unknown as {
+      Summarizer?: SummarizerApiLike;
+      ai?: { summarizer?: SummarizerApiLike };
+    };
+    return g.Summarizer ?? g.ai?.summarizer ?? null;
+  }
+
+  private isAbortError(error: unknown): boolean {
+    return error instanceof Error && error.name === 'AbortError';
+  }
+
+  private formatDownloadError(error: unknown): string {
+    if (error instanceof Error) {
+      if (error.name === 'NotAllowedError') {
+        return 'Download requires a direct user click (browser user-gesture requirement).';
+      }
+      if (error.name === 'QuotaExceededError') {
+        return 'Browser storage quota exceeded while caching the model.';
+      }
+      return error.message || 'Model download failed.';
+    }
+    return 'Model download failed.';
+  }
+}

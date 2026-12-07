@@ -1,0 +1,224 @@
+import { TestBed } from '@angular/core/testing';
+import { MODEL_CACHE_NAME } from './model-catalog';
+import { ModelManagementService } from './model-management.service';
+import type {
+  DownloadProgressEventLike,
+  LanguageModelApiLike,
+  LanguageModelMonitor,
+  LanguageModelSessionLike,
+} from './model-management.types';
+
+function createMockCaches() {
+  const store = new Map<string, Response>();
+  const cacheObj = {
+    match: vi.fn(async (url: string) => store.get(url)),
+    put: vi.fn(async (url: string, res: Response) => {
+      store.set(url, res);
+    }),
+    delete: vi.fn(async (url: string) => store.delete(url)),
+    keys: vi.fn(async () => Array.from(store.keys()).map((url) => ({ url }) as Request)),
+  };
+  const cachesMock = {
+    open: vi.fn(async (name: string) => {
+      expect(name).toBe(MODEL_CACHE_NAME);
+      return cacheObj;
+    }),
+  };
+  return { store, cacheObj, cachesMock };
+}
+
+describe('ModelManagementService', () => {
+  const originalLanguageModel = (globalThis as Record<string, unknown>)['LanguageModel'];
+  const originalCaches = (globalThis as Record<string, unknown>)['caches'];
+  const originalFetch = globalThis.fetch;
+  const originalStorageDescriptor = Object.getOwnPropertyDescriptor(navigator, 'storage');
+
+  function mockStorageEstimate(quota: number, usage = 0) {
+    Object.defineProperty(navigator, 'storage', {
+      value: { estimate: vi.fn(async () => ({ quota, usage })) },
+      configurable: true,
+    });
+  }
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({});
+  });
+
+  afterEach(() => {
+    if (originalStorageDescriptor) {
+      Object.defineProperty(navigator, 'storage', originalStorageDescriptor);
+    } else {
+      delete (navigator as unknown as Record<string, unknown>)['storage'];
+    }
+    if (originalLanguageModel === undefined) {
+      delete (globalThis as Record<string, unknown>)['LanguageModel'];
+    } else {
+      (globalThis as Record<string, unknown>)['LanguageModel'] = originalLanguageModel;
+    }
+
+    if (originalCaches === undefined) {
+      delete (globalThis as Record<string, unknown>)['caches'];
+    } else {
+      (globalThis as Record<string, unknown>)['caches'] = originalCaches;
+    }
+
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('reports Prompt API unavailable when LanguageModel is absent', async () => {
+    delete (globalThis as Record<string, unknown>)['LanguageModel'];
+    const { cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const profile = service.systemProfile();
+    expect(profile.promptApiSupported).toBe(false);
+    expect(profile.promptApiStatus).toBe('unavailable');
+  });
+
+  it('recommends Gemini Nano (Prompt API) when LanguageModel is downloadable or available', async () => {
+    const mockLm: LanguageModelApiLike = {
+      availability: vi.fn(async () => 'downloadable' as const),
+      create: vi.fn(async () => ({ destroy: vi.fn() })),
+    };
+    (globalThis as Record<string, unknown>)['LanguageModel'] = mockLm;
+    const { cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    expect(service.systemProfile().promptApiSupported).toBe(true);
+    expect(service.systemProfile().recommendedModelId).toBe('gemini-nano-prompt');
+    const promptModel = service.models().find((m) => m.id === 'gemini-nano-prompt');
+    expect(promptModel?.isRecommended).toBe(true);
+    expect(promptModel?.status).toBe('downloadable');
+  });
+
+  it('blocks download when storage quota is insufficient', async () => {
+    const mockLm: LanguageModelApiLike = {
+      availability: vi.fn(async () => 'downloadable' as const),
+      create: vi.fn(async () => ({})),
+    };
+    (globalThis as Record<string, unknown>)['LanguageModel'] = mockLm;
+    mockStorageEstimate(10_000_000, 5_000_000);
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const promptModel = service.models().find((m) => m.id === 'gemini-nano-prompt')!;
+    expect(promptModel.downloadAbility.allowed).toBe(false);
+    expect(promptModel.downloadAbility.reasons).toContain(
+      'Insufficient browser storage quota for this model.',
+    );
+  });
+
+  it('tracks downloadprogress and registers/unregisters beforeunload during Built-in AI download', async () => {
+    const addListenerSpy = vi.spyOn(globalThis, 'addEventListener');
+    const removeListenerSpy = vi.spyOn(globalThis, 'removeEventListener');
+
+    let resolveCreate!: (val: LanguageModelSessionLike) => void;
+    const mockLm: LanguageModelApiLike = {
+      availability: vi.fn(async () => 'downloadable' as const),
+      create: vi.fn(
+        (opts) =>
+          new Promise<LanguageModelSessionLike>((resolve) => {
+            resolveCreate = resolve;
+            const monitor: LanguageModelMonitor = {
+              addEventListener: (_type, cb) => {
+                cb({ loaded: 500, total: 1000 } as DownloadProgressEventLike);
+              },
+            };
+            opts?.monitor?.(monitor);
+          }),
+      ),
+    };
+    (globalThis as Record<string, unknown>)['LanguageModel'] = mockLm;
+    mockStorageEstimate(10_000_000_000, 0);
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const downloadPromise = service.downloadModel('gemini-nano-prompt');
+    TestBed.flushEffects();
+
+    expect(service.hasActiveDownloads()).toBe(true);
+    expect(addListenerSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function));
+
+    const inFlight = service.models().find((m) => m.id === 'gemini-nano-prompt');
+    expect(inFlight?.downloadState.status).toBe('downloading');
+    expect(inFlight?.downloadState.percentage).toBe(50);
+
+    // Duplicate click while in flight should not call create() a second time
+    await service.downloadModel('gemini-nano-prompt');
+    expect(mockLm.create).toHaveBeenCalledTimes(1);
+
+    resolveCreate({ destroy: vi.fn() });
+    await downloadPromise;
+    TestBed.flushEffects();
+
+    expect(service.hasActiveDownloads()).toBe(false);
+    expect(removeListenerSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function));
+    expect(service.models().find((m) => m.id === 'gemini-nano-prompt')?.status).toBe('available');
+  });
+
+  it('cancels an active download via AbortController', async () => {
+    const mockLm: LanguageModelApiLike = {
+      availability: vi.fn(async () => 'downloadable' as const),
+      create: vi.fn(
+        (opts) =>
+          new Promise<LanguageModelSessionLike>((_resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          }),
+      ),
+    };
+    (globalThis as Record<string, unknown>)['LanguageModel'] = mockLm;
+    mockStorageEstimate(10_000_000_000, 0);
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const downloadPromise = service.downloadModel('gemini-nano-prompt');
+    service.cancelDownload('gemini-nano-prompt');
+    await downloadPromise;
+
+    const model = service.models().find((m) => m.id === 'gemini-nano-prompt');
+    expect(model?.downloadState.status).toBe('cancelled');
+    expect(service.hasActiveDownloads()).toBe(false);
+  });
+
+  it('caches, lists, and deletes Cache API models', async () => {
+    const { store, cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+    mockStorageEstimate(10_000_000_000, 0);
+
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(payload, {
+        status: 200,
+        headers: { 'Content-Length': String(payload.byteLength) },
+      });
+    });
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    await service.downloadModel('all-minilm-l6-v2-onnx');
+    expect(store.size).toBe(1);
+    expect(await service.getCachedModels()).toHaveLength(1);
+    expect(service.models().find((m) => m.id === 'all-minilm-l6-v2-onnx')?.status).toBe('available');
+
+    await service.deleteModel('all-minilm-l6-v2-onnx');
+    expect(store.size).toBe(0);
+    expect(service.models().find((m) => m.id === 'all-minilm-l6-v2-onnx')?.status).toBe(
+      'downloadable',
+    );
+  });
+});

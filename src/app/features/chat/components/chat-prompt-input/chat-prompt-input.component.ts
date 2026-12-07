@@ -1,10 +1,13 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import {
   CheckIcon,
   ChevronDownIcon,
   GlobeIcon,
   LucideAngularModule,
 } from 'lucide-angular';
+import { LkBadge } from '../../../../components/ui/badge';
+import { ModelManagementService } from '../../../../services/model-management.service';
 import {
   LkModelSelector,
   LkModelSelectorContent,
@@ -43,7 +46,9 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
 @Component({
   selector: 'app-chat-prompt-input',
   imports: [
+    RouterLink,
     LucideAngularModule,
+    LkBadge,
     LkModelSelector,
     LkModelSelectorContent,
     LkModelSelectorEmpty,
@@ -195,6 +200,26 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                       </lk-model-selector-group>
                     }
                   </lk-model-selector-list>
+                  <div class="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-muted-foreground">On-device AI:</span>
+                      <span
+                        lkBadge
+                        [variant]="localPromptStatus() === 'available' ? 'default' : 'secondary'"
+                        data-testid="chat-local-ai-status"
+                      >
+                        {{ localPromptStatusLabel() }}
+                      </span>
+                    </div>
+                    <a
+                      routerLink="/models"
+                      class="font-medium text-primary hover:underline"
+                      data-testid="manage-models-link"
+                      (click)="modelSelectorOpen.set(false)"
+                    >
+                      Manage Models
+                    </a>
+                  </div>
                 </lk-model-selector-content>
               </lk-model-selector>
             </lk-prompt-input-tools>
@@ -207,6 +232,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
   `,
 })
 export class ChatPromptInputComponent {
+  private readonly modelManagement = inject(ModelManagementService);
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly selectedModel = input.required<ChatModelOption>();
   readonly webSearchEnabled = input.required<boolean>();
@@ -226,6 +252,25 @@ export class ChatPromptInputComponent {
   protected readonly modelSelectorOpen = signal(false);
   protected readonly micListening = signal(false);
   protected readonly promptError = signal<string | null>(null);
+
+  protected readonly localPromptStatus = computed(
+    () =>
+      this.modelManagement.models().find((m) => m.id === 'gemini-nano-prompt')?.status ??
+      'unavailable',
+  );
+
+  protected readonly localPromptStatusLabel = computed(() => {
+    switch (this.localPromptStatus()) {
+      case 'available':
+        return 'Ready';
+      case 'downloadable':
+        return 'Downloadable';
+      case 'downloading':
+        return 'Downloading';
+      default:
+        return 'Setup required';
+    }
+  });
 
   protected readonly groupedModels = computed(() => {
     const groups = new Map<string, ChatModelOption[]>();
