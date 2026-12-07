@@ -39,7 +39,7 @@ import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
     >
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <lk-sidebar-trigger class="-ml-1" />
-        <lk-separator orientation="vertical" class="mr-2 h-4" />
+        <lk-separator orientation="vertical" class="mr-2 data-[orientation=vertical]:h-4" />
         <lk-breadcrumb class="min-w-0">
           <ol lkBreadcrumbList class="flex-nowrap">
             <li lkBreadcrumbItem class="hidden sm:inline-flex">

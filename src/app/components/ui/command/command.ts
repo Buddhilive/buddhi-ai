@@ -192,6 +192,21 @@ export class LkCommandItem implements OnDestroy {
   }
 }
 
+export function createCommandGroupContext(): LkCommandGroupContext & {
+  hasVisibleItems: () => boolean;
+} {
+  const registeredItems = signal<readonly LkCommandItem[]>([]);
+  return {
+    registerItem: (item) => {
+      registeredItems.update((list) => (list.includes(item) ? list : [...list, item]));
+    },
+    unregisterItem: (item) => {
+      registeredItems.update((list) => list.filter((x) => x !== item));
+    },
+    hasVisibleItems: computed(() => registeredItems().some((item) => item.matchesQuery())),
+  };
+}
+
 @Component({
   selector: 'lk-command-group',
   providers: [
@@ -216,19 +231,16 @@ export class LkCommandItem implements OnDestroy {
 export class LkCommandGroup {
   readonly heading = input<string>('');
   readonly class = input<string>('');
-  private readonly registeredItems = signal<readonly LkCommandItem[]>([]);
+  private readonly parentGroupContext = inject(LK_COMMAND_GROUP_CONTEXT, {
+    optional: true,
+    skipSelf: true,
+  }) as (LkCommandGroupContext & { hasVisibleItems?: () => boolean }) | null;
+  private readonly ownGroupContext = createCommandGroupContext();
 
-  readonly groupContext: LkCommandGroupContext = {
-    registerItem: (item) => {
-      this.registeredItems.update((list) => (list.includes(item) ? list : [...list, item]));
-    },
-    unregisterItem: (item) => {
-      this.registeredItems.update((list) => list.filter((x) => x !== item));
-    },
-  };
+  readonly groupContext = this.parentGroupContext ?? this.ownGroupContext;
 
   protected readonly hasVisibleItems = computed(() =>
-    this.registeredItems().some((item) => item.matchesQuery()),
+    this.groupContext.hasVisibleItems ? this.groupContext.hasVisibleItems() : true,
   );
 
   protected readonly hostClass = computed(() =>

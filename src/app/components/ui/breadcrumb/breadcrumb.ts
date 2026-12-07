@@ -101,12 +101,9 @@ export class LkBreadcrumbPage {
   selector: 'li[lkBreadcrumbSeparator], lk-breadcrumb-separator',
   imports: [LucideAngularModule],
   template: `
-    <span class="contents empty:hidden"><ng-content /></span>
-    <lucide-icon
-      [img]="ChevronRight"
-      aria-hidden="true"
-      class="hidden size-3.5 [[data-slot=breadcrumb-separator]>span:empty+&]:inline-flex"
-    />
+    <ng-content>
+      <lucide-icon [img]="ChevronRight" aria-hidden="true" class="size-3.5" />
+    </ng-content>
   `,
   host: {
     role: 'presentation',

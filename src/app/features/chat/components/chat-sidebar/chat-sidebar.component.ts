@@ -221,7 +221,8 @@ import type { ChatThread } from '../../chat.models';
               lkSidebarMenuButton
               size="lg"
               type="button"
-              class="cursor-default"
+              [lkDropdownMenuTrigger]="footerMenu"
+              class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
             >
               <lk-avatar class="size-8 rounded-lg">
                 <lk-avatar-fallback class="rounded-lg">BA</lk-avatar-fallback>
@@ -230,7 +231,40 @@ import type { ChatThread } from '../../chat.models';
                 <span class="truncate font-medium">buddhi-ai</span>
                 <span class="truncate text-xs text-muted-foreground">On-device mode</span>
               </div>
+              <lk-icon [icon]="ChevronsIcon" class="ml-auto size-4" />
             </button>
+            <ng-template #footerMenu>
+              <lk-dropdown-menu-content class="min-w-56 rounded-lg">
+                <lk-dropdown-menu-label class="p-0 font-normal">
+                  <div class="flex items-center gap-2 px-2 py-1.5 text-left text-sm">
+                    <lk-avatar class="size-8 rounded-lg">
+                      <lk-avatar-fallback class="rounded-lg">BA</lk-avatar-fallback>
+                    </lk-avatar>
+                    <div class="grid flex-1 text-left text-sm leading-tight">
+                      <span class="truncate font-medium">buddhi-ai</span>
+                      <span class="truncate text-xs text-muted-foreground">On-device mode</span>
+                    </div>
+                  </div>
+                </lk-dropdown-menu-label>
+                <lk-dropdown-menu-separator />
+                <a
+                  lkDropdownMenuItem
+                  routerLink="/"
+                  (click)="navigateHome.emit()"
+                >
+                  <lk-icon [icon]="MessageSquareIcon" class="size-4 text-muted-foreground" />
+                  <span>Chat Workspace</span>
+                </a>
+                <button
+                  type="button"
+                  lkDropdownMenuItem
+                  (click)="newChat.emit()"
+                >
+                  <lk-icon [icon]="PlusCircleIcon" class="size-4 text-muted-foreground" />
+                  <span>New Chat</span>
+                </button>
+              </lk-dropdown-menu-content>
+            </ng-template>
           </li>
         </ul>
       </lk-sidebar-footer>

@@ -87,6 +87,7 @@ export class LkTooltipProvider {
   ],
   host: {
     'data-slot': 'tooltip',
+    class: 'contents',
   },
 })
 export class LkTooltip implements OnDestroy {

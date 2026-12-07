@@ -532,18 +532,16 @@ export class LkSidebarMenuItem {
   selector: 'button[lkSidebarMenuButton], a[lkSidebarMenuButton]',
   imports: [LkTooltip, LkTooltipTrigger, LkTooltipContent],
   template: `
-    @if (tooltip() && sidebar.state() === 'collapsed' && !sidebar.isMobile()) {
-      <lk-tooltip>
-        <span lkTooltipTrigger class="contents">
-          <ng-content />
-        </span>
+    <lk-tooltip class="contents">
+      <span lkTooltipTrigger class="contents">
+        <ng-content />
+      </span>
+      @if (tooltip() && sidebar.state() === 'collapsed' && !sidebar.isMobile()) {
         <lk-tooltip-content side="right" align="center">
           {{ tooltip() }}
         </lk-tooltip-content>
-      </lk-tooltip>
-    } @else {
-      <ng-content />
-    }
+      }
+    </lk-tooltip>
   `,
   host: {
     'data-slot': 'sidebar-menu-button',

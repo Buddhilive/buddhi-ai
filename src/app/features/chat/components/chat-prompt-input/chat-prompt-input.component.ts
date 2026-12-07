@@ -131,7 +131,8 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
 
               <button
                 lkPromptInputButton
-                [variant]="webSearchEnabled() ? 'secondary' : 'ghost'"
+                size="sm"
+                [variant]="webSearchEnabled() ? 'default' : 'ghost'"
                 [attr.aria-pressed]="webSearchEnabled()"
                 (click)="toggleWebSearch.emit()"
               >

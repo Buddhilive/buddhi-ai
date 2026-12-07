@@ -1,6 +1,8 @@
 export {
+  createCommandGroupContext,
   createCommandState,
   LK_COMMAND_CONTEXT,
+  LK_COMMAND_GROUP_CONTEXT,
   LkCommand,
   LkCommandDialog,
   LkCommandEmpty,

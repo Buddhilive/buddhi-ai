@@ -1,8 +1,0 @@
-{"timestamp": 1796645076, "command": "pnpm test [args redacted]", "filter_name": "npm", "raw_tokens": 177, "filtered_tokens": 177, "saved_tokens": 0, "exit_code": 1}
-{"timestamp": 1796645090, "command": "pnpm test", "filter_name": "npm", "raw_tokens": 17465, "filtered_tokens": 4051, "saved_tokens": 13414, "exit_code": 1}
-{"timestamp": 1796645105, "command": "pnpm build", "filter_name": "npm", "raw_tokens": 17464, "filtered_tokens": 4050, "saved_tokens": 13414, "exit_code": 1}
-{"timestamp": 1796645147, "command": "pnpm test [args redacted]", "filter_name": "npm", "raw_tokens": 874, "filtered_tokens": 868, "saved_tokens": 6, "exit_code": 1}
-{"timestamp": 1796645159, "command": "pnpm build", "filter_name": "npm", "raw_tokens": 869, "filtered_tokens": 863, "saved_tokens": 6, "exit_code": 1}
-{"timestamp": 1796645215, "command": "pnpm test [args redacted]", "filter_name": "npm", "raw_tokens": 828, "filtered_tokens": 594, "saved_tokens": 234, "exit_code": 1}
-{"timestamp": 1796645246, "command": "pnpm build", "filter_name": "npm", "raw_tokens": 491, "filtered_tokens": 489, "saved_tokens": 2, "exit_code": 0}
-{"timestamp": 1796645284, "command": "pnpm test [args redacted]", "filter_name": "npm", "raw_tokens": 256, "filtered_tokens": 160, "saved_tokens": 96, "exit_code": 0}

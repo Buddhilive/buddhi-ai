@@ -15,8 +15,10 @@ import { cn } from '../../../lib/utils/cn';
 import { type LkModalContext } from '../../../lib/utils/dialog-controller';
 import { buttonVariants, type ButtonSize, type ButtonVariant } from '../button';
 import {
+  createCommandGroupContext,
   createCommandState,
   LK_COMMAND_CONTEXT,
+  LK_COMMAND_GROUP_CONTEXT,
   LkCommandEmpty,
   LkCommandGroup,
   LkCommandInput,
@@ -189,10 +191,17 @@ export class LkModelSelectorEmpty {}
 @Component({
   selector: 'lk-model-selector-group',
   imports: [LkCommandGroup],
+  providers: [
+    {
+      provide: LK_COMMAND_GROUP_CONTEXT,
+      useFactory: () => inject(LkModelSelectorGroup).groupContext,
+    },
+  ],
   template: `<lk-command-group [heading]="heading()"><ng-content /></lk-command-group>`,
 })
 export class LkModelSelectorGroup {
   readonly heading = input<string>('');
+  readonly groupContext = createCommandGroupContext();
 }
 
 @Component({

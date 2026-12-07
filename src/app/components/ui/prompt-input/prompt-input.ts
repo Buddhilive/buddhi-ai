@@ -556,12 +556,16 @@ export class LkPromptInputTools {
   },
 })
 export class LkPromptInputButton {
+  private readonly groupButton = inject(LkInputGroupButton, { self: true });
   readonly variant = input<ButtonVariant>('ghost');
   readonly size = input<InputGroupButtonSize>('sm');
   readonly class = input<string>('');
 
   protected readonly hostClass = computed(() =>
-    cn('text-muted-foreground hover:text-foreground', this.class()),
+    cn(
+      this.groupButton.variant() === 'ghost' && 'text-muted-foreground hover:text-foreground',
+      this.class(),
+    ),
   );
 }
 
@@ -735,6 +739,9 @@ export class LkPromptInputActionMenuTrigger {
 @Component({
   selector: 'lk-prompt-input-action-menu-content',
   imports: [LkDropdownMenuContent],
+  host: {
+    class: 'block',
+  },
   template: `
     <lk-dropdown-menu-content [class]="class()">
       <ng-content />
