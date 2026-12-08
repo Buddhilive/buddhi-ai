@@ -7,7 +7,7 @@ export type ModelAvailabilityStatus =
 
 export type ModelSourceType = 'built-in' | 'cache-api';
 
-export type BuiltInApiKind = 'language-model' | 'summarizer';
+export type BuiltInApiKind = 'language-model' | 'summarizer' | 'translator';
 
 export interface ManagedModelDefinition {
   readonly id: string;
@@ -16,6 +16,7 @@ export interface ManagedModelDefinition {
   readonly description: string;
   readonly sourceType: ModelSourceType;
   readonly apiKind?: BuiltInApiKind;
+  readonly huggingfaceRepo?: string;
   readonly downloadUrl?: string;
   readonly estimatedSizeBytes: number;
   readonly minMemoryGb?: number;
@@ -41,6 +42,7 @@ export interface DownloadAbilityResult {
 
 export interface ManagedModelView extends ManagedModelDefinition {
   readonly status: ModelAvailabilityStatus;
+  readonly isSupported: boolean;
   readonly downloadAbility: DownloadAbilityResult;
   readonly downloadState: ModelDownloadState;
   readonly isRecommended: boolean;
@@ -49,10 +51,13 @@ export interface ManagedModelView extends ManagedModelDefinition {
 
 export interface SystemCapabilityProfile {
   readonly isBrowser: boolean;
+  readonly builtInAiSupported: boolean;
   readonly promptApiSupported: boolean;
   readonly promptApiStatus: ModelAvailabilityStatus;
   readonly summarizerSupported: boolean;
   readonly summarizerStatus: ModelAvailabilityStatus;
+  readonly translatorSupported: boolean;
+  readonly translatorStatus: ModelAvailabilityStatus;
   readonly webGpuAvailable: boolean;
   readonly deviceMemoryGb: number | null;
   readonly hardwareConcurrency: number | null;
@@ -103,4 +108,24 @@ export interface SummarizerApiLike {
     signal?: AbortSignal;
     monitor?: (monitor: LanguageModelMonitor) => void;
   }): Promise<SummarizerSessionLike>;
+}
+
+export interface TranslatorSessionLike {
+  translate?(input: string): Promise<string>;
+  destroy?(): void;
+}
+
+export interface TranslatorCreateOptions {
+  readonly sourceLanguage: string;
+  readonly targetLanguage: string;
+  readonly signal?: AbortSignal;
+  readonly monitor?: (monitor: LanguageModelMonitor) => void;
+}
+
+export interface TranslatorApiLike {
+  availability(options?: {
+    sourceLanguage: string;
+    targetLanguage: string;
+  }): Promise<ModelAvailabilityStatus>;
+  create(options: TranslatorCreateOptions): Promise<TranslatorSessionLike>;
 }

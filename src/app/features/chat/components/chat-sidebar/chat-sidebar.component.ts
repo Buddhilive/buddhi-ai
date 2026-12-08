@@ -9,6 +9,7 @@ import {
   MoreHorizontal,
   Plus,
   PlusCircle,
+  Settings,
   Trash2,
 } from 'lucide-angular';
 import { LkAvatar, LkAvatarFallback } from '../../../../components/ui/avatar';
@@ -280,6 +281,15 @@ import type { ChatThread } from '../../chat.models';
                   <lk-icon [icon]="PlusCircleIcon" class="size-4 text-muted-foreground" />
                   <span>New Chat</span>
                 </button>
+                <lk-dropdown-menu-separator />
+                <a
+                  lkDropdownMenuItem
+                  routerLink="/settings"
+                  data-testid="sidebar-settings-link"
+                >
+                  <lk-icon [icon]="SettingsIcon" class="size-4 text-muted-foreground" />
+                  <span>Settings</span>
+                </a>
               </lk-dropdown-menu-content>
             </ng-template>
           </li>
@@ -303,6 +313,7 @@ export class ChatSidebarComponent {
   protected readonly CpuIcon = Cpu;
   protected readonly PlusIcon = Plus;
   protected readonly PlusCircleIcon = PlusCircle;
+  protected readonly SettingsIcon = Settings;
   protected readonly MoreIcon = MoreHorizontal;
   protected readonly MessageSquareIcon = MessageSquare;
   protected readonly MessageCircleIcon = MessageCircle;

@@ -1,12 +1,15 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, computed, inject, input, OnInit, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
+  AlertTriangleIcon,
   CheckIcon,
   ChevronDownIcon,
   GlobeIcon,
   LucideAngularModule,
 } from 'lucide-angular';
+import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../../../components/ui/alert';
 import { LkBadge } from '../../../../components/ui/badge';
+import { LkButton } from '../../../../components/ui/button';
 import { ModelManagementService } from '../../../../services/model-management.service';
 import {
   LkModelSelector,
@@ -48,7 +51,11 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
   imports: [
     RouterLink,
     LucideAngularModule,
+    LkAlert,
+    LkAlertTitle,
+    LkAlertDescription,
     LkBadge,
+    LkButton,
     LkModelSelector,
     LkModelSelectorContent,
     LkModelSelectorEmpty,
@@ -84,11 +91,34 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
           <p role="alert" class="text-xs text-destructive">{{ promptError() }}</p>
         }
 
+        @if (!hasActiveModels()) {
+          <lk-alert variant="default" role="alert" data-testid="no-active-models-alert">
+            <lucide-icon [img]="AlertTriangleIcon" class="size-4" aria-hidden="true" />
+            <div lkAlertTitle>No active AI models</div>
+            <div lkAlertDescription class="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                Set up at least one Built-In or Web LLM model before starting a conversation.
+              </span>
+              <a
+                routerLink="/models"
+                lkButton
+                variant="outline"
+                size="sm"
+                class="h-7 text-xs"
+                data-testid="setup-models-link"
+              >
+                Set up models
+              </a>
+            </div>
+          </lk-alert>
+        }
+
         <lk-suggestions>
           @for (item of suggestions(); track item.label) {
             <button
               lkSuggestion
               [suggestion]="item.prompt"
+              [disabled]="!hasActiveModels()"
               class="h-7 px-3 text-xs whitespace-nowrap"
               (suggestionClick)="onSuggestionClick($event)"
             >
@@ -101,6 +131,8 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
           [maxFiles]="5"
           [maxFileSize]="10 * 1024 * 1024"
           [status]="status()"
+          [disabled]="!hasActiveModels()"
+          [class]="!hasActiveModels() ? 'opacity-60' : ''"
           (promptSubmit)="onPromptSubmit($event)"
           (promptStop)="stopStreaming.emit()"
           (promptError)="onPromptError($event)"
@@ -113,9 +145,11 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
             <textarea
               lkPromptInputTextarea
               [placeholder]="
-                micListening()
-                  ? 'Listening for voice input... (click microphone to stop)'
-                  : 'Ask anything, drop files, or press Enter to send...'
+                !hasActiveModels()
+                  ? 'Set up at least one model in Models to enable chat...'
+                  : micListening()
+                    ? 'Listening for voice input... (click microphone to stop)'
+                    : 'Ask anything, drop files, or press Enter to send...'
               "
             ></textarea>
           </lk-prompt-input-body>
@@ -125,6 +159,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               <lk-prompt-input-action-menu>
                 <button
                   [lkPromptInputActionMenuTrigger]="plusMenuTpl"
+                  [disabled]="!hasActiveModels()"
                   aria-label="Attach photos or files"
                 ></button>
                 <ng-template #plusMenuTpl>
@@ -137,6 +172,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               <button
                 lkPromptInputButton
                 size="sm"
+                [disabled]="!hasActiveModels()"
                 [variant]="webSearchEnabled() ? 'default' : 'ghost'"
                 [attr.aria-pressed]="webSearchEnabled()"
                 (click)="toggleWebSearch.emit()"
@@ -145,20 +181,27 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                 <span>Search</span>
               </button>
 
-              <button lkPromptInputSpeechButton [(listening)]="micListening"></button>
+              <button
+                lkPromptInputSpeechButton
+                [disabled]="!hasActiveModels()"
+                [(listening)]="micListening"
+              ></button>
 
               <lk-model-selector [(open)]="modelSelectorOpen">
                 <button
                   lkModelSelectorTrigger
                   variant="ghost"
                   size="sm"
+                  [disabled]="!hasActiveModels()"
                   class="h-7 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
                 >
                   <lk-model-selector-logo
                     [provider]="selectedModel().provider"
                     class="size-4 text-[9px]"
                   />
-                  <span class="max-w-32 truncate">{{ selectedModel().name }}</span>
+                  <span class="max-w-32 truncate">
+                    {{ hasActiveModels() ? selectedModel().name : 'No active model' }}
+                  </span>
                   <lucide-icon
                     [img]="ChevronDownIcon"
                     class="size-3 opacity-60"
@@ -231,7 +274,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
     </footer>
   `,
 })
-export class ChatPromptInputComponent {
+export class ChatPromptInputComponent implements OnInit {
   private readonly modelManagement = inject(ModelManagementService);
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly selectedModel = input.required<ChatModelOption>();
@@ -245,6 +288,7 @@ export class ChatPromptInputComponent {
   readonly selectModel = output<string>();
   readonly toggleWebSearch = output<void>();
 
+  protected readonly AlertTriangleIcon = AlertTriangleIcon;
   protected readonly CheckIcon = CheckIcon;
   protected readonly ChevronDownIcon = ChevronDownIcon;
   protected readonly GlobeIcon = GlobeIcon;
@@ -252,6 +296,14 @@ export class ChatPromptInputComponent {
   protected readonly modelSelectorOpen = signal(false);
   protected readonly micListening = signal(false);
   protected readonly promptError = signal<string | null>(null);
+
+  protected readonly hasActiveModels = this.modelManagement.hasActiveModels;
+
+  ngOnInit(): void {
+    if (!this.modelManagement.systemProfile().isBrowser) {
+      void this.modelManagement.refreshStatus();
+    }
+  }
 
   protected readonly localPromptStatus = computed(
     () =>
@@ -283,11 +335,13 @@ export class ChatPromptInputComponent {
   });
 
   protected onPromptSubmit(message: PromptSubmitMessage): void {
+    if (!this.hasActiveModels()) return;
     this.promptError.set(null);
     this.submitPrompt.emit(message);
   }
 
   protected onSuggestionClick(prompt: string): void {
+    if (!this.hasActiveModels()) return;
     this.promptError.set(null);
     this.selectSuggestion.emit(prompt);
   }

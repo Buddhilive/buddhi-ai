@@ -120,4 +120,49 @@ describe('ModelsPageComponent', () => {
     resolveCreate({ destroy: vi.fn() });
     await downloadPromise;
   });
+
+  it('renders Built-In and Web LLM tabs, disables unsupported Built-In AI, and links to /settings for HF_TOKEN', async () => {
+    delete (globalThis as Record<string, unknown>)['LanguageModel'];
+    delete (globalThis as Record<string, unknown>)['Summarizer'];
+    delete (globalThis as Record<string, unknown>)['Translator'];
+
+    await TestBed.configureTestingModule({
+      imports: [ModelsPageComponent],
+      providers: [LkSidebarService, provideRouter(routes)],
+    }).compileComponents();
+
+    const modelService = TestBed.inject(ModelManagementService);
+    const fixture = TestBed.createComponent(ModelsPageComponent);
+    fixture.detectChanges();
+    await modelService.refreshStatus();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const builtInTab = el.querySelector('[data-testid="tab-built-in"]') as HTMLButtonElement;
+    const webLlmTab = el.querySelector('[data-testid="tab-web-llm"]') as HTMLButtonElement;
+    expect(builtInTab).toBeTruthy();
+    expect(webLlmTab).toBeTruthy();
+
+    expect(el.querySelector('[data-testid="built-in-not-supported-badge"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="built-in-unsupported-alert"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="model-card-gemini-nano-translator"]')).toBeTruthy();
+    const promptDownloadBtn = el.querySelector(
+      '[data-testid="download-btn-gemini-nano-prompt"]',
+    ) as HTMLButtonElement;
+    expect(promptDownloadBtn.disabled).toBe(true);
+    expect(promptDownloadBtn.textContent).toContain('Not supported');
+
+    // Switch to Web LLM tab
+    webLlmTab.click();
+    fixture.detectChanges();
+
+    const hfAlert = el.querySelector('[data-testid="hf-token-missing-alert"]');
+    const settingsLink = el.querySelector('[data-testid="configure-hf-token-link"]');
+    expect(hfAlert).toBeTruthy();
+    expect(settingsLink?.getAttribute('href')).toBe('/settings');
+
+    expect(el.querySelector('[data-testid="model-card-litert-gemma-4-e4b-it"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="model-card-litert-gemma-4-e2b-it"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="model-card-litert-embeddinggemma-2-740m"]')).toBeTruthy();
+  });
 });

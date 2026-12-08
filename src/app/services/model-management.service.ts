@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { MODEL_CACHE_NAME, MODEL_CATALOG } from './model-catalog';
+import { SettingsService } from './settings.service';
 import type {
   DownloadAbilityResult,
   DownloadProgressEventLike,
@@ -22,6 +23,8 @@ import type {
   SummarizerApiLike,
   SummarizerSessionLike,
   SystemCapabilityProfile,
+  TranslatorApiLike,
+  TranslatorSessionLike,
 } from './model-management.types';
 
 const INITIAL_DOWNLOAD_STATE = (modelId: string): ModelDownloadState => ({
@@ -35,10 +38,13 @@ const INITIAL_DOWNLOAD_STATE = (modelId: string): ModelDownloadState => ({
 
 const INITIAL_SYSTEM_PROFILE: SystemCapabilityProfile = {
   isBrowser: false,
+  builtInAiSupported: false,
   promptApiSupported: false,
   promptApiStatus: 'unavailable',
   summarizerSupported: false,
   summarizerStatus: 'unavailable',
+  translatorSupported: false,
+  translatorStatus: 'unavailable',
   webGpuAvailable: false,
   deviceMemoryGb: null,
   hardwareConcurrency: null,
@@ -53,6 +59,7 @@ const INITIAL_SYSTEM_PROFILE: SystemCapabilityProfile = {
 export class ModelManagementService {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly destroyRef = inject(DestroyRef);
+  private readonly settings = inject(SettingsService);
 
   private readonly catalog = signal<readonly ManagedModelDefinition[]>(MODEL_CATALOG);
   private readonly statuses = signal<Record<string, ModelAvailabilityStatus>>({});
@@ -64,7 +71,7 @@ export class ModelManagementService {
   private readonly abortControllers = new Map<string, AbortController>();
   private readonly activeSessions = new Map<
     string,
-    LanguageModelSessionLike | SummarizerSessionLike
+    LanguageModelSessionLike | SummarizerSessionLike | TranslatorSessionLike
   >();
   private beforeUnloadAttached = false;
 
@@ -83,10 +90,12 @@ export class ModelManagementService {
       const baseStatus = statusRecord[model.id] ?? 'unavailable';
       const status: ModelAvailabilityStatus =
         downloadState.status === 'downloading' ? 'downloading' : baseStatus;
+      const isSupported = this.isModelSupported(model, profile);
 
       return {
         ...model,
         status,
+        isSupported,
         downloadAbility: this.canDownload(model, profile, status),
         downloadState,
         isRecommended: profile.recommendedModelId === model.id,
@@ -94,6 +103,20 @@ export class ModelManagementService {
       };
     });
   });
+
+  readonly builtInModels = computed<readonly ManagedModelView[]>(() =>
+    this.models().filter((m) => m.sourceType === 'built-in'),
+  );
+
+  readonly webLlmModels = computed<readonly ManagedModelView[]>(() =>
+    this.models().filter((m) => m.sourceType === 'cache-api'),
+  );
+
+  readonly activeModels = computed<readonly ManagedModelView[]>(() =>
+    this.models().filter((m) => m.status === 'available'),
+  );
+
+  readonly hasActiveModels = computed<boolean>(() => this.activeModels().length > 0);
 
   private readonly beforeUnloadHandler = (event: BeforeUnloadEvent): void => {
     if (!this.hasActiveDownloads()) return;
@@ -138,14 +161,21 @@ export class ModelManagementService {
 
     this.isRefreshing.set(true);
     try {
-      const [promptStatus, summarizerStatus, webGpuAvailable, storageEstimate, cachedMap] =
-        await Promise.all([
-          this.probeBuiltInAvailability('language-model'),
-          this.probeBuiltInAvailability('summarizer'),
-          this.probeWebGpu(),
-          this.probeStorage(),
-          this.probeCacheEntries(),
-        ]);
+      const [
+        promptStatus,
+        summarizerStatus,
+        translatorStatus,
+        webGpuAvailable,
+        storageEstimate,
+        cachedMap,
+      ] = await Promise.all([
+        this.probeBuiltInAvailability('language-model'),
+        this.probeBuiltInAvailability('summarizer'),
+        this.probeBuiltInAvailability('translator'),
+        this.probeWebGpu(),
+        this.probeStorage(),
+        this.probeCacheEntries(),
+      ]);
 
       const nav = globalThis.navigator as Navigator & { deviceMemory?: number };
       const deviceMemoryGb = typeof nav?.deviceMemory === 'number' ? nav.deviceMemory : null;
@@ -156,8 +186,13 @@ export class ModelManagementService {
       const nextStatuses: Record<string, ModelAvailabilityStatus> = {};
       for (const model of this.catalog()) {
         if (model.sourceType === 'built-in') {
-          nextStatuses[model.id] =
-            model.apiKind === 'summarizer' ? summarizerStatus : promptStatus;
+          if (model.apiKind === 'summarizer') {
+            nextStatuses[model.id] = summarizerStatus;
+          } else if (model.apiKind === 'translator') {
+            nextStatuses[model.id] = translatorStatus;
+          } else {
+            nextStatuses[model.id] = promptStatus;
+          }
         } else {
           nextStatuses[model.id] = cachedMap[model.id] !== undefined ? 'available' : 'downloadable';
         }
@@ -173,14 +208,21 @@ export class ModelManagementService {
         nextStatuses,
       );
 
+      const promptApiSupported = this.getLanguageModelApi() !== null;
+      const summarizerSupported = this.getSummarizerApi() !== null;
+      const translatorSupported = this.getTranslatorApi() !== null;
+
       this.statuses.set(nextStatuses);
       this.cachedBytesMap.set(cachedMap);
       this.systemProfile.set({
         isBrowser: true,
-        promptApiSupported: this.getLanguageModelApi() !== null,
+        builtInAiSupported: promptApiSupported || summarizerSupported || translatorSupported,
+        promptApiSupported,
         promptApiStatus: promptStatus,
-        summarizerSupported: this.getSummarizerApi() !== null,
+        summarizerSupported,
         summarizerStatus,
+        translatorSupported,
+        translatorStatus,
         webGpuAvailable,
         deviceMemoryGb,
         hardwareConcurrency,
@@ -208,9 +250,11 @@ export class ModelManagementService {
 
     if (model.sourceType === 'built-in') {
       if (model.apiKind === 'language-model' && !profile.promptApiSupported) {
-        reasons.push('Chrome Prompt API (LanguageModel) is not enabled in this browser.');
+        reasons.push('Chrome Prompt API (LanguageModel) is not supported in this browser.');
       } else if (model.apiKind === 'summarizer' && !profile.summarizerSupported) {
-        reasons.push('Chrome Summarizer API is not enabled in this browser.');
+        reasons.push('Chrome Summarizer API is not supported in this browser.');
+      } else if (model.apiKind === 'translator' && !profile.translatorSupported) {
+        reasons.push('Chrome Translate API is not supported in this browser.');
       } else if (currentStatus === 'unavailable') {
         reasons.push('Chrome reported this built-in model as unavailable on this device.');
       }
@@ -342,8 +386,22 @@ export class ModelManagementService {
       throw new Error('Model download URL must use HTTPS.');
     }
 
-    const response = await globalThis.fetch(model.downloadUrl, { signal });
+    const token = this.settings.hfToken().trim();
+    const headers: Record<string, string> = {};
+    if (token && model.downloadUrl.startsWith('https://huggingface.co/')) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const response = await globalThis.fetch(model.downloadUrl, {
+      signal,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+    });
     if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(
+          `Hugging Face authentication required or token invalid (HTTP ${response.status}). Configure HF_TOKEN in Settings.`,
+        );
+      }
       throw new Error(`Download failed with HTTP ${response.status}.`);
     }
 
@@ -448,9 +506,24 @@ export class ModelManagementService {
     if (model.apiKind === 'summarizer') {
       const api = this.getSummarizerApi();
       if (!api) {
-        throw new Error('Chrome Summarizer API is not enabled.');
+        throw new Error('Chrome Summarizer API is not supported.');
       }
       const session = await api.create({ signal, monitor: attachMonitor });
+      this.activeSessions.set(model.id, session);
+      return;
+    }
+
+    if (model.apiKind === 'translator') {
+      const api = this.getTranslatorApi();
+      if (!api) {
+        throw new Error('Chrome Translate API is not supported.');
+      }
+      const session = await api.create({
+        sourceLanguage: 'en',
+        targetLanguage: 'es',
+        signal,
+        monitor: attachMonitor,
+      });
       this.activeSessions.set(model.id, session);
       return;
     }
@@ -506,38 +579,59 @@ export class ModelManagementService {
       };
     }
 
-    const hasEnoughRam = signals.deviceMemoryGb === null || signals.deviceMemoryGb >= 4;
-    const hasEnoughStorage =
-      signals.availableStorageBytes === null || signals.availableStorageBytes >= 260_000_000;
+    const hasRam4 = signals.deviceMemoryGb === null || signals.deviceMemoryGb >= 4;
+    const hasRam8 = signals.deviceMemoryGb === null || signals.deviceMemoryGb >= 8;
+    const hasStorage45 =
+      signals.availableStorageBytes === null || signals.availableStorageBytes >= 4_500_000_000;
+    const hasStorage25 =
+      signals.availableStorageBytes === null || signals.availableStorageBytes >= 2_500_000_000;
 
     if (
       signals.webGpuAvailable &&
-      hasEnoughRam &&
-      hasEnoughStorage &&
-      statuses['smollm2-360m-instruct-onnx'] !== 'unavailable'
+      hasRam8 &&
+      hasStorage45 &&
+      statuses['litert-gemma-4-e4b-it'] !== 'unavailable'
     ) {
       return {
-        modelId: 'smollm2-360m-instruct-onnx',
+        modelId: 'litert-gemma-4-e4b-it',
         reason:
-          'WebGPU acceleration is available; SmolLM2-360M-Instruct offers local text generation cached in the Cache API.',
+          'WebGPU acceleration and 8+ GB RAM are available; Gemma 4 E4B Instruct (LiteRT-LM) provides the strongest local chat quality.',
+      };
+    }
+
+    if (
+      signals.webGpuAvailable &&
+      hasRam4 &&
+      hasStorage25 &&
+      statuses['litert-gemma-4-e2b-it'] !== 'unavailable'
+    ) {
+      return {
+        modelId: 'litert-gemma-4-e2b-it',
+        reason:
+          'WebGPU acceleration is available; Gemma 4 E2B Instruct (LiteRT-LM) balances local speed and memory usage.',
       };
     }
 
     return {
-      modelId: 'all-minilm-l6-v2-onnx',
+      modelId: 'litert-embeddinggemma-2-740m',
       reason:
-        'Compact 23 MB embedding model runs reliably on CPU/WASM with minimal memory and storage requirements.',
+        'EmbeddingGemma 2 740M (LiteRT-LM) runs reliably on devices without WebGPU or high memory.',
     };
   }
 
   private async probeBuiltInAvailability(
-    kind: 'language-model' | 'summarizer',
+    kind: 'language-model' | 'summarizer' | 'translator',
   ): Promise<ModelAvailabilityStatus> {
     try {
       if (kind === 'summarizer') {
         const api = this.getSummarizerApi();
         if (!api) return 'unavailable';
         return await api.availability();
+      }
+      if (kind === 'translator') {
+        const api = this.getTranslatorApi();
+        if (!api) return 'unavailable';
+        return await api.availability({ sourceLanguage: 'en', targetLanguage: 'es' });
       }
       const api = this.getLanguageModelApi();
       if (!api) return 'unavailable';
@@ -621,6 +715,28 @@ export class ModelManagementService {
       ai?: { summarizer?: SummarizerApiLike };
     };
     return g.Summarizer ?? g.ai?.summarizer ?? null;
+  }
+
+  private getTranslatorApi(): TranslatorApiLike | null {
+    const g = globalThis as unknown as {
+      Translator?: TranslatorApiLike;
+      ai?: { translator?: TranslatorApiLike };
+    };
+    return g.Translator ?? g.ai?.translator ?? null;
+  }
+
+  private isModelSupported(
+    model: ManagedModelDefinition,
+    profile: SystemCapabilityProfile,
+  ): boolean {
+    if (!profile.isBrowser) return false;
+    if (model.sourceType === 'cache-api') {
+      return 'caches' in globalThis;
+    }
+    if (model.apiKind === 'language-model') return profile.promptApiSupported;
+    if (model.apiKind === 'summarizer') return profile.summarizerSupported;
+    if (model.apiKind === 'translator') return profile.translatorSupported;
+    return false;
   }
 
   private isAbortError(error: unknown): boolean {

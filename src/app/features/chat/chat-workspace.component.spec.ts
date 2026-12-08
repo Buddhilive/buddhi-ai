@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router, withComponentInputBinding } from '@angular/router';
 import { routes } from '../../app.routes';
+import { ModelManagementService } from '../../services/model-management.service';
 import { LkSidebarService } from '../../services/sidebar.service';
 import {
   CHAT_RESPONSE_PROVIDER,
@@ -64,14 +65,55 @@ describe('ChatWorkspaceComponent', () => {
     expect(compiled.querySelector('app-chat-prompt-input')).toBeTruthy();
   });
 
-  it('surfaces on-device AI readiness and Manage Models link in the model selector', async () => {
+  it('disables chat input and model selector and shows an alert when no active models exist', async () => {
+    delete (globalThis as Record<string, unknown>)['LanguageModel'];
+    delete (globalThis as Record<string, unknown>)['Summarizer'];
+    delete (globalThis as Record<string, unknown>)['Translator'];
+
+    const modelService = TestBed.inject(ModelManagementService);
     const fixture = TestBed.createComponent(ChatWorkspaceComponent);
     fixture.detectChanges();
+    await modelService.refreshStatus();
     await fixture.whenStable();
+    fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
+    const alert = compiled.querySelector('[data-testid="no-active-models-alert"]');
+    const setupLink = compiled.querySelector('[data-testid="setup-models-link"]');
+    const trigger = compiled.querySelector('[lkModelSelectorTrigger]') as HTMLButtonElement | null;
+    const textarea = compiled.querySelector('textarea[lkPromptInputTextarea]') as
+      | HTMLTextAreaElement
+      | null;
+    const submitBtn = compiled.querySelector(
+      'button[lkPromptInputSubmit]',
+    ) as HTMLButtonElement | null;
+
+    expect(alert).toBeTruthy();
+    expect(setupLink?.getAttribute('href')).toBe('/models');
+    expect(trigger?.disabled).toBe(true);
+    expect(textarea?.disabled).toBe(true);
+    expect(submitBtn?.disabled).toBe(true);
+  });
+
+  it('surfaces on-device AI readiness and Manage Models link in the model selector when an active model exists', async () => {
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn(async () => 'available' as const),
+      create: vi.fn(async () => ({})),
+    };
+
+    const modelService = TestBed.inject(ModelManagementService);
+    const fixture = TestBed.createComponent(ChatWorkspaceComponent);
+    fixture.detectChanges();
+    await modelService.refreshStatus();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    expect(compiled.querySelector('[data-testid="no-active-models-alert"]')).toBeNull();
+
     const trigger = compiled.querySelector('[lkModelSelectorTrigger]') as HTMLButtonElement | null;
     expect(trigger).toBeTruthy();
+    expect(trigger?.disabled).toBe(false);
     trigger?.click();
     fixture.detectChanges();
     await fixture.whenStable();
@@ -80,5 +122,7 @@ describe('ChatWorkspaceComponent', () => {
     const manageLink = document.querySelector('[data-testid="manage-models-link"]');
     expect(statusBadge).toBeTruthy();
     expect(manageLink?.getAttribute('href')).toBe('/models');
+
+    delete (globalThis as Record<string, unknown>)['LanguageModel'];
   });
 });

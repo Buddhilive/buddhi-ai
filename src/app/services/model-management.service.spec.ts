@@ -1,11 +1,13 @@
 import { TestBed } from '@angular/core/testing';
 import { MODEL_CACHE_NAME } from './model-catalog';
 import { ModelManagementService } from './model-management.service';
+import { SettingsService } from './settings.service';
 import type {
   DownloadProgressEventLike,
   LanguageModelApiLike,
   LanguageModelMonitor,
   LanguageModelSessionLike,
+  TranslatorApiLike,
 } from './model-management.types';
 
 function createMockCaches() {
@@ -194,31 +196,71 @@ describe('ModelManagementService', () => {
     expect(service.hasActiveDownloads()).toBe(false);
   });
 
-  it('caches, lists, and deletes Cache API models', async () => {
+  it('caches, lists, and deletes Cache API models using HF_TOKEN when configured', async () => {
     const { store, cachesMock } = createMockCaches();
     (globalThis as Record<string, unknown>)['caches'] = cachesMock;
     mockStorageEstimate(10_000_000_000, 0);
 
+    const settings = TestBed.inject(SettingsService);
+    await settings.saveHfToken('hf_test_secret_123');
+
     const payload = new Uint8Array([1, 2, 3, 4]);
-    globalThis.fetch = vi.fn(async () => {
+    const fetchSpy = vi.fn(async () => {
       return new Response(payload, {
         status: 200,
         headers: { 'Content-Length': String(payload.byteLength) },
       });
     });
+    globalThis.fetch = fetchSpy;
 
     const service = TestBed.inject(ModelManagementService);
     await service.refreshStatus();
 
-    await service.downloadModel('all-minilm-l6-v2-onnx');
+    await service.downloadModel('litert-embeddinggemma-2-740m');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm'),
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer hf_test_secret_123' },
+      }),
+    );
     expect(store.size).toBe(1);
     expect(await service.getCachedModels()).toHaveLength(1);
-    expect(service.models().find((m) => m.id === 'all-minilm-l6-v2-onnx')?.status).toBe('available');
+    expect(service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.status).toBe(
+      'available',
+    );
+    expect(service.hasActiveModels()).toBe(true);
 
-    await service.deleteModel('all-minilm-l6-v2-onnx');
+    await service.deleteModel('litert-embeddinggemma-2-740m');
     expect(store.size).toBe(0);
-    expect(service.models().find((m) => m.id === 'all-minilm-l6-v2-onnx')?.status).toBe(
+    expect(service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.status).toBe(
       'downloadable',
     );
+    expect(service.hasActiveModels()).toBe(false);
+  });
+
+  it('exposes Built-In (including Translate API) and Web LLM model groups with support flags', async () => {
+    const mockTranslator: TranslatorApiLike = {
+      availability: vi.fn(async () => 'downloadable' as const),
+      create: vi.fn(async () => ({ destroy: vi.fn() })),
+    };
+    (globalThis as Record<string, unknown>)['Translator'] = mockTranslator;
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    expect(service.builtInModels().map((m) => m.id)).toEqual([
+      'gemini-nano-prompt',
+      'gemini-nano-summarizer',
+      'gemini-nano-translator',
+    ]);
+    expect(service.webLlmModels().map((m) => m.huggingfaceRepo)).toEqual([
+      'litert-community/gemma-4-E4B-it-litert-lm',
+      'litert-community/gemma-4-E2B-it-litert-lm',
+      'litert-community/embeddinggemma-2-740m-litert-lm',
+    ]);
+    expect(service.systemProfile().translatorSupported).toBe(true);
+    expect(service.systemProfile().builtInAiSupported).toBe(true);
+
+    delete (globalThis as Record<string, unknown>)['Translator'];
   });
 });

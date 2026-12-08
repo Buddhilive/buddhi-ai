@@ -1,5 +1,6 @@
-import { DOCUMENT, isPlatformBrowser } from '@angular/common';
+import { DOCUMENT, isPlatformBrowser, NgTemplateOutlet } from '@angular/common';
 import { Component, computed, inject, OnInit, PLATFORM_ID, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import {
   AlertTriangle,
   Check,
@@ -7,6 +8,7 @@ import {
   Cpu,
   Download,
   HardDrive,
+  KeyRound,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -26,8 +28,10 @@ import {
 } from '../../components/ui/card';
 import { LkIcon } from '../../components/ui/icon/icon';
 import { LkProgress } from '../../components/ui/progress';
+import { LkTabs, LkTabsContent, LkTabsList, LkTabsTrigger } from '../../components/ui/tabs';
 import { ModelManagementService } from '../../services/model-management.service';
-import type { ManagedModelView, ModelAvailabilityStatus } from '../../services/model-management.types';
+import type { ManagedModelView } from '../../services/model-management.types';
+import { SettingsService } from '../../services/settings.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
 
 function formatBytes(bytes: number | null | undefined): string {
@@ -43,6 +47,8 @@ function formatBytes(bytes: number | null | undefined): string {
 @Component({
   selector: 'app-models-page',
   imports: [
+    NgTemplateOutlet,
+    RouterLink,
     ChatHeaderComponent,
     LkAlert,
     LkAlertTitle,
@@ -57,6 +63,10 @@ function formatBytes(bytes: number | null | undefined): string {
     LkCardFooter,
     LkIcon,
     LkProgress,
+    LkTabs,
+    LkTabsList,
+    LkTabsTrigger,
+    LkTabsContent,
   ],
   host: {
     class: 'flex h-full min-h-0 flex-col bg-background text-foreground',
@@ -209,7 +219,7 @@ function formatBytes(bytes: number | null | undefined): string {
         </section>
 
         <section aria-labelledby="model-catalog-heading" class="space-y-4">
-          <div class="flex items-center justify-between">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <h2 id="model-catalog-heading" class="text-lg font-medium">Available Models</h2>
             @if (modelService.hasActiveDownloads()) {
               <span lkBadge variant="secondary" data-testid="active-download-indicator">
@@ -218,152 +228,223 @@ function formatBytes(bytes: number | null | undefined): string {
             }
           </div>
 
-          <div class="grid gap-4 md:grid-cols-2">
-            @for (model of modelService.models(); track model.id) {
-              <article lkCard [attr.data-testid]="'model-card-' + model.id">
-                <div lkCardHeader>
-                  <div class="flex flex-wrap items-start justify-between gap-2">
-                    <div class="space-y-1">
-                      <h3 lkCardTitle class="text-base">{{ model.name }}</h3>
-                      <p class="text-xs text-muted-foreground">{{ model.provider }}</p>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      @if (model.isRecommended) {
-                        <span lkBadge variant="default" data-testid="best-model-badge">
-                          <lk-icon [icon]="SparklesIcon" class="size-3" />
-                          Best for your system
-                        </span>
-                      }
-                      <span
-                        lkBadge
-                        [variant]="statusBadgeVariant(model.status)"
-                        [attr.data-testid]="'status-badge-' + model.id"
-                      >
-                        {{ statusLabel(model.status) }}
+          <lk-tabs [(value)]="activeTab" data-testid="models-tabs">
+            <lk-tabs-list>
+              <button lkTabsTrigger value="built-in" data-testid="tab-built-in">
+                <span>Built-In</span>
+                @if (!profile().builtInAiSupported) {
+                  <span lkBadge variant="destructive" class="ml-1.5" data-testid="built-in-not-supported-badge">
+                    Not supported
+                  </span>
+                }
+              </button>
+              <button lkTabsTrigger value="web-llm" data-testid="tab-web-llm">
+                <span>Web LLM</span>
+              </button>
+            </lk-tabs-list>
+
+            <lk-tabs-content value="built-in" class="mt-4 space-y-4">
+              @if (!profile().builtInAiSupported) {
+                <lk-alert variant="destructive" data-testid="built-in-unsupported-alert">
+                  <lk-icon [icon]="AlertIcon" class="size-4" />
+                  <div lkAlertTitle>Built-In AI is not supported in this browser</div>
+                  <div lkAlertDescription class="text-sm">
+                    Your current browser does not expose Chrome Built-in AI APIs
+                    (<code>LanguageModel</code>, <code>Summarizer</code>, or
+                    <code>Translator</code>). Built-In models are disabled. Switch to the
+                    <strong>Web LLM</strong> tab to download LiteRT-LM models from Hugging Face.
+                  </div>
+                </lk-alert>
+              }
+
+              <div class="grid gap-4 md:grid-cols-2">
+                @for (model of modelService.builtInModels(); track model.id) {
+                  <ng-container
+                    *ngTemplateOutlet="modelCardTemplate; context: { $implicit: model }"
+                  />
+                }
+              </div>
+            </lk-tabs-content>
+
+            <lk-tabs-content value="web-llm" class="mt-4 space-y-4">
+              @if (!settings.hasHfToken()) {
+                <lk-alert variant="default" data-testid="hf-token-missing-alert">
+                  <lk-icon [icon]="KeyIcon" class="size-4" />
+                  <div lkAlertTitle>Hugging Face token (HF_TOKEN) is not configured</div>
+                  <div lkAlertDescription class="mt-1.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+                    <span>
+                      Configure your <code>HF_TOKEN</code> to download gated or rate-limited
+                      LiteRT-LM models from Hugging Face.
+                    </span>
+                    <a
+                      routerLink="/settings"
+                      lkButton
+                      variant="outline"
+                      size="sm"
+                      data-testid="configure-hf-token-link"
+                    >
+                      Configure HF_TOKEN in Settings
+                    </a>
+                  </div>
+                </lk-alert>
+              }
+
+              <div class="grid gap-4 md:grid-cols-2">
+                @for (model of modelService.webLlmModels(); track model.id) {
+                  <ng-container
+                    *ngTemplateOutlet="modelCardTemplate; context: { $implicit: model }"
+                  />
+                }
+              </div>
+            </lk-tabs-content>
+          </lk-tabs>
+
+          <ng-template #modelCardTemplate let-model>
+            <article lkCard [attr.data-testid]="'model-card-' + model.id">
+              <div lkCardHeader>
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                  <div class="space-y-1">
+                    <h3 lkCardTitle class="text-base">{{ model.name }}</h3>
+                    <p class="text-xs text-muted-foreground">
+                      {{ model.huggingfaceRepo ? model.huggingfaceRepo : model.provider }}
+                    </p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    @if (model.isRecommended) {
+                      <span lkBadge variant="default" data-testid="best-model-badge">
+                        <lk-icon [icon]="SparklesIcon" class="size-3" />
+                        Best for your system
+                      </span>
+                    }
+                    <span
+                      lkBadge
+                      [variant]="statusBadgeVariant(model)"
+                      [attr.data-testid]="'status-badge-' + model.id"
+                    >
+                      {{ statusLabel(model) }}
+                    </span>
+                  </div>
+                </div>
+                <p lkCardDescription class="pt-1">{{ model.description }}</p>
+              </div>
+
+              <div lkCardContent class="space-y-3">
+                <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span lkBadge variant="outline">
+                    <lk-icon [icon]="HardDriveIcon" class="size-3" />
+                    {{ model.sourceType === 'built-in' ? 'Chrome Managed' : 'Cache API' }}
+                  </span>
+                  <span>Est. size: {{ formatBytes(model.estimatedSizeBytes) }}</span>
+                  @if (model.cachedBytes !== undefined) {
+                    <span>Cached: {{ formatBytes(model.cachedBytes) }}</span>
+                  }
+                </div>
+
+                <div class="flex flex-wrap gap-1.5">
+                  @for (cap of model.capabilities; track cap) {
+                    <span lkBadge variant="secondary">{{ cap }}</span>
+                  }
+                </div>
+
+                @if (model.downloadState.status === 'downloading') {
+                  <div class="space-y-1.5" [attr.data-testid]="'progress-container-' + model.id">
+                    <div class="flex items-center justify-between text-xs">
+                      <span class="font-medium">
+                        {{
+                          model.downloadState.indeterminate
+                            ? 'Downloading…'
+                            : 'Downloading (' + model.downloadState.percentage + '%)'
+                        }}
+                      </span>
+                      <span class="text-muted-foreground">
+                        {{ formatBytes(model.downloadState.loadedBytes) }}
+                        @if (model.downloadState.totalBytes > 0) {
+                          / {{ formatBytes(model.downloadState.totalBytes) }}
+                        }
                       </span>
                     </div>
+                    <lk-progress
+                      [value]="model.downloadState.indeterminate ? null : model.downloadState.percentage"
+                      [attr.aria-label]="model.name + ' download progress'"
+                    />
                   </div>
-                  <p lkCardDescription class="pt-1">{{ model.description }}</p>
-                </div>
+                }
 
-                <div lkCardContent class="space-y-3">
-                  <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span lkBadge variant="outline">
-                      <lk-icon [icon]="HardDriveIcon" class="size-3" />
-                      {{ model.sourceType === 'built-in' ? 'Chrome Managed' : 'Cache API' }}
-                    </span>
-                    <span>Est. size: {{ formatBytes(model.estimatedSizeBytes) }}</span>
-                    @if (model.cachedBytes !== undefined) {
-                      <span>Cached: {{ formatBytes(model.cachedBytes) }}</span>
+                @if (model.downloadState.status === 'error' && model.downloadState.errorMessage) {
+                  <p class="text-xs text-destructive" role="alert">
+                    {{ model.downloadState.errorMessage }}
+                  </p>
+                }
+
+                @if (!model.downloadAbility.allowed && model.status !== 'available') {
+                  <ul class="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                    @for (reason of model.downloadAbility.reasons; track reason) {
+                      <li>{{ reason }}</li>
                     }
-                  </div>
+                  </ul>
+                }
 
-                  <div class="flex flex-wrap gap-1.5">
-                    @for (cap of model.capabilities; track cap) {
-                      <span lkBadge variant="secondary">{{ cap }}</span>
-                    }
-                  </div>
+                @if (model.sourceType === 'built-in') {
+                  <p class="text-xs text-muted-foreground">
+                    Chrome manages built-in model binaries, updates, and automatic disk purges.
+                  </p>
+                }
+              </div>
 
-                  @if (model.downloadState.status === 'downloading') {
-                    <div class="space-y-1.5" [attr.data-testid]="'progress-container-' + model.id">
-                      <div class="flex items-center justify-between text-xs">
-                        <span class="font-medium">
-                          {{
-                            model.downloadState.indeterminate
-                              ? 'Downloading…'
-                              : 'Downloading (' + model.downloadState.percentage + '%)'
-                          }}
-                        </span>
-                        <span class="text-muted-foreground">
-                          {{ formatBytes(model.downloadState.loadedBytes) }}
-                          @if (model.downloadState.totalBytes > 0) {
-                            / {{ formatBytes(model.downloadState.totalBytes) }}
-                          }
-                        </span>
-                      </div>
-                      <lk-progress
-                        [value]="model.downloadState.indeterminate ? null : model.downloadState.percentage"
-                        [attr.aria-label]="model.name + ' download progress'"
-                      />
-                    </div>
-                  }
-
-                  @if (model.downloadState.status === 'error' && model.downloadState.errorMessage) {
-                    <p class="text-xs text-destructive" role="alert">
-                      {{ model.downloadState.errorMessage }}
-                    </p>
-                  }
-
-                  @if (!model.downloadAbility.allowed && model.status !== 'available') {
-                    <ul class="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                      @for (reason of model.downloadAbility.reasons; track reason) {
-                        <li>{{ reason }}</li>
-                      }
-                    </ul>
-                  }
-
-                  @if (model.sourceType === 'built-in') {
-                    <p class="text-xs text-muted-foreground">
-                      Chrome manages built-in model binaries, updates, and automatic disk purges.
-                    </p>
-                  }
-                </div>
-
-                <div lkCardFooter class="mt-auto flex flex-wrap items-center gap-2">
-                  @if (model.downloadState.status === 'downloading') {
-                    <button
-                      lkButton
-                      variant="outline"
-                      size="sm"
-                      type="button"
-                      [attr.data-testid]="'cancel-btn-' + model.id"
-                      (click)="cancelDownload(model)"
-                    >
-                      <lk-icon [icon]="XIcon" class="size-4" />
-                      <span>Cancel</span>
-                    </button>
-                  } @else if (model.status !== 'available') {
-                    <button
-                      lkButton
-                      variant="default"
-                      size="sm"
-                      type="button"
-                      [disabled]="!model.downloadAbility.allowed"
-                      [attr.data-testid]="'download-btn-' + model.id"
-                      (click)="startDownload(model)"
-                    >
-                      <lk-icon [icon]="DownloadIcon" class="size-4" />
-                      <span>Download</span>
-                    </button>
-                  } @else if (model.sourceType === 'cache-api') {
-                    <button
-                      lkButton
-                      variant="destructive"
-                      size="sm"
-                      type="button"
-                      [attr.data-testid]="'delete-btn-' + model.id"
-                      (click)="deleteModel(model)"
-                    >
-                      <lk-icon [icon]="TrashIcon" class="size-4" />
-                      <span>Delete from Cache</span>
-                    </button>
-                  } @else {
-                    <button
-                      lkButton
-                      variant="outline"
-                      size="sm"
-                      type="button"
-                      [attr.data-testid]="'reset-btn-' + model.id"
-                      (click)="deleteModel(model)"
-                    >
-                      <lk-icon [icon]="ResetIcon" class="size-4" />
-                      <span>Reset Session</span>
-                    </button>
-                  }
-                </div>
-              </article>
-            }
-          </div>
+              <div lkCardFooter class="mt-auto flex flex-wrap items-center gap-2">
+                @if (model.downloadState.status === 'downloading') {
+                  <button
+                    lkButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    [attr.data-testid]="'cancel-btn-' + model.id"
+                    (click)="cancelDownload(model)"
+                  >
+                    <lk-icon [icon]="XIcon" class="size-4" />
+                    <span>Cancel</span>
+                  </button>
+                } @else if (model.status !== 'available') {
+                  <button
+                    lkButton
+                    variant="default"
+                    size="sm"
+                    type="button"
+                    [disabled]="!model.isSupported || !model.downloadAbility.allowed"
+                    [attr.data-testid]="'download-btn-' + model.id"
+                    (click)="startDownload(model)"
+                  >
+                    <lk-icon [icon]="DownloadIcon" class="size-4" />
+                    <span>{{ model.isSupported ? 'Download' : 'Not supported' }}</span>
+                  </button>
+                } @else if (model.sourceType === 'cache-api') {
+                  <button
+                    lkButton
+                    variant="destructive"
+                    size="sm"
+                    type="button"
+                    [attr.data-testid]="'delete-btn-' + model.id"
+                    (click)="deleteModel(model)"
+                  >
+                    <lk-icon [icon]="TrashIcon" class="size-4" />
+                    <span>Delete from Cache</span>
+                  </button>
+                } @else {
+                  <button
+                    lkButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    [attr.data-testid]="'reset-btn-' + model.id"
+                    (click)="deleteModel(model)"
+                  >
+                    <lk-icon [icon]="ResetIcon" class="size-4" />
+                    <span>Reset Session</span>
+                  </button>
+                }
+              </div>
+            </article>
+          </ng-template>
         </section>
       </div>
     </div>
@@ -371,10 +452,12 @@ function formatBytes(bytes: number | null | undefined): string {
 })
 export class ModelsPageComponent implements OnInit {
   protected readonly modelService = inject(ModelManagementService);
+  protected readonly settings = inject(SettingsService);
   private readonly doc = inject(DOCUMENT);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   protected readonly profile = this.modelService.systemProfile;
+  protected readonly activeTab = signal<'built-in' | 'web-llm'>('built-in');
   protected readonly copiedSnippet = signal<string | null>(null);
   protected readonly liveAnnouncement = signal<string>('');
 
@@ -395,6 +478,7 @@ export class ModelsPageComponent implements OnInit {
   protected readonly CpuIcon = Cpu;
   protected readonly DownloadIcon = Download;
   protected readonly HardDriveIcon = HardDrive;
+  protected readonly KeyIcon = KeyRound;
   protected readonly RefreshIcon = RefreshCw;
   protected readonly ResetIcon = RotateCcw;
   protected readonly SparklesIcon = Sparkles;
@@ -455,8 +539,11 @@ export class ModelsPageComponent implements OnInit {
     }
   }
 
-  protected statusLabel(status: ModelAvailabilityStatus): string {
-    switch (status) {
+  protected statusLabel(model: ManagedModelView): string {
+    if (!model.isSupported) {
+      return 'Not supported';
+    }
+    switch (model.status) {
       case 'available':
         return 'Available';
       case 'downloadable':
@@ -470,8 +557,11 @@ export class ModelsPageComponent implements OnInit {
     }
   }
 
-  protected statusBadgeVariant(status: ModelAvailabilityStatus): BadgeVariant {
-    switch (status) {
+  protected statusBadgeVariant(model: ManagedModelView): BadgeVariant {
+    if (!model.isSupported) {
+      return 'destructive';
+    }
+    switch (model.status) {
       case 'available':
         return 'default';
       case 'downloadable':
