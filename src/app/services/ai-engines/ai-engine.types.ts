@@ -1,4 +1,5 @@
 import type { Signal } from '@angular/core';
+import type { InputOverflowStrategy } from '@litert-lm/core';
 
 export type EngineKind = 'built-in-ai' | 'litert-lm';
 
@@ -101,7 +102,7 @@ export interface EngineErrorEvent {
   readonly userMessage: string;
   readonly developerMessage: string;
   readonly timestamp: number;
-  readonly operation?: 'initialize' | 'completion';
+  readonly operation?: 'initialize' | 'completion' | 'embedding';
   readonly cause?: unknown;
 }
 
@@ -121,4 +122,50 @@ export interface ModelInferenceEngine {
   };
   initialize(modelId: string, signal?: AbortSignal): Promise<void>;
   destroy(): Promise<void> | void;
+}
+
+export type EmbeddingTaskType =
+  | 'search_document'
+  | 'search_query'
+  | 'classification'
+  | 'clustering'
+  | 'similarity';
+
+export type OpenAiEmbeddingEncodingFormat = 'float' | 'base64';
+
+export type OpenAiEmbeddingInputItem = string | Blob | readonly OpenAiContentPart[];
+
+export type OpenAiEmbeddingInput =
+  | OpenAiEmbeddingInputItem
+  | readonly OpenAiEmbeddingInputItem[];
+
+export interface OpenAiEmbeddingRequest {
+  readonly model: string;
+  readonly input: OpenAiEmbeddingInput;
+  readonly dimensions?: number;
+  readonly encoding_format?: OpenAiEmbeddingEncodingFormat;
+  readonly user?: string;
+  readonly taskType?: EmbeddingTaskType;
+  readonly normalize?: boolean;
+  readonly insertSpecialTokens?: boolean;
+  readonly inputOverflowStrategy?: InputOverflowStrategy;
+  readonly visionTokensPerImage?: number;
+}
+
+export interface OpenAiEmbeddingObject {
+  readonly object: 'embedding';
+  readonly index: number;
+  readonly embedding: readonly number[] | string;
+}
+
+export interface OpenAiEmbeddingUsage {
+  readonly prompt_tokens: number;
+  readonly total_tokens: number;
+}
+
+export interface OpenAiEmbeddingResponse {
+  readonly object: 'list';
+  readonly data: readonly OpenAiEmbeddingObject[];
+  readonly model: string;
+  readonly usage: OpenAiEmbeddingUsage;
 }

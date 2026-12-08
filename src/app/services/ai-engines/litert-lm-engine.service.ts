@@ -21,6 +21,7 @@ import type {
   LiteRtWorkerResponse,
 } from './litert-lm.worker';
 import { extractTextFromContent, toLiteRtContentParts } from './multimodal.utils';
+import { resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtWorkerLike {
   postMessage(message: LiteRtWorkerRequest): void;
@@ -461,21 +462,12 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     if (signal?.aborted) {
       throw new DOMException('Engine initialization aborted.', 'AbortError');
     }
-    let modelInput: ModelInput | undefined;
-    if (definition.downloadUrl && typeof caches !== 'undefined') {
-      const cache = await caches.open(MODEL_CACHE_NAME);
-      const cached = await cache.match(definition.downloadUrl);
-      if (cached) {
-        modelInput = await cached.blob();
-      }
-    }
-    modelInput ??= definition.huggingfaceRepo
-      ? `hf://${definition.huggingfaceRepo}`
-      : definition.downloadUrl;
-
-    if (!modelInput) {
-      throw new Error(`No cached weights or model URL found for "${definition.id}".`);
-    }
+    const modelInput = await resolveLiteRtModelInput({
+      modelId: definition.id,
+      cacheName: MODEL_CACHE_NAME,
+      downloadUrl: definition.downloadUrl,
+      huggingfaceRepo: definition.huggingfaceRepo,
+    });
 
     this.mainThreadEngine = await Engine.create({
       model: modelInput,

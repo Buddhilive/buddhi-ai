@@ -8,6 +8,7 @@ import type {
   OpenAiChatMessage,
 } from './ai-engine.types';
 import { extractTextFromContent, toLiteRtContentParts } from './multimodal.utils';
+import { resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtWorkerInitPayload {
   readonly modelId: string;
@@ -47,20 +48,7 @@ let activeStreamConversation: Conversation | null = null;
 let activeStreamReader: ReadableStreamDefaultReader<Message> | null = null;
 
 async function resolveModelInput(payload: LiteRtWorkerInitPayload): Promise<ModelInput> {
-  if (payload.downloadUrl && typeof caches !== 'undefined') {
-    const cache = await caches.open(payload.cacheName);
-    const cachedResponse = await cache.match(payload.downloadUrl);
-    if (cachedResponse) {
-      return await cachedResponse.blob();
-    }
-  }
-  if (payload.huggingfaceRepo) {
-    return `hf://${payload.huggingfaceRepo}`;
-  }
-  if (payload.downloadUrl) {
-    return payload.downloadUrl;
-  }
-  throw new Error(`No cached model or source URL available for "${payload.modelId}".`);
+  return resolveLiteRtModelInput(payload);
 }
 
 async function cleanupResources(): Promise<void> {
