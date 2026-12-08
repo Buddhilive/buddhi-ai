@@ -132,7 +132,7 @@ export interface ChatResponseProvider {
           {
             id: 'branch-1b',
             reasoning:
-              'Alternative perspective: emphasize URL-synced thread routing (`/chat/:id`) alongside signal-driven state.',
+              'Alternative perspective: emphasize URL-synced thread routing (`/app/chat/:id`) alongside signal-driven state.',
             reasoningDuration: 2,
             isReasoningStreaming: false,
             sources: [
@@ -141,11 +141,11 @@ export interface ChatResponseProvider {
                 href: 'https://angular.dev/guide/routing/common-router-tasks',
               },
             ],
-            content: `Binding \`/chat/:id\` directly to \`ChatWorkspaceComponent\` lets deep links, browser back/forward navigation, and sidebar selection stay synchronized with \`ChatStore\`.
+            content: `Binding \`/app/chat/:id\` directly to \`ChatWorkspaceComponent\` lets deep links, browser back/forward navigation, and sidebar selection stay synchronized with \`ChatStore\`.
 
-1. Navigating to \`/chat/:id\` activates the matching thread.
-2. Creating a new chat navigates to \`/chat/<new-id>\`.
-3. Deleting the active thread navigates cleanly to the next available thread or \`/\`.`,
+1. Navigating to \`/app/chat/:id\` activates the matching thread.
+2. Creating a new chat navigates to \`/app/chat/<new-id>\`.
+3. Deleting the active thread navigates cleanly to the next available thread or \`/app/chat\`.`,
             isStreaming: false,
           },
         ],
@@ -190,7 +190,7 @@ const doubled = computed(() => count() * 2);
 const editable = linkedSignal(() => doubled());
 \`\`\`
 
-For \`buddhi-ai\`, this keeps streaming message buffers, active branches, and scroll state deterministic.${hasAttachments ? `\n\nIncluded context from **${params.attachmentNames.join(', ')}**.` : ''}`,
+For \`BuddhiAI\`, this keeps streaming message buffers, active branches, and scroll state deterministic.${hasAttachments ? `\n\nIncluded context from **${params.attachmentNames.join(', ')}**.` : ''}`,
     };
   }
 

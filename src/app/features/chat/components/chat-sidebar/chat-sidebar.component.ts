@@ -18,7 +18,7 @@ import {
   LkDropdownMenuItem,
   LkDropdownMenuLabel,
   LkDropdownMenuSeparator,
-  LkDropdownMenuShortcut,
+  // LkDropdownMenuShortcut,
   LkDropdownMenuTrigger,
 } from '../../../../components/ui/dropdown-menu';
 import { LkIcon } from '../../../../components/ui/icon/icon';
@@ -49,7 +49,7 @@ import type { ChatThread } from '../../chat.models';
     LkDropdownMenuItem,
     LkDropdownMenuLabel,
     LkDropdownMenuSeparator,
-    LkDropdownMenuShortcut,
+    // LkDropdownMenuShortcut,
     LkDropdownMenuTrigger,
     LkIcon,
     LkSidebar,
@@ -68,29 +68,30 @@ import type { ChatThread } from '../../chat.models';
   template: `
     <lk-sidebar
       collapsible="icon"
-      ariaLabel="buddhi-ai navigation and conversation history"
+      ariaLabel="BuddhiAI navigation and conversation history"
     >
       <lk-sidebar-header>
         <ul lkSidebarMenu>
           <li lkSidebarMenuItem>
-            <button
-              lkSidebarMenuButton
-              size="lg"
-              type="button"
+            <!--
+              Header dropdown trigger disabled for now; will be used later.
               [lkDropdownMenuTrigger]="workspaceMenu"
-              class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+            -->
+            <div
+              class="flex h-12 w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-0!"
             >
-              <div
-                class="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary font-mono text-xs font-bold text-sidebar-primary-foreground"
-              >
-                b
-              </div>
+              <img
+                src="/logo-small.png"
+                alt="BuddhiAI logo"
+                class="size-8 shrink-0 rounded-lg object-contain"
+              />
               <div class="grid flex-1 text-left text-sm leading-tight">
-                <span class="truncate font-medium">buddhi-ai</span>
-                <span class="truncate text-xs text-muted-foreground">Local Research Workspace</span>
+                <span class="truncate font-medium">BuddhiAI</span>
+                <span class="truncate text-xs text-muted-foreground">Web AI Platform</span>
               </div>
-              <lk-icon [icon]="ChevronsIcon" class="ml-auto size-4" />
-            </button>
+              <!-- <lk-icon [icon]="ChevronsIcon" class="ml-auto size-4" /> -->
+            </div>
+            <!--
             <ng-template #workspaceMenu>
               <lk-dropdown-menu-content class="min-w-56 rounded-lg">
                 <lk-dropdown-menu-label class="text-xs text-muted-foreground">
@@ -98,7 +99,7 @@ import type { ChatThread } from '../../chat.models';
                 </lk-dropdown-menu-label>
                 <a
                   lkDropdownMenuItem
-                  routerLink="/"
+                  routerLink="/app/chat"
                   class="gap-2 p-2"
                   (click)="navigateHome.emit()"
                 >
@@ -124,6 +125,7 @@ import type { ChatThread } from '../../chat.models';
                 </button>
               </lk-dropdown-menu-content>
             </ng-template>
+            -->
           </li>
         </ul>
       </lk-sidebar-header>
@@ -146,7 +148,7 @@ import type { ChatThread } from '../../chat.models';
             <li lkSidebarMenuItem>
               <a
                 lkSidebarMenuButton
-                routerLink="/models"
+                routerLink="/app/models"
                 routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
                 #modelsLink="routerLinkActive"
                 [isActive]="modelsLink.isActive"
@@ -246,7 +248,7 @@ import type { ChatThread } from '../../chat.models';
                 <lk-avatar-fallback class="rounded-lg">BA</lk-avatar-fallback>
               </lk-avatar>
               <div class="grid flex-1 text-left text-sm leading-tight">
-                <span class="truncate font-medium">buddhi-ai</span>
+                <span class="truncate font-medium">BuddhiAI</span>
                 <span class="truncate text-xs text-muted-foreground">On-device mode</span>
               </div>
               <lk-icon [icon]="ChevronsIcon" class="ml-auto size-4" />
@@ -259,7 +261,7 @@ import type { ChatThread } from '../../chat.models';
                       <lk-avatar-fallback class="rounded-lg">BA</lk-avatar-fallback>
                     </lk-avatar>
                     <div class="grid flex-1 text-left text-sm leading-tight">
-                      <span class="truncate font-medium">buddhi-ai</span>
+                      <span class="truncate font-medium">BuddhiAI</span>
                       <span class="truncate text-xs text-muted-foreground">On-device mode</span>
                     </div>
                   </div>
@@ -267,7 +269,7 @@ import type { ChatThread } from '../../chat.models';
                 <lk-dropdown-menu-separator />
                 <a
                   lkDropdownMenuItem
-                  routerLink="/"
+                  routerLink="/app/chat"
                   (click)="navigateHome.emit()"
                 >
                   <lk-icon [icon]="MessageSquareIcon" class="size-4 text-muted-foreground" />
@@ -284,7 +286,7 @@ import type { ChatThread } from '../../chat.models';
                 <lk-dropdown-menu-separator />
                 <a
                   lkDropdownMenuItem
-                  routerLink="/settings"
+                  routerLink="/app/settings"
                   data-testid="sidebar-settings-link"
                 >
                   <lk-icon [icon]="SettingsIcon" class="size-4 text-muted-foreground" />

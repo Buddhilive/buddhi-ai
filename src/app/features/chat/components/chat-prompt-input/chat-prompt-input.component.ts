@@ -100,7 +100,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                 Set up at least one Built-In or Web LLM model before starting a conversation.
               </span>
               <a
-                routerLink="/models"
+                routerLink="/app/models"
                 lkButton
                 variant="outline"
                 size="sm"
@@ -255,7 +255,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                       </span>
                     </div>
                     <a
-                      routerLink="/models"
+                      routerLink="/app/models"
                       class="font-medium text-primary hover:underline"
                       data-testid="manage-models-link"
                       (click)="modelSelectorOpen.set(false)"

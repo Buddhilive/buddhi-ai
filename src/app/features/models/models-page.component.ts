@@ -105,7 +105,7 @@ function formatBytes(bytes: number | null | undefined): string {
             <div lkAlertTitle>Chrome Prompt API (Experimental) is not enabled</div>
             <div lkAlertDescription class="mt-2 space-y-2 text-sm">
               <p>
-                <code>buddhi-ai</code> uses Chrome's experimental Built-in AI
+                <code>BuddhiAI</code> uses Chrome's experimental Built-in AI
                 (<code>LanguageModel</code>). Enable it in Chrome before downloading Gemini Nano:
               </p>
               <ol class="list-decimal space-y-1.5 pl-5">
@@ -277,7 +277,7 @@ function formatBytes(bytes: number | null | undefined): string {
                       LiteRT-LM models from Hugging Face.
                     </span>
                     <a
-                      routerLink="/settings"
+                      routerLink="/app/settings"
                       lkButton
                       variant="outline"
                       size="sm"

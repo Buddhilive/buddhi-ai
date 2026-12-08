@@ -52,7 +52,7 @@ describe('ModelsPageComponent', () => {
     expect(el.querySelector('[data-testid="best-model-badge"]')).toBeTruthy();
   });
 
-  it('navigates to /models from sidebar link and preserves download progress across route changes', async () => {
+  it('navigates to /app/models from sidebar link and preserves download progress across route changes', async () => {
     let resolveCreate!: (val: LanguageModelSessionLike) => void;
     const mockLm: LanguageModelApiLike = {
       availability: vi.fn(async () => 'downloadable' as const),
@@ -83,15 +83,15 @@ describe('ModelsPageComponent', () => {
     const router = TestBed.inject(Router);
     const modelService = TestBed.inject(ModelManagementService);
     const fixture = TestBed.createComponent(App);
-    await router.navigateByUrl('/');
+    await router.navigateByUrl('/app/chat');
     fixture.detectChanges();
 
     const sidebarModelsLink = (fixture.nativeElement as HTMLElement).querySelector(
-      'a[href="/models"]',
+      'a[href="/app/models"]',
     );
     expect(sidebarModelsLink).toBeTruthy();
 
-    await router.navigateByUrl('/models');
+    await router.navigateByUrl('/app/models');
     fixture.detectChanges();
     await modelService.refreshStatus();
     fixture.detectChanges();
@@ -105,10 +105,10 @@ describe('ModelsPageComponent', () => {
       )?.textContent,
     ).toContain('42%');
 
-    // Navigate away to home chat and return to /models
-    await router.navigateByUrl('/');
+    // Navigate away to chat and return to /app/models
+    await router.navigateByUrl('/app/chat');
     fixture.detectChanges();
-    await router.navigateByUrl('/models');
+    await router.navigateByUrl('/app/models');
     fixture.detectChanges();
 
     const persistedProgress = (fixture.nativeElement as HTMLElement).querySelector(
@@ -121,7 +121,7 @@ describe('ModelsPageComponent', () => {
     await downloadPromise;
   });
 
-  it('renders Built-In and Web LLM tabs, disables unsupported Built-In AI, and links to /settings for HF_TOKEN', async () => {
+  it('renders Built-In and Web LLM tabs, disables unsupported Built-In AI, and links to /app/settings for HF_TOKEN', async () => {
     delete (globalThis as Record<string, unknown>)['LanguageModel'];
     delete (globalThis as Record<string, unknown>)['Summarizer'];
     delete (globalThis as Record<string, unknown>)['Translator'];
@@ -159,7 +159,7 @@ describe('ModelsPageComponent', () => {
     const hfAlert = el.querySelector('[data-testid="hf-token-missing-alert"]');
     const settingsLink = el.querySelector('[data-testid="configure-hf-token-link"]');
     expect(hfAlert).toBeTruthy();
-    expect(settingsLink?.getAttribute('href')).toBe('/settings');
+    expect(settingsLink?.getAttribute('href')).toBe('/app/settings');
 
     expect(el.querySelector('[data-testid="model-card-litert-gemma-4-e4b-it"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="model-card-litert-gemma-4-e2b-it"]')).toBeTruthy();

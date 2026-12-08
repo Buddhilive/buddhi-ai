@@ -5,10 +5,20 @@ import { ChatWorkspaceComponent } from './features/chat/chat-workspace.component
 export const routes: Routes = [
   {
     path: '',
+    loadComponent: () =>
+      import('./features/home/home-page.component').then((m) => m.HomePageComponent),
+  },
+  {
+    path: 'app',
     component: ChatShellComponent,
     children: [
       {
         path: '',
+        redirectTo: 'chat',
+        pathMatch: 'full',
+      },
+      {
+        path: 'chat',
         component: ChatWorkspaceComponent,
       },
       {

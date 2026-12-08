@@ -55,14 +55,14 @@ export class ChatWorkspaceComponent {
     effect(() => {
       const routeId = this.id();
       if (routeId && !this.store.selectThread(routeId)) {
-        void this.router.navigate(['/'], { replaceUrl: true });
+        void this.router.navigate(['/app/chat'], { replaceUrl: true });
       }
     });
   }
 
   protected onNewChat(): void {
     const thread = this.store.createNewChat();
-    void this.router.navigate(['/chat', thread.id]);
+    void this.router.navigate(['/app/chat', thread.id]);
   }
 
   protected handlePromptSubmit(message: PromptSubmitMessage): void {

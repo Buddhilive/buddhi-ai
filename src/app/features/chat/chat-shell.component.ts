@@ -41,19 +41,19 @@ export class ChatShellComponent {
 
   protected onNewChat(): void {
     const thread = this.store.createNewChat();
-    void this.router.navigate(['/chat', thread.id]);
+    void this.router.navigate(['/app/chat', thread.id]);
     this.closeMobileSidebar();
   }
 
   protected onSelectThread(threadId: string): void {
     this.store.selectThread(threadId);
-    void this.router.navigate(['/chat', threadId]);
+    void this.router.navigate(['/app/chat', threadId]);
     this.closeMobileSidebar();
   }
 
   protected onDeleteThread(threadId: string): void {
     const nextId = this.store.deleteThread(threadId);
-    void this.router.navigate(['/chat', nextId], { replaceUrl: true });
+    void this.router.navigate(['/app/chat', nextId], { replaceUrl: true });
     this.closeMobileSidebar();
   }
 

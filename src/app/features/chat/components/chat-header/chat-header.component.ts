@@ -36,7 +36,7 @@ import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
         <lk-breadcrumb class="min-w-0">
           <ol lkBreadcrumbList class="flex-nowrap">
             <li lkBreadcrumbItem class="hidden sm:inline-flex">
-              <a lkBreadcrumbLink routerLink="/">buddhi-ai</a>
+              <a lkBreadcrumbLink routerLink="/app/chat">BuddhiAI</a>
             </li>
             <li lkBreadcrumbSeparator class="hidden sm:inline-flex"></li>
             <li lkBreadcrumbItem class="min-w-0">

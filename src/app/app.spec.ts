@@ -17,7 +17,7 @@ describe('App', () => {
     expect(app).toBeTruthy();
   });
 
-  it('should render the chat shell on the home route', async () => {
+  it('should render the dummy home page on the root route with a link to /app/chat', async () => {
     const router = TestBed.inject(Router);
     const fixture = TestBed.createComponent(App);
     await router.navigateByUrl('/');
@@ -25,7 +25,26 @@ describe('App', () => {
     await fixture.whenStable();
 
     const compiled = fixture.nativeElement as HTMLElement;
+    expect(compiled.querySelector('app-home-page')).toBeTruthy();
+    const openChatLink = compiled.querySelector('a[data-testid="open-chat-link"]');
+    expect(openChatLink?.getAttribute('href')).toBe('/app/chat');
+  });
+
+  it('should render the chat shell on /app/chat and redirect /app to /app/chat', async () => {
+    const router = TestBed.inject(Router);
+    const fixture = TestBed.createComponent(App);
+    await router.navigateByUrl('/app');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(router.url).toBe('/app/chat');
+    const compiled = fixture.nativeElement as HTMLElement;
     expect(compiled.querySelector('app-chat-shell')).toBeTruthy();
     expect(compiled.querySelector('app-chat-workspace')).toBeTruthy();
+
+    const headerLogo = compiled.querySelector('lk-sidebar-header img[src="/logo-small.png"]');
+    expect(headerLogo).toBeTruthy();
+    expect(compiled.querySelector('lk-sidebar-header')?.textContent).toContain('BuddhiAI');
+    expect(compiled.querySelector('lk-sidebar-header')?.textContent).toContain('Web AI Platform');
   });
 });

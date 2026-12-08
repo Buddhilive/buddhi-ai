@@ -38,14 +38,14 @@ describe('ChatWorkspaceComponent', () => {
     }).compileComponents();
   });
 
-  it('activates the thread specified by /chat/:id', async () => {
+  it('activates the thread specified by /app/chat/:id', async () => {
     const store = TestBed.inject(ChatStore);
     const created = store.createNewChat();
     const firstId = store.threads()[1].id;
     store.selectThread(firstId);
 
     const router = TestBed.inject(Router);
-    await router.navigateByUrl(`/chat/${created.id}`);
+    await router.navigateByUrl(`/app/chat/${created.id}`);
 
     const fixture = TestBed.createComponent(ChatWorkspaceComponent);
     fixture.componentRef.setInput('id', created.id);
@@ -89,7 +89,7 @@ describe('ChatWorkspaceComponent', () => {
     ) as HTMLButtonElement | null;
 
     expect(alert).toBeTruthy();
-    expect(setupLink?.getAttribute('href')).toBe('/models');
+    expect(setupLink?.getAttribute('href')).toBe('/app/models');
     expect(trigger?.disabled).toBe(true);
     expect(textarea?.disabled).toBe(true);
     expect(submitBtn?.disabled).toBe(true);
@@ -121,7 +121,7 @@ describe('ChatWorkspaceComponent', () => {
     const statusBadge = document.querySelector('[data-testid="chat-local-ai-status"]');
     const manageLink = document.querySelector('[data-testid="manage-models-link"]');
     expect(statusBadge).toBeTruthy();
-    expect(manageLink?.getAttribute('href')).toBe('/models');
+    expect(manageLink?.getAttribute('href')).toBe('/app/models');
 
     delete (globalThis as Record<string, unknown>)['LanguageModel'];
   });

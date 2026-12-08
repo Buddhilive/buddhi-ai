@@ -53,7 +53,7 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
               Manage local credentials and browser-only preferences stored in IndexedDB.
             </p>
           </div>
-          <a routerLink="/models" lkButton variant="outline" size="sm">
+          <a routerLink="/app/models" lkButton variant="outline" size="sm">
             Back to Models
           </a>
         </div>
@@ -103,7 +103,7 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
                     </li>
                     <li>
                       Select <strong>Create new token</strong>, choose the <strong>Read</strong> token
-                      type, and name it (for example, <code>buddhi-ai</code>).
+                      type, and name it (for example, <code>BuddhiAI</code>).
                     </li>
                     <li>
                       If a <code>litert-community</code> model requires license acceptance, accept it on
