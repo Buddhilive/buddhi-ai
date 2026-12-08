@@ -196,7 +196,7 @@ import type { ChatMessage, ChatModelOption, ChatResponseBranch } from '../../cha
                     }
                   </lk-message-content>
                 </lk-message>
-              } @else {
+              } @else if (shouldRenderAssistantMessage(msg)) {
                 <lk-message
                   align="start"
                   [attr.aria-busy]="
@@ -349,6 +349,18 @@ export class ChatMessageThreadComponent {
   protected activeBranch(msg: ChatMessage): ChatResponseBranch | undefined {
     const branches = msg.branches ?? [];
     return branches[msg.activeBranchIndex ?? 0] ?? branches[0];
+  }
+
+  protected shouldRenderAssistantMessage(msg: ChatMessage): boolean {
+    const branch = this.activeBranch(msg);
+    if (!branch) return false;
+    return Boolean(
+      branch.content ||
+        branch.reasoning ||
+        branch.isStreaming ||
+        branch.isReasoningStreaming ||
+        branch.tokensGenerated != null,
+    );
   }
 
   protected formatDuration(durationMs: number): string {

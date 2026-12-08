@@ -168,7 +168,14 @@ describe('ChatStore', () => {
 
   it('switches branches and deletes threads safely', () => {
     const firstId = store.activeThreadId();
-    store.setMessageBranch('msg-2', 1);
+    store.sendMessage('First question', []);
+    const assistantMsg = store.activeThread().messages[1];
+    store.regenerateResponse(assistantMsg.id);
+    expect(store.activeThread().messages[1].branches?.length).toBe(2);
+
+    store.setMessageBranch(assistantMsg.id, 0);
+    expect(store.activeThread().messages[1].activeBranchIndex).toBe(0);
+    store.setMessageBranch(assistantMsg.id, 1);
     expect(store.activeThread().messages[1].activeBranchIndex).toBe(1);
 
     const created = store.createNewChat();

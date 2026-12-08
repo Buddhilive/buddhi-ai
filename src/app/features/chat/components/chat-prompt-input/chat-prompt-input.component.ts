@@ -12,6 +12,7 @@ import { LkBadge } from '../../../../components/ui/badge';
 import { LkButton } from '../../../../components/ui/button';
 import { ModelManagementService } from '../../../../services/model-management.service';
 import { VoiceInputService } from '../../../../services/voice-input.service';
+import { LkSpinner } from '../../../../components/ui/spinner';
 import {
   LkModelSelector,
   LkModelSelectorContent,
@@ -81,6 +82,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
     LkPromptInputSubmit,
     LkPromptInputTextarea,
     LkPromptInputTools,
+    LkSpinner,
   ],
   template: `
     <footer class="shrink-0 border-t border-border/60 bg-background/90 px-4 pt-2.5 pb-4 backdrop-blur-xs">
@@ -113,7 +115,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
             data-testid="engine-switching-status"
             class="flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground"
           >
-            <span class="size-2 animate-pulse rounded-full bg-primary" aria-hidden="true"></span>
+            <lk-spinner class="size-3.5 text-primary" aria-hidden="true" />
             <span>{{ switchingMessage() ?? 'Switching model engine…' }}</span>
           </div>
         }

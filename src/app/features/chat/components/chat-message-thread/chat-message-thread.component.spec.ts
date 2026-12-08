@@ -116,4 +116,38 @@ describe('ChatMessageThreadComponent', () => {
     regenBtn?.click();
     expect(regenSpy).toHaveBeenCalledWith('e1');
   });
+
+  it('hides an empty unstarted assistant placeholder while engine is initializing', () => {
+    const messages: readonly ChatMessage[] = [
+      { id: 'u1', role: 'user', timestamp: '10:00', content: 'Hello' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        timestamp: '10:00',
+        modelId: 'gemini-nano-prompt',
+        activeBranchIndex: 0,
+        branches: [
+          {
+            id: 'b1',
+            reasoning: '',
+            isReasoningStreaming: false,
+            sources: [],
+            content: '',
+            isStreaming: false,
+          },
+        ],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(ChatMessageThreadComponent);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('fallbackModelName', 'Local AI');
+    fixture.componentRef.setInput('isSwitching', true);
+    fixture.detectChanges();
+
+    const renderedMessages = fixture.nativeElement.querySelectorAll('lk-message');
+    expect(renderedMessages.length).toBe(1);
+    expect(renderedMessages[0].textContent).toContain('Hello');
+  });
 });

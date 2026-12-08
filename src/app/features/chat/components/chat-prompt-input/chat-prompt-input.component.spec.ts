@@ -91,4 +91,22 @@ describe('ChatPromptInputComponent', () => {
     expect(errorAlert.textContent).toContain('not supported');
     warnSpy.mockRestore();
   });
+
+  it('renders initialization message with lk-spinner above chat input when switching', () => {
+    const fixture = TestBed.createComponent(ChatPromptInputComponent);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('selectedModel', MODELS[0]);
+    fixture.componentRef.setInput('reasoningEnabled', true);
+    fixture.componentRef.setInput('status', 'submitted');
+    fixture.componentRef.setInput('isSwitching', true);
+    fixture.componentRef.setInput('switchingMessage', 'Initializing Gemini Nano…');
+    fixture.detectChanges();
+
+    const statusBanner = fixture.nativeElement.querySelector(
+      '[data-testid="engine-switching-status"]',
+    ) as HTMLElement;
+    expect(statusBanner).toBeTruthy();
+    expect(statusBanner.textContent).toContain('Initializing Gemini Nano…');
+    expect(statusBanner.querySelector('lk-spinner')).toBeTruthy();
+  });
 });

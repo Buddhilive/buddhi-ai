@@ -227,6 +227,9 @@ describe('BuiltInAiEngineService', () => {
     );
 
     expect(warnSpy).toHaveBeenCalled();
+    expect(createMock.mock.calls[1][0].expectedOutputs).toEqual([
+      { type: 'text', languages: ['en'] },
+    ]);
     expect(chunks).toEqual([
       { reasoning: 'Step 1. ' },
       { reasoning: 'Step 2.' },
@@ -266,8 +269,50 @@ describe('BuiltInAiEngineService', () => {
       reasoning: { enabled: false },
     });
 
+    expect(createMock.mock.calls[1][0].thinking).toEqual({ effort: 'none' });
     expect(createMock.mock.calls[1][0].thinkingEffort).toBe('none');
     expect(response.choices[0].message.reasoning).toBeNull();
     expect(response.choices[0].message.content).toBe('Direct answer');
+  });
+
+  it('passes includeThoughts and thinking effort to promptStreaming when reasoning is enabled', async () => {
+    async function* fakeStream() {
+      yield { type: 'thought' as const, value: 'Analyzing constraints...' };
+      yield { type: 'text' as const, value: 'Done.' };
+    }
+
+    const promptStreamingMock = vi.fn().mockReturnValue(fakeStream());
+    const createMock = vi
+      .fn()
+      .mockResolvedValueOnce({ prompt: vi.fn(), destroy: vi.fn() })
+      .mockResolvedValueOnce({
+        promptStreaming: promptStreamingMock,
+        destroy: vi.fn(),
+      });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: createMock,
+    };
+
+    const service = setupService();
+    await service.initialize('gemini-nano-prompt');
+
+    const response = await service.chat.completionStream({
+      model: 'gemini-nano-prompt',
+      messages: [{ role: 'user', content: 'Think carefully' }],
+      reasoning: { enabled: true },
+    });
+
+    expect(createMock.mock.calls[1][0].thinking).toEqual({ effort: 'medium' });
+    expect(promptStreamingMock).toHaveBeenCalledWith(
+      'Think carefully',
+      expect.objectContaining({
+        includeThoughts: true,
+        thinking: { effort: 'medium' },
+      }),
+    );
+    expect(response.choices[0].message.reasoning).toBe('Analyzing constraints...');
+    expect(response.choices[0].message.content).toBe('Done.');
   });
 });

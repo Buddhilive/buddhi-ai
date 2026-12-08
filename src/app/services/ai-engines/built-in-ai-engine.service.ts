@@ -38,14 +38,20 @@ type PromptApiStreamChunk =
       readonly value?: string;
     };
 
+interface PromptApiPromptOptions {
+  readonly signal?: AbortSignal;
+  readonly includeThoughts?: boolean;
+  readonly thinking?: { readonly effort?: 'none' | 'low' | 'medium' | 'high' };
+}
+
 interface PromptApiSession extends LanguageModelSessionLike {
   prompt?(
     input: string | readonly PromptApiMessage[],
-    options?: { signal?: AbortSignal },
+    options?: PromptApiPromptOptions,
   ): Promise<string>;
   promptStreaming?(
     input: string | readonly PromptApiMessage[],
-    options?: { signal?: AbortSignal },
+    options?: PromptApiPromptOptions,
   ): ReadableStream<PromptApiStreamChunk> | AsyncIterable<PromptApiStreamChunk>;
   measureInputUsage?(
     input: string | readonly PromptApiMessage[],
@@ -60,6 +66,7 @@ interface PromptApiCreateOptions {
   readonly expectedInputs?: readonly { type: string; languages?: readonly string[] }[];
   readonly expectedOutputs?: readonly { type: string; languages?: readonly string[] }[];
   readonly initialPrompts?: readonly PromptApiMessage[];
+  readonly thinking?: { readonly effort?: 'none' | 'low' | 'medium' | 'high' };
   readonly thinkingEffort?: 'none' | 'low' | 'medium' | 'high';
   readonly temperature?: number;
   readonly topK?: number;
@@ -242,7 +249,12 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       let fullReasoning = '';
 
       if (executionSession.promptStreaming) {
-        const stream = executionSession.promptStreaming(promptInput, { signal: options?.signal });
+        const stream = this.openPromptStreamWithThinkingFallback(
+          executionSession,
+          promptInput,
+          thinkingEnabled,
+          options?.signal,
+        );
         for await (const rawChunk of this.iterateStream(stream)) {
           if (options?.signal?.aborted) {
             throw new DOMException('Operation aborted.', 'AbortError');
@@ -335,12 +347,12 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       signal: params.signal,
     };
 
+    const effort = params.thinkingEnabled ? 'medium' : 'none';
     const thinkingOptions: PromptApiCreateOptions = {
       ...baseOptions,
-      thinkingEffort: params.thinkingEnabled ? 'medium' : 'none',
-      expectedOutputs: params.thinkingEnabled
-        ? [{ type: 'text', languages: ['en'] }, { type: 'thought' }]
-        : [{ type: 'text', languages: ['en'] }],
+      thinking: { effort },
+      thinkingEffort: effort,
+      expectedOutputs: [{ type: 'text', languages: ['en'] }],
     };
 
     try {
@@ -359,6 +371,35 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
           ...baseOptions,
           expectedOutputs: [{ type: 'text', languages: ['en'] }],
         });
+      }
+      throw err;
+    }
+  }
+
+  private openPromptStreamWithThinkingFallback(
+    session: PromptApiSession,
+    promptInput: string | readonly PromptApiMessage[],
+    thinkingEnabled: boolean,
+    signal?: AbortSignal,
+  ): ReadableStream<PromptApiStreamChunk> | AsyncIterable<PromptApiStreamChunk> {
+    const effort = thinkingEnabled ? 'medium' : 'none';
+    try {
+      return session.promptStreaming!(promptInput, {
+        signal,
+        includeThoughts: thinkingEnabled,
+        thinking: { effort },
+      });
+    } catch (err) {
+      if (this.isAbortError(err)) throw err;
+      if (
+        err instanceof TypeError ||
+        (err instanceof DOMException && err.name === 'NotSupportedError')
+      ) {
+        console.warn(
+          '[BuiltInAiEngine] Native thinking stream options rejected; falling back to standard promptStreaming().',
+          err,
+        );
+        return session.promptStreaming!(promptInput, { signal });
       }
       throw err;
     }
