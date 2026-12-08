@@ -74,7 +74,7 @@ export class ChatStore implements OnDestroy {
   readonly threads = signal<readonly ChatThread[]>(INITIAL_CHAT_THREADS);
   readonly activeThreadId = signal<string>(INITIAL_CHAT_THREADS[0].id);
   readonly selectedModelId = signal<string>('');
-  readonly webSearchEnabled = signal<boolean>(true);
+  readonly reasoningEnabled = signal<boolean>(true);
   readonly chatStatus = signal<ChatSubmitStatus>('ready');
   readonly copiedMessageId = signal<string | null>(null);
 
@@ -85,7 +85,9 @@ export class ChatStore implements OnDestroy {
     this.engineCoordinator.errors$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((err) => {
-        this.appendEngineError(err.userMessage, err.modelId ?? undefined);
+        if (this.chatStatus() === 'ready') {
+          this.appendEngineError(err.userMessage, err.modelId ?? undefined);
+        }
       });
   }
 
@@ -178,8 +180,8 @@ export class ChatStore implements OnDestroy {
     );
   }
 
-  toggleWebSearch(): void {
-    this.webSearchEnabled.update((prev) => !prev);
+  toggleReasoning(): void {
+    this.reasoningEnabled.update((prev) => !prev);
   }
 
   selectThread(threadId: string): boolean {
@@ -190,6 +192,10 @@ export class ChatStore implements OnDestroy {
     this.chatStatus.set('ready');
     this.activeThreadId.set(threadId);
     this.selectedModelId.set(target.modelId);
+    const resolvedId = this.activeModel()?.id;
+    if (resolvedId) {
+      void this.engineCoordinator.switchModel(resolvedId);
+    }
     return true;
   }
 
@@ -232,6 +238,10 @@ export class ChatStore implements OnDestroy {
     if (this.activeThreadId() === threadId) {
       this.activeThreadId.set(remaining[0].id);
       this.selectedModelId.set(remaining[0].modelId);
+      const resolvedId = this.activeModel()?.id;
+      if (resolvedId) {
+        void this.engineCoordinator.switchModel(resolvedId);
+      }
     }
     return this.activeThreadId();
   }
@@ -252,6 +262,15 @@ export class ChatStore implements OnDestroy {
   sendMessage(text: string, files: readonly PromptAttachmentFile[]): void {
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return;
+
+    const model = this.activeModel();
+    if (!model) {
+      console.error('[ChatStore] Cannot send message: no active AI model available.');
+      this.appendEngineError(
+        'No active AI model is available. Please enable or download a model in Models.',
+      );
+      return;
+    }
 
     this.cancelActiveStream();
 
@@ -274,8 +293,7 @@ export class ChatStore implements OnDestroy {
 
     const assistantMsgId = uid('msg');
     const branchId = uid('branch');
-    const model = this.activeModel();
-    if (!model) return;
+    const priorHistory = this.activeThread().messages;
 
     const assistantMessage: ChatMessage = {
       id: assistantMsgId,
@@ -288,7 +306,7 @@ export class ChatStore implements OnDestroy {
         {
           id: branchId,
           reasoning: '',
-          isReasoningStreaming: true,
+          isReasoningStreaming: false,
           sources: [],
           content: '',
           isStreaming: false,
@@ -322,7 +340,8 @@ export class ChatStore implements OnDestroy {
       branchId,
       promptText,
       model,
-      attachments.map((a) => a.filename),
+      attachments,
+      priorHistory,
       0,
     );
   }
@@ -335,23 +354,37 @@ export class ChatStore implements OnDestroy {
     const assistantMsg = thread.messages[msgIdx];
     if (assistantMsg.role !== 'assistant') return;
 
+    const model = this.activeModel();
+    if (!model) {
+      console.error('[ChatStore] Cannot regenerate response: no active AI model available.');
+      this.appendEngineError(
+        'No active AI model is available. Please enable or download a model in Models.',
+      );
+      return;
+    }
+
     let promptText = 'Continue conversation';
-    let attachmentNames: readonly string[] = [];
+    let attachments: readonly ChatAttachmentItem[] = [];
+    let historyEndIdx = msgIdx;
+
     for (let i = msgIdx - 1; i >= 0; i -= 1) {
       const candidate = thread.messages[i];
       if (candidate.role === 'user') {
         promptText = candidate.content ?? promptText;
-        attachmentNames = (candidate.attachments ?? []).map((a) => a.filename);
+        attachments = candidate.attachments ?? [];
+        historyEndIdx = i;
         break;
       }
     }
 
+    const priorHistory = thread.messages.slice(0, historyEndIdx);
+
     this.cancelActiveStream();
 
     const newBranchId = uid('branch');
-    const nextVariantIdx = assistantMsg.branches?.length ?? 0;
-    const model = this.activeModel();
-    if (!model) return;
+    const isErrorRetry = Boolean(assistantMsg.isError);
+    const existingBranches = isErrorRetry ? [] : (assistantMsg.branches ?? []);
+    const nextVariantIdx = existingBranches.length;
 
     this.threads.update((list) =>
       list.map((t) => {
@@ -361,11 +394,11 @@ export class ChatStore implements OnDestroy {
           messages: t.messages.map((m) => {
             if (m.id !== assistantMsgId) return m;
             const nextBranches: readonly ChatResponseBranch[] = [
-              ...(m.branches ?? []),
+              ...existingBranches,
               {
                 id: newBranchId,
                 reasoning: '',
-                isReasoningStreaming: true,
+                isReasoningStreaming: false,
                 sources: [],
                 content: '',
                 isStreaming: false,
@@ -373,6 +406,8 @@ export class ChatStore implements OnDestroy {
             ];
             return {
               ...m,
+              isError: false,
+              content: undefined,
               modelId: model.id,
               activeBranchIndex: nextBranches.length - 1,
               branches: nextBranches,
@@ -388,7 +423,8 @@ export class ChatStore implements OnDestroy {
       newBranchId,
       promptText,
       model,
-      attachmentNames,
+      attachments,
+      priorHistory,
       nextVariantIdx,
     );
   }
@@ -471,7 +507,8 @@ export class ChatStore implements OnDestroy {
     branchId: string,
     prompt: string,
     model: ChatModelOption,
-    attachmentNames: readonly string[],
+    attachments: readonly ChatAttachmentItem[],
+    history: readonly ChatMessage[],
     variantIndex: number,
   ): void {
     this.cancelStreamFn = this.responseProvider.streamResponse(
@@ -481,8 +518,10 @@ export class ChatStore implements OnDestroy {
         branchId,
         prompt,
         model,
-        webSearch: this.webSearchEnabled(),
-        attachmentNames,
+        reasoningEnabled: this.reasoningEnabled(),
+        history,
+        attachments,
+        attachmentNames: attachments.map((a) => a.filename),
         variantIndex,
       },
       {
@@ -491,7 +530,41 @@ export class ChatStore implements OnDestroy {
         onComplete: () => {
           this.cancelStreamFn = null;
         },
+        onError: (userMessage, detail) => {
+          console.error('[ChatStore] Inference error', {
+            threadId,
+            messageId,
+            modelId: model.id,
+            engineKind: model.engineKind,
+            detail,
+          });
+          this.cancelStreamFn = null;
+          this.chatStatus.set('ready');
+          this.markMessageAsError(threadId, messageId, userMessage);
+        },
       },
+    );
+  }
+
+  private markMessageAsError(threadId: string, messageId: string, userMessage: string): void {
+    this.threads.update((list) =>
+      list.map((t) => {
+        if (t.id !== threadId) return t;
+        return {
+          ...t,
+          updatedAt: 'Just now',
+          messages: t.messages.map((m) =>
+            m.id === messageId
+              ? {
+                  ...m,
+                  isError: true,
+                  content: userMessage,
+                  branches: undefined,
+                }
+              : m,
+          ),
+        };
+      }),
     );
   }
 

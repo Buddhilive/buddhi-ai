@@ -2,15 +2,16 @@ import { Component, computed, inject, input, OnInit, output, signal } from '@ang
 import { RouterLink } from '@angular/router';
 import {
   AlertTriangleIcon,
+  BrainIcon,
   CheckIcon,
   ChevronDownIcon,
-  GlobeIcon,
   LucideAngularModule,
 } from 'lucide-angular';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../../../components/ui/alert';
 import { LkBadge } from '../../../../components/ui/badge';
 import { LkButton } from '../../../../components/ui/button';
 import { ModelManagementService } from '../../../../services/model-management.service';
+import { VoiceInputService } from '../../../../services/voice-input.service';
 import {
   LkModelSelector,
   LkModelSelectorContent,
@@ -43,7 +44,6 @@ import {
   type PromptInputError,
   type PromptSubmitMessage,
 } from '../../../../components/ui/prompt-input';
-import { LkSuggestion, LkSuggestions } from '../../../../components/ui/suggestion';
 import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
 
 @Component({
@@ -81,16 +81,10 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
     LkPromptInputSubmit,
     LkPromptInputTextarea,
     LkPromptInputTools,
-    LkSuggestion,
-    LkSuggestions,
   ],
   template: `
     <footer class="shrink-0 border-t border-border/60 bg-background/90 px-4 pt-2.5 pb-4 backdrop-blur-xs">
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-2.5">
-        @if (promptError()) {
-          <p role="alert" class="text-xs text-destructive">{{ promptError() }}</p>
-        }
-
         @if (!hasActiveModels()) {
           <lk-alert variant="default" role="alert" data-testid="no-active-models-alert">
             <lucide-icon [img]="AlertTriangleIcon" class="size-4" aria-hidden="true" />
@@ -116,7 +110,6 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
         @if (isSwitching()) {
           <div
             role="status"
-            aria-live="polite"
             data-testid="engine-switching-status"
             class="flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground"
           >
@@ -125,19 +118,16 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
           </div>
         }
 
-        <lk-suggestions>
-          @for (item of suggestions(); track item.label) {
-            <button
-              lkSuggestion
-              [suggestion]="item.prompt"
-              [disabled]="isInputLocked()"
-              class="h-7 px-3 text-xs whitespace-nowrap"
-              (suggestionClick)="onSuggestionClick($event)"
-            >
-              {{ item.label }}
-            </button>
-          }
-        </lk-suggestions>
+        @if (promptError(); as errMessage) {
+          <div
+            role="alert"
+            data-testid="prompt-input-error"
+            class="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs text-red-800 dark:border-destructive/40 dark:bg-destructive/20 dark:text-red-200"
+          >
+            <lucide-icon [img]="AlertTriangleIcon" class="size-3.5 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 flex-1">{{ errMessage }}</span>
+          </div>
+        }
 
         <lk-prompt-input
           [maxFiles]="5"
@@ -163,7 +153,9 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                   : !hasActiveModels()
                     ? 'Set up at least one model in Models to enable chat...'
                     : micListening()
-                      ? 'Listening for voice input... (click microphone to stop)'
+                      ? voiceInput.interimTranscript()
+                        ? 'Listening: ' + voiceInput.interimTranscript()
+                        : 'Listening for voice input... (click microphone to stop)'
                       : 'Ask anything, drop files, or press Enter to send...'
               "
             ></textarea>
@@ -187,20 +179,18 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               <button
                 lkPromptInputButton
                 size="sm"
+                data-testid="reasoning-toggle-button"
                 [disabled]="isInputLocked()"
-                [variant]="webSearchEnabled() ? 'default' : 'ghost'"
-                [attr.aria-pressed]="webSearchEnabled()"
-                (click)="toggleWebSearch.emit()"
+                [variant]="reasoningEnabled() ? 'default' : 'ghost'"
+                [attr.aria-pressed]="reasoningEnabled()"
+                [attr.aria-label]="
+                  reasoningEnabled() ? 'Disable reasoning mode' : 'Enable reasoning mode'
+                "
+                (click)="toggleReasoning.emit()"
               >
-                <lucide-icon [img]="GlobeIcon" class="size-3.5" aria-hidden="true" />
-                <span>Search</span>
+                <lucide-icon [img]="BrainIcon" class="size-3.5" aria-hidden="true" />
+                <span>Reasoning</span>
               </button>
-
-              <button
-                lkPromptInputSpeechButton
-                [disabled]="isInputLocked()"
-                [(listening)]="micListening"
-              ></button>
 
               <lk-model-selector [(open)]="modelSelectorOpen">
                 <button
@@ -282,7 +272,15 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               </lk-model-selector>
             </lk-prompt-input-tools>
 
-            <button lkPromptInputSubmit></button>
+            <div class="flex items-center gap-1.5" data-testid="prompt-submit-actions">
+              <button
+                lkPromptInputSpeechButton
+                [disabled]="isInputLocked()"
+                [(listening)]="micListening"
+                (voiceError)="onVoiceError($event)"
+              ></button>
+              <button lkPromptInputSubmit></button>
+            </div>
           </lk-prompt-input-footer>
         </lk-prompt-input>
       </div>
@@ -291,24 +289,25 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
 })
 export class ChatPromptInputComponent implements OnInit {
   private readonly modelManagement = inject(ModelManagementService);
+  protected readonly voiceInput = inject(VoiceInputService);
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly selectedModel = input.required<ChatModelOption | null>();
-  readonly webSearchEnabled = input.required<boolean>();
+  readonly reasoningEnabled = input<boolean>(true);
   readonly status = input.required<ChatSubmitStatus>();
   readonly isSwitching = input<boolean>(false);
   readonly switchingMessage = input<string | null>(null);
-  readonly suggestions = input.required<readonly ChatSuggestionItem[]>();
+  readonly suggestions = input<readonly ChatSuggestionItem[]>([]);
 
   readonly submitPrompt = output<PromptSubmitMessage>();
   readonly stopStreaming = output<void>();
   readonly selectSuggestion = output<string>();
   readonly selectModel = output<string>();
-  readonly toggleWebSearch = output<void>();
+  readonly toggleReasoning = output<void>();
 
   protected readonly AlertTriangleIcon = AlertTriangleIcon;
+  protected readonly BrainIcon = BrainIcon;
   protected readonly CheckIcon = CheckIcon;
   protected readonly ChevronDownIcon = ChevronDownIcon;
-  protected readonly GlobeIcon = GlobeIcon;
 
   protected readonly modelSelectorOpen = signal(false);
   protected readonly micListening = signal(false);
@@ -354,6 +353,9 @@ export class ChatPromptInputComponent implements OnInit {
 
   protected onPromptSubmit(message: PromptSubmitMessage): void {
     if (this.isInputLocked()) return;
+    if (this.voiceInput.isListening()) {
+      this.voiceInput.stop();
+    }
     this.promptError.set(null);
     this.submitPrompt.emit(message);
   }
@@ -366,5 +368,9 @@ export class ChatPromptInputComponent implements OnInit {
 
   protected onPromptError(err: PromptInputError): void {
     this.promptError.set(err.message);
+  }
+
+  protected onVoiceError(message: string): void {
+    this.promptError.set(message);
   }
 }

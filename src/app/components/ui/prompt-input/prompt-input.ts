@@ -1,11 +1,12 @@
 import { CdkMenuTrigger } from '@angular/cdk/menu';
-import { isPlatformBrowser } from '@angular/common';
+import { VoiceInputService } from '../../../services/voice-input.service';
 import {
   booleanAttribute,
   Component,
   computed,
   DestroyRef,
   Directive,
+  effect,
   ElementRef,
   inject,
   Injectable,
@@ -799,20 +800,17 @@ export class LkPromptInputActionAddAttachments {
   },
   template: `
     <lucide-icon [img]="MicIcon" class="size-4" aria-hidden="true" />
-    <span class="sr-only">{{ listening() ? 'Stop dictation' : 'Start dictation' }}</span>
   `,
 })
 export class LkPromptInputSpeechButton {
   private readonly controller = inject(LkPromptInputController);
-  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
-  private readonly destroyRef = inject(DestroyRef);
+  private readonly voiceInput = inject(VoiceInputService);
   protected readonly MicIcon = MicIcon;
 
   readonly lang = input<string>('en-US');
   readonly class = input<string>('');
   readonly listening = model<boolean>(false);
-
-  private recognition: { stop: () => void } | null = null;
+  readonly voiceError = output<string>();
 
   protected readonly hostClass = computed(() =>
     cn(
@@ -823,60 +821,21 @@ export class LkPromptInputSpeechButton {
   );
 
   constructor() {
-    this.destroyRef.onDestroy(() => {
-      this.recognition?.stop();
+    effect(() => {
+      this.listening.set(this.voiceInput.isListening());
     });
   }
 
   protected toggleListening(): void {
-    if (this.listening()) {
-      this.recognition?.stop();
-      this.listening.set(false);
+    if (this.voiceInput.isListening()) {
+      this.voiceInput.stop();
       return;
     }
-    if (!this.isBrowser) return;
 
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-    };
-
-    const Ctor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
-    if (!Ctor) return;
-
-    const rec = new Ctor();
-    rec.lang = this.lang();
-    rec.interimResults = false;
-    rec.onresult = (event) => {
-      const parts: string[] = [];
-      for (let i = 0; i < event.results.length; i += 1) {
-        const res = event.results[i]?.[0]?.transcript;
-        if (res) parts.push(res);
-      }
-      if (parts.length > 0) {
-        this.controller.appendText(parts.join(' '));
-      }
-    };
-    rec.onerror = () => this.listening.set(false);
-    rec.onend = () => this.listening.set(false);
-    this.recognition = rec;
-    this.listening.set(true);
-    rec.start();
+    this.voiceInput.start({
+      lang: this.lang(),
+      onFinalTranscript: (text) => this.controller.appendText(text),
+      onError: (msg) => this.voiceError.emit(msg),
+    });
   }
 }

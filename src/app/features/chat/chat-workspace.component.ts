@@ -23,16 +23,16 @@ import { ChatPromptInputComponent } from './components/chat-prompt-input/chat-pr
       [fallbackModelName]="store.activeModel()?.name ?? 'Local AI'"
       [copiedMessageId]="store.copiedMessageId()"
       [isStreaming]="store.chatStatus() === 'streaming'"
+      [isSwitching]="store.isSwitchingEngine()"
       (branchChange)="store.setMessageBranch($event.messageId, $event.branchIndex)"
       (copyBranch)="store.copyBranchContent($event.messageId, $event.content)"
       (regenerate)="store.regenerateResponse($event)"
-      (feedback)="store.setFeedback($event.messageId, $event.vote)"
     />
 
     <app-chat-prompt-input
       [models]="store.models()"
       [selectedModel]="store.activeModel()"
-      [webSearchEnabled]="store.webSearchEnabled()"
+      [reasoningEnabled]="store.reasoningEnabled()"
       [status]="store.chatStatus()"
       [isSwitching]="store.isSwitchingEngine()"
       [switchingMessage]="store.switchingEngineMessage()"
@@ -41,7 +41,7 @@ import { ChatPromptInputComponent } from './components/chat-prompt-input/chat-pr
       (stopStreaming)="store.stopStreaming()"
       (selectSuggestion)="handleSuggestion($event)"
       (selectModel)="store.selectModel($event)"
-      (toggleWebSearch)="store.toggleWebSearch()"
+      (toggleReasoning)="store.toggleReasoning()"
     />
   `,
 })

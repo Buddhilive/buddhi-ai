@@ -182,4 +182,92 @@ describe('BuiltInAiEngineService', () => {
     expect(promptArg[0].content[2].type).toBe('audio');
     expect(promptArg[0].content[2].value).toBeInstanceOf(Blob);
   });
+
+  it('streams thought and text chunks via promptStreaming when reasoning is enabled and falls back if thinking options are rejected', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    async function* fakeStream() {
+      yield { type: 'thought' as const, value: 'Step 1. ' };
+      yield { type: 'thought' as const, value: 'Step 2.' };
+      yield { type: 'text' as const, value: 'Final ' };
+      yield { type: 'text' as const, value: 'answer.' };
+    }
+
+    const createMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        prompt: vi.fn(),
+        destroy: vi.fn(),
+      })
+      .mockRejectedValueOnce(new TypeError('Unknown option thinkingEffort'))
+      .mockResolvedValueOnce({
+        promptStreaming: vi.fn().mockReturnValue(fakeStream()),
+        measureInputUsage: vi.fn().mockResolvedValue(14),
+        destroy: vi.fn(),
+        inputUsage: 10,
+      });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: createMock,
+    };
+
+    const service = setupService();
+    await service.initialize('gemini-nano-prompt');
+
+    const chunks: { content?: string; reasoning?: string }[] = [];
+    const response = await service.chat.completionStream(
+      {
+        model: 'gemini-nano-prompt',
+        messages: [{ role: 'user', content: 'Solve 2+2' }],
+        reasoning: { enabled: true },
+      },
+      {
+        onChunk: (chunk) => chunks.push(chunk.delta),
+      },
+    );
+
+    expect(warnSpy).toHaveBeenCalled();
+    expect(chunks).toEqual([
+      { reasoning: 'Step 1. ' },
+      { reasoning: 'Step 2.' },
+      { content: 'Final ' },
+      { content: 'answer.' },
+    ]);
+    expect(response.choices[0].message.reasoning).toBe('Step 1. Step 2.');
+    expect(response.choices[0].message.content).toBe('Final answer.');
+    expect(response.usage?.completion_tokens).toBe(14);
+  });
+
+  it('disables thinking options and omits thought chunks when reasoning is disabled', async () => {
+    async function* fakeStream() {
+      yield { type: 'thought' as const, value: 'Should be ignored' };
+      yield { type: 'text' as const, value: 'Direct answer' };
+    }
+
+    const createMock = vi
+      .fn()
+      .mockResolvedValueOnce({ prompt: vi.fn(), destroy: vi.fn() })
+      .mockResolvedValueOnce({
+        promptStreaming: vi.fn().mockReturnValue(fakeStream()),
+        destroy: vi.fn(),
+      });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: createMock,
+    };
+
+    const service = setupService();
+    await service.initialize('gemini-nano-prompt');
+
+    const response = await service.chat.completionStream({
+      model: 'gemini-nano-prompt',
+      messages: [{ role: 'user', content: 'Hi' }],
+      reasoning: { enabled: false },
+    });
+
+    expect(createMock.mock.calls[1][0].thinkingEffort).toBe('none');
+    expect(response.choices[0].message.reasoning).toBeNull();
+    expect(response.choices[0].message.content).toBe('Direct answer');
+  });
 });

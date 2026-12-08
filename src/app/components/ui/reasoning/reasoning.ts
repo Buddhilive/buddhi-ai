@@ -24,7 +24,10 @@ export interface LkReasoningContext {
   readonly isStreaming: () => boolean;
   readonly open: () => boolean;
   readonly duration: () => number | undefined;
+  readonly panelId: string;
 }
+
+let nextReasoningPanelId = 0;
 
 export const LK_REASONING_CONTEXT = new InjectionToken<LkReasoningContext>('LK_REASONING_CONTEXT');
 
@@ -73,6 +76,7 @@ export class LkReasoning implements OnInit {
     isStreaming: () => this.isStreaming(),
     open: () => this.open(),
     duration: () => this.resolvedDuration(),
+    panelId: `lk-reasoning-panel-${++nextReasoningPanelId}`,
   };
 
   constructor() {
@@ -132,6 +136,7 @@ export class LkReasoning implements OnInit {
       data-slot="reasoning-trigger"
       [class]="triggerClass()"
       [attr.aria-expanded]="collapsible.open()"
+      [attr.aria-controls]="ctx.panelId"
       [attr.data-state]="collapsible.open() ? 'open' : 'closed'"
       (click)="collapsible.toggle()"
     >
@@ -165,7 +170,7 @@ export class LkReasoningTrigger {
   readonly class = input<string>('');
   protected readonly triggerClass = computed(() =>
     cn(
-      'flex w-full items-center gap-2 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground',
+      'flex w-full items-center gap-2 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2',
       this.class(),
     ),
   );
@@ -178,7 +183,7 @@ export class LkReasoningTrigger {
   selector: 'lk-reasoning-content',
   imports: [LkCollapsibleContent, LkMessageResponse],
   template: `
-    <lk-collapsible-content [class]="contentClass()">
+    <lk-collapsible-content [id]="ctx.panelId" [class]="contentClass()">
       <div class="mt-2 border-l border-border pl-4 text-xs text-muted-foreground">
         @if (content()) {
           <lk-message-response [content]="content()" [streaming]="ctx.isStreaming()" />

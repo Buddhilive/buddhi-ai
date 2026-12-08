@@ -1,12 +1,11 @@
-import { Component, input, output } from '@angular/core';
+import { Component, computed, input, output } from '@angular/core';
 import {
+  AlertCircleIcon,
   CheckIcon,
   CopyIcon,
   FileTextIcon,
   LucideAngularModule,
   RefreshCwIcon,
-  ThumbsDownIcon,
-  ThumbsUpIcon,
 } from 'lucide-angular';
 import {
   LkAttachment,
@@ -53,7 +52,7 @@ import {
   LkSourcesContent,
   LkSourcesTrigger,
 } from '../../../../components/ui/sources';
-import type { ChatMessage, ChatModelOption } from '../../chat.models';
+import type { ChatMessage, ChatModelOption, ChatResponseBranch } from '../../chat.models';
 
 @Component({
   selector: 'app-chat-message-thread',
@@ -100,20 +99,22 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
     class: 'relative flex min-h-0 flex-1 flex-col overflow-hidden',
   },
   template: `
+    <div class="sr-only" role="status">{{ streamAnnouncement() }}</div>
     <lk-conversation class="flex-1">
       <lk-conversation-content class="mx-auto w-full max-w-3xl gap-6 px-0 py-4">
         @if (messages().length === 0) {
           <lk-conversation-empty-state
             class="min-h-72"
             title="Start a conversation"
-            description="Ask research questions, attach documents, or choose a starter prompt below."
+            description="Ask research questions, attach documents, or send a prompt below."
           />
         } @else {
           <lk-message-group class="gap-6">
-            @for (msg of messages(); track msg.id) {
+            @for (msg of messages(); track msg.id; let idx = $index; let isLast = $last) {
               @if (msg.role === 'user') {
                 <lk-message align="end">
                   <lk-message-content class="gap-1.5">
+                    <span class="sr-only">You: </span>
                     @if (msg.attachments && msg.attachments.length > 0) {
                       <lk-attachment-group class="justify-end">
                         @for (att of msg.attachments; track att.id) {
@@ -142,18 +143,21 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
                     <lk-bubble variant="secondary" align="end">
                       <lk-bubble-content class="px-3.5 py-2">{{ msg.content }}</lk-bubble-content>
                     </lk-bubble>
-                    <lk-message-footer class="px-0.5">{{ msg.timestamp }}</lk-message-footer>
+                    <lk-message-footer class="px-0.5">
+                      <time>{{ msg.timestamp }}</time>
+                    </lk-message-footer>
                   </lk-message-content>
                 </lk-message>
               } @else if (msg.isError) {
                 <lk-message align="start">
                   <lk-message-content class="gap-1.5">
+                    <span class="sr-only">Assistant error: </span>
                     <lk-message-header class="gap-2 px-0">
-                      <span class="font-medium text-destructive">
+                      <span class="font-medium text-red-800 dark:text-red-300">
                         {{ modelNameFor(msg.modelId) }}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span class="tabular-nums">{{ msg.timestamp }}</span>
+                      <time class="tabular-nums">{{ msg.timestamp }}</time>
                     </lk-message-header>
                     <lk-bubble
                       variant="destructive"
@@ -161,19 +165,67 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
                       role="alert"
                       data-testid="engine-error-bubble"
                     >
-                      <lk-bubble-content class="px-3.5 py-2">{{ msg.content }}</lk-bubble-content>
+                      <lk-bubble-content class="flex items-start gap-2 px-3.5 py-2">
+                        <lucide-icon
+                          [img]="AlertCircleIcon"
+                          class="mt-0.5 size-4 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span class="min-w-0 flex-1">{{ msg.content }}</span>
+                      </lk-bubble-content>
                     </lk-bubble>
+                    @if (isLast) {
+                      <lk-message-toolbar>
+                        <lk-message-actions>
+                          <button
+                            lkMessageAction
+                            tooltip="Regenerate response"
+                            label="Retry failed request"
+                            data-testid="regenerate-button"
+                            [disabled]="isStreaming() || isSwitching()"
+                            (click)="regenerate.emit(msg.id)"
+                          >
+                            <lucide-icon
+                              [img]="RefreshCwIcon"
+                              class="size-3.5"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </lk-message-actions>
+                      </lk-message-toolbar>
+                    }
                   </lk-message-content>
                 </lk-message>
               } @else {
-                <lk-message align="start">
+                <lk-message
+                  align="start"
+                  [attr.aria-busy]="
+                    !!activeBranch(msg)?.isStreaming || !!activeBranch(msg)?.isReasoningStreaming
+                  "
+                >
                   <lk-message-content class="gap-2">
-                    <lk-message-header class="gap-2 px-0">
+                    <span class="sr-only">Assistant: </span>
+                    <lk-message-header class="flex-wrap gap-2 px-0">
                       <span class="font-medium text-foreground">
                         {{ modelNameFor(msg.modelId) }}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span class="tabular-nums">{{ msg.timestamp }}</span>
+                      <time class="tabular-nums">{{ msg.timestamp }}</time>
+                      @if (activeBranch(msg); as branchMeta) {
+                        @if (branchMeta.tokensGenerated != null) {
+                          <span aria-hidden="true">·</span>
+                          <span class="tabular-nums" data-testid="response-token-count">
+                            {{ branchMeta.tokensGenerated }}
+                            {{ branchMeta.tokensGenerated === 1 ? 'token' : 'tokens' }}
+                          </span>
+                        }
+                        @if (branchMeta.durationMs != null) {
+                          <span aria-hidden="true">·</span>
+                          <span class="tabular-nums" data-testid="response-duration">
+                            {{ formatDuration(branchMeta.durationMs) }}
+                          </span>
+                        }
+                      }
                     </lk-message-header>
 
                     <lk-message-branch
@@ -191,7 +243,7 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
                               <lk-reasoning
                                 [isStreaming]="!!branch.isReasoningStreaming"
                                 [duration]="branch.reasoningDuration"
-                                [defaultOpen]="!!branch.isReasoningStreaming || msg.id === 'msg-2'"
+                                [defaultOpen]="!!branch.isReasoningStreaming"
                                 class="mb-3"
                               >
                                 <lk-reasoning-trigger />
@@ -229,6 +281,7 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
                           <button
                             lkMessageAction
                             tooltip="Copy response"
+                            [label]="'Copy response ' + (idx + 1)"
                             (click)="onCopyActiveBranch(msg)"
                           >
                             <lucide-icon
@@ -237,42 +290,22 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
                               aria-hidden="true"
                             />
                           </button>
-                          <button
-                            lkMessageAction
-                            tooltip="Regenerate response"
-                            [disabled]="isStreaming()"
-                            (click)="regenerate.emit(msg.id)"
-                          >
-                            <lucide-icon
-                              [img]="RefreshCwIcon"
-                              class="size-3.5"
-                              aria-hidden="true"
-                            />
-                          </button>
-                          <button
-                            lkMessageAction
-                            tooltip="Helpful"
-                            [class]="msg.feedback === 'up' ? 'bg-accent text-foreground' : ''"
-                            (click)="feedback.emit({ messageId: msg.id, vote: 'up' })"
-                          >
-                            <lucide-icon
-                              [img]="ThumbsUpIcon"
-                              class="size-3.5"
-                              aria-hidden="true"
-                            />
-                          </button>
-                          <button
-                            lkMessageAction
-                            tooltip="Not helpful"
-                            [class]="msg.feedback === 'down' ? 'bg-accent text-foreground' : ''"
-                            (click)="feedback.emit({ messageId: msg.id, vote: 'down' })"
-                          >
-                            <lucide-icon
-                              [img]="ThumbsDownIcon"
-                              class="size-3.5"
-                              aria-hidden="true"
-                            />
-                          </button>
+                          @if (isLast) {
+                            <button
+                              lkMessageAction
+                              tooltip="Regenerate response"
+                              label="Regenerate last response"
+                              data-testid="regenerate-button"
+                              [disabled]="isStreaming() || isSwitching()"
+                              (click)="regenerate.emit(msg.id)"
+                            >
+                              <lucide-icon
+                                [img]="RefreshCwIcon"
+                                class="size-3.5"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          }
                         </lk-message-actions>
                       </lk-message-toolbar>
                     </lk-message-branch>
@@ -294,18 +327,34 @@ export class ChatMessageThreadComponent {
   readonly fallbackModelName = input.required<string>();
   readonly copiedMessageId = input<string | null>(null);
   readonly isStreaming = input<boolean>(false);
+  readonly isSwitching = input<boolean>(false);
 
   readonly branchChange = output<{ messageId: string; branchIndex: number }>();
   readonly copyBranch = output<{ messageId: string; content: string }>();
   readonly regenerate = output<string>();
-  readonly feedback = output<{ messageId: string; vote: 'up' | 'down' }>();
 
+  protected readonly AlertCircleIcon = AlertCircleIcon;
   protected readonly CheckIcon = CheckIcon;
   protected readonly CopyIcon = CopyIcon;
   protected readonly FileTextIcon = FileTextIcon;
   protected readonly RefreshCwIcon = RefreshCwIcon;
-  protected readonly ThumbsDownIcon = ThumbsDownIcon;
-  protected readonly ThumbsUpIcon = ThumbsUpIcon;
+
+  protected readonly streamAnnouncement = computed(() => {
+    if (this.isStreaming()) return 'Generating response';
+    const last = this.messages()[this.messages().length - 1];
+    if (last?.role === 'assistant' && !last.isError) return 'Response ready';
+    return '';
+  });
+
+  protected activeBranch(msg: ChatMessage): ChatResponseBranch | undefined {
+    const branches = msg.branches ?? [];
+    return branches[msg.activeBranchIndex ?? 0] ?? branches[0];
+  }
+
+  protected formatDuration(durationMs: number): string {
+    if (durationMs < 1000) return `${durationMs}ms`;
+    return `${(durationMs / 1000).toFixed(1)}s`;
+  }
 
   protected modelNameFor(modelId?: string): string {
     return this.models().find((m) => m.id === modelId)?.name ?? this.fallbackModelName();

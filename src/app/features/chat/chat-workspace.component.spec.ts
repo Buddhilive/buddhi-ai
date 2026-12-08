@@ -125,4 +125,17 @@ describe('ChatWorkspaceComponent', () => {
 
     delete (globalThis as Record<string, unknown>)['LanguageModel'];
   });
+
+  it('hides prompt suggestions and defaults Reasoning toggle ON', () => {
+    const fixture = TestBed.createComponent(ChatWorkspaceComponent);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    expect(compiled.querySelector('lk-suggestions')).toBeNull();
+    const reasoningBtn = compiled.querySelector(
+      '[data-testid="reasoning-toggle-button"]',
+    ) as HTMLButtonElement | null;
+    expect(reasoningBtn).toBeTruthy();
+    expect(reasoningBtn?.getAttribute('aria-pressed')).toBe('true');
+  });
 });

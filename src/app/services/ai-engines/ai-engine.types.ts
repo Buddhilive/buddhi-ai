@@ -46,6 +46,9 @@ export interface OpenAiChatCompletionRequest {
   readonly max_tokens?: number;
   readonly stream?: boolean;
   readonly stop?: string | readonly string[];
+  readonly reasoning?: {
+    readonly enabled: boolean;
+  };
 }
 
 export interface OpenAiChatCompletionChoice {
@@ -53,6 +56,7 @@ export interface OpenAiChatCompletionChoice {
   readonly message: {
     readonly role: 'assistant';
     readonly content: string | null;
+    readonly reasoning?: string | null;
   };
   readonly finish_reason: 'stop' | 'length' | 'content_filter' | 'abort' | null;
 }
@@ -72,8 +76,23 @@ export interface OpenAiChatCompletionResponse {
   readonly usage?: OpenAiUsage;
 }
 
+export interface OpenAiChatCompletionChunk {
+  readonly id: string;
+  readonly model: string;
+  readonly delta: {
+    readonly content?: string;
+    readonly reasoning?: string;
+  };
+  readonly finish_reason?: 'stop' | 'length' | 'content_filter' | 'abort' | null;
+  readonly usage?: OpenAiUsage;
+}
+
 export interface EngineCallOptions {
   readonly signal?: AbortSignal;
+}
+
+export interface EngineStreamOptions extends EngineCallOptions {
+  readonly onChunk?: (chunk: OpenAiChatCompletionChunk) => void;
 }
 
 export interface EngineErrorEvent {
@@ -82,6 +101,7 @@ export interface EngineErrorEvent {
   readonly userMessage: string;
   readonly developerMessage: string;
   readonly timestamp: number;
+  readonly operation?: 'initialize' | 'completion';
   readonly cause?: unknown;
 }
 
@@ -93,6 +113,10 @@ export interface ModelInferenceEngine {
     readonly completion: (
       request: OpenAiChatCompletionRequest,
       options?: EngineCallOptions,
+    ) => Promise<OpenAiChatCompletionResponse>;
+    readonly completionStream?: (
+      request: OpenAiChatCompletionRequest,
+      options?: EngineStreamOptions,
     ) => Promise<OpenAiChatCompletionResponse>;
   };
   initialize(modelId: string, signal?: AbortSignal): Promise<void>;

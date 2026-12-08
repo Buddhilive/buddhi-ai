@@ -30,6 +30,8 @@ export interface ChatResponseBranch {
   readonly reasoning?: string;
   readonly reasoningDuration?: number;
   readonly isReasoningStreaming?: boolean;
+  readonly tokensGenerated?: number;
+  readonly durationMs?: number;
   readonly sources: readonly ChatSourceLink[];
   readonly content: string;
   readonly isStreaming?: boolean;
@@ -71,7 +73,10 @@ export interface ChatResponseRequest {
   readonly branchId: string;
   readonly prompt: string;
   readonly model: ChatModelOption;
-  readonly webSearch: boolean;
+  readonly reasoningEnabled: boolean;
+  readonly webSearch?: boolean;
+  readonly history?: readonly ChatMessage[];
+  readonly attachments?: readonly ChatAttachmentItem[];
   readonly attachmentNames: readonly string[];
   readonly variantIndex: number;
 }
@@ -80,6 +85,7 @@ export interface ChatResponseCallbacks {
   readonly onStatusChange: (status: ChatSubmitStatus) => void;
   readonly onPatchBranch: (updater: (branch: ChatResponseBranch) => ChatResponseBranch) => void;
   readonly onComplete: () => void;
+  readonly onError?: (userMessage: string, detail?: unknown) => void;
 }
 
 /**

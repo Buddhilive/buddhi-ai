@@ -58,6 +58,53 @@ class MockLiteRtWorker implements LiteRtWorkerLike {
         return;
       }
 
+      if (message.type === 'completeStream') {
+        const enableThinking = message.payload.reasoning?.enabled ?? false;
+        if (enableThinking) {
+          this.emitMessage({
+            id: message.id,
+            type: 'chunk',
+            payload: {
+              id: 'chatcmpl-litert-stream',
+              model: message.payload.model,
+              delta: { reasoning: 'Thinking step. ' },
+            },
+          });
+        }
+        this.emitMessage({
+          id: message.id,
+          type: 'chunk',
+          payload: {
+            id: 'chatcmpl-litert-stream',
+            model: message.payload.model,
+            delta: { content: 'Streamed answer' },
+          },
+        });
+        this.emitMessage({
+          id: message.id,
+          type: 'ok',
+          payload: {
+            id: 'chatcmpl-litert-stream',
+            object: 'chat.completion',
+            created: 1700000000,
+            model: message.payload.model,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'Streamed answer',
+                  reasoning: enableThinking ? 'Thinking step. ' : null,
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 5, completion_tokens: 18, total_tokens: 23 },
+          },
+        });
+        return;
+      }
+
       this.emitMessage({ id: message.id, type: 'ok' });
     });
   }
@@ -160,5 +207,48 @@ describe('LiteRtLmEngineService', () => {
     expect((parts[1] as { data: unknown }).data).toBeInstanceOf(Blob);
     expect(parts[2].type).toBe('audio');
     expect((parts[2] as { data: unknown }).data).toBeInstanceOf(Blob);
+  });
+
+  it('streams reasoning and content chunks via worker completeStream and passes reasoning.enabled', async () => {
+    const worker = new MockLiteRtWorker();
+    const service = setupWithWorker(worker);
+    await service.initialize('litert-gemma-4-e2b-it');
+
+    const deltas: { content?: string; reasoning?: string }[] = [];
+    const response = await service.chat.completionStream(
+      {
+        model: 'litert-gemma-4-e2b-it',
+        messages: [{ role: 'user', content: 'Explain Gemma 4' }],
+        reasoning: { enabled: true },
+      },
+      { onChunk: (c) => deltas.push(c.delta) },
+    );
+
+    expect(deltas).toEqual([
+      { reasoning: 'Thinking step. ' },
+      { content: 'Streamed answer' },
+    ]);
+    expect(response.choices[0].message.reasoning).toBe('Thinking step. ');
+    expect(response.choices[0].message.content).toBe('Streamed answer');
+    expect(response.usage?.completion_tokens).toBe(18);
+  });
+
+  it('omits reasoning chunks when reasoning.enabled is false', async () => {
+    const worker = new MockLiteRtWorker();
+    const service = setupWithWorker(worker);
+    await service.initialize('litert-gemma-4-e2b-it');
+
+    const deltas: { content?: string; reasoning?: string }[] = [];
+    const response = await service.chat.completionStream(
+      {
+        model: 'litert-gemma-4-e2b-it',
+        messages: [{ role: 'user', content: 'Explain Gemma 4' }],
+        reasoning: { enabled: false },
+      },
+      { onChunk: (c) => deltas.push(c.delta) },
+    );
+
+    expect(deltas).toEqual([{ content: 'Streamed answer' }]);
+    expect(response.choices[0].message.reasoning).toBeNull();
   });
 });

@@ -6,7 +6,9 @@ import type {
   EngineCallOptions,
   EngineErrorEvent,
   EngineLifecycleStatus,
+  EngineStreamOptions,
   ModelInferenceEngine,
+  OpenAiChatCompletionChunk,
   OpenAiChatCompletionRequest,
   OpenAiChatCompletionResponse,
   OpenAiChatMessage,
@@ -29,11 +31,26 @@ interface PromptApiMessage {
   readonly content: string | readonly PromptApiInputPart[];
 }
 
+type PromptApiStreamChunk =
+  | string
+  | {
+      readonly type?: 'thought' | 'text' | (string & {});
+      readonly value?: string;
+    };
+
 interface PromptApiSession extends LanguageModelSessionLike {
   prompt?(
     input: string | readonly PromptApiMessage[],
     options?: { signal?: AbortSignal },
   ): Promise<string>;
+  promptStreaming?(
+    input: string | readonly PromptApiMessage[],
+    options?: { signal?: AbortSignal },
+  ): ReadableStream<PromptApiStreamChunk> | AsyncIterable<PromptApiStreamChunk>;
+  measureInputUsage?(
+    input: string | readonly PromptApiMessage[],
+    options?: { signal?: AbortSignal },
+  ): Promise<number>;
   clone?(options?: { signal?: AbortSignal }): Promise<PromptApiSession>;
   readonly inputUsage?: number;
   readonly inputQuota?: number;
@@ -43,6 +60,7 @@ interface PromptApiCreateOptions {
   readonly expectedInputs?: readonly { type: string; languages?: readonly string[] }[];
   readonly expectedOutputs?: readonly { type: string; languages?: readonly string[] }[];
   readonly initialPrompts?: readonly PromptApiMessage[];
+  readonly thinkingEffort?: 'none' | 'low' | 'medium' | 'high';
   readonly temperature?: number;
   readonly topK?: number;
   readonly signal?: AbortSignal;
@@ -71,7 +89,11 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     completion: (
       request: OpenAiChatCompletionRequest,
       options?: EngineCallOptions,
-    ): Promise<OpenAiChatCompletionResponse> => this.runCompletion(request, options),
+    ): Promise<OpenAiChatCompletionResponse> => this.runCompletionStream(request, options),
+    completionStream: (
+      request: OpenAiChatCompletionRequest,
+      options?: EngineStreamOptions,
+    ): Promise<OpenAiChatCompletionResponse> => this.runCompletionStream(request, options),
   };
 
   constructor() {
@@ -146,20 +168,20 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     this.status.set('idle');
   }
 
-  private async runCompletion(
+  private async runCompletionStream(
     request: OpenAiChatCompletionRequest,
-    options?: EngineCallOptions,
+    options?: EngineStreamOptions,
   ): Promise<OpenAiChatCompletionResponse> {
     if (!this.baseSession || this.status() !== 'ready') {
       await this.initialize(request.model, options?.signal);
     }
 
     const session = this.baseSession;
-    if (!session?.prompt) {
+    if (!session || (!session.prompt && !session.promptStreaming)) {
       throw this.reportError(
         request.model,
         'Chrome Built-in AI session is not ready to generate responses.',
-        'Active LanguageModel session is missing prompt().',
+        'Active LanguageModel session is missing prompt() and promptStreaming().',
       );
     }
 
@@ -171,23 +193,27 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       const { hasImage, hasAudio } = detectModalities(request.messages);
       const isMultimodal = hasImage || hasAudio;
       const api = this.getLanguageModelApi();
+      const thinkingEnabled = request.reasoning?.enabled ?? false;
 
-      if ((systemMessages.length > 0 || isMultimodal) && api) {
+      if ((systemMessages.length > 0 || isMultimodal || request.reasoning !== undefined) && api) {
         const expectedInputs: { type: string; languages?: readonly string[] }[] = [
           { type: 'text', languages: ['en'] },
         ];
         if (hasImage) expectedInputs.push({ type: 'image' });
         if (hasAudio) expectedInputs.push({ type: 'audio' });
 
-        executionSession = await api.create({
+        executionSession = await this.createSessionWithThinkingFallback(api, {
           expectedInputs,
-          expectedOutputs: [{ type: 'text', languages: ['en'] }],
-          initialPrompts: systemMessages.map((m) => ({
-            role: 'system',
-            content: extractTextFromContent(m.content),
-          })),
+          initialPrompts:
+            systemMessages.length > 0
+              ? systemMessages.map((m) => ({
+                  role: 'system',
+                  content: extractTextFromContent(m.content),
+                }))
+              : undefined,
           temperature: request.temperature,
           signal: options?.signal,
+          thinkingEnabled,
         });
         shouldDestroyExecutionSession = true;
       } else if (session.clone) {
@@ -209,24 +235,70 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       const promptInput = isMultimodal
         ? await this.toPromptApiMessages(nonSystemMessages)
         : this.formatConversationPrompt(nonSystemMessages);
-      const content = await executionSession.prompt!(promptInput, { signal: options?.signal });
+
+      const completionId = `chatcmpl-builtin-${Date.now()}`;
+      const beforeUsage = executionSession.inputUsage ?? 0;
+      let fullContent = '';
+      let fullReasoning = '';
+
+      if (executionSession.promptStreaming) {
+        const stream = executionSession.promptStreaming(promptInput, { signal: options?.signal });
+        for await (const rawChunk of this.iterateStream(stream)) {
+          if (options?.signal?.aborted) {
+            throw new DOMException('Operation aborted.', 'AbortError');
+          }
+          const delta = this.normalizeStreamChunk(rawChunk, thinkingEnabled);
+          if (!delta.content && !delta.reasoning) continue;
+          if (delta.reasoning) fullReasoning += delta.reasoning;
+          if (delta.content) fullContent += delta.content;
+
+          const chunk: OpenAiChatCompletionChunk = {
+            id: completionId,
+            model: request.model,
+            delta,
+          };
+          options?.onChunk?.(chunk);
+        }
+      } else {
+        const text = await executionSession.prompt!(promptInput, { signal: options?.signal });
+        fullContent = text;
+        if (text) {
+          options?.onChunk?.({
+            id: completionId,
+            model: request.model,
+            delta: { content: text },
+          });
+        }
+      }
+
+      const afterUsage = executionSession.inputUsage ?? beforeUsage;
+      let completionTokens = Math.max(0, afterUsage - beforeUsage);
+      if (completionTokens === 0 && executionSession.measureInputUsage && (fullContent || fullReasoning)) {
+        completionTokens = await executionSession
+          .measureInputUsage(fullReasoning + fullContent, { signal: options?.signal })
+          .catch(() => 0);
+      }
 
       return {
-        id: `chatcmpl-builtin-${Date.now()}`,
+        id: completionId,
         object: 'chat.completion',
         created: Math.floor(Date.now() / 1000),
         model: request.model,
         choices: [
           {
             index: 0,
-            message: { role: 'assistant', content },
+            message: {
+              role: 'assistant',
+              content: fullContent,
+              reasoning: fullReasoning || null,
+            },
             finish_reason: 'stop',
           },
         ],
         usage: {
-          prompt_tokens: executionSession.inputUsage ?? 0,
-          completion_tokens: 0,
-          total_tokens: executionSession.inputUsage ?? 0,
+          prompt_tokens: beforeUsage,
+          completion_tokens: completionTokens,
+          total_tokens: beforeUsage + completionTokens,
         },
       };
     } catch (err) {
@@ -244,6 +316,91 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
         executionSession.destroy?.();
       }
     }
+  }
+
+  private async createSessionWithThinkingFallback(
+    api: PromptApiGlobal,
+    params: {
+      readonly expectedInputs: readonly { type: string; languages?: readonly string[] }[];
+      readonly initialPrompts?: readonly PromptApiMessage[];
+      readonly temperature?: number;
+      readonly signal?: AbortSignal;
+      readonly thinkingEnabled: boolean;
+    },
+  ): Promise<PromptApiSession> {
+    const baseOptions: PromptApiCreateOptions = {
+      expectedInputs: params.expectedInputs,
+      initialPrompts: params.initialPrompts,
+      temperature: params.temperature,
+      signal: params.signal,
+    };
+
+    const thinkingOptions: PromptApiCreateOptions = {
+      ...baseOptions,
+      thinkingEffort: params.thinkingEnabled ? 'medium' : 'none',
+      expectedOutputs: params.thinkingEnabled
+        ? [{ type: 'text', languages: ['en'] }, { type: 'thought' }]
+        : [{ type: 'text', languages: ['en'] }],
+    };
+
+    try {
+      return await api.create(thinkingOptions);
+    } catch (err) {
+      if (this.isAbortError(err)) throw err;
+      if (
+        err instanceof TypeError ||
+        (err instanceof DOMException && err.name === 'NotSupportedError')
+      ) {
+        console.warn(
+          '[BuiltInAiEngine] Native thinking options rejected by browser; falling back to standard Prompt API session.',
+          err,
+        );
+        return await api.create({
+          ...baseOptions,
+          expectedOutputs: [{ type: 'text', languages: ['en'] }],
+        });
+      }
+      throw err;
+    }
+  }
+
+  private async *iterateStream(
+    stream: ReadableStream<PromptApiStreamChunk> | AsyncIterable<PromptApiStreamChunk>,
+  ): AsyncGenerator<PromptApiStreamChunk> {
+    if (Symbol.asyncIterator in stream) {
+      for await (const chunk of stream as AsyncIterable<PromptApiStreamChunk>) {
+        yield chunk;
+      }
+      return;
+    }
+    const reader = (stream as ReadableStream<PromptApiStreamChunk>).getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value !== undefined) yield value;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private normalizeStreamChunk(
+    chunk: PromptApiStreamChunk,
+    thinkingEnabled: boolean,
+  ): { readonly content?: string; readonly reasoning?: string } {
+    if (typeof chunk === 'string') {
+      return chunk ? { content: chunk } : {};
+    }
+    if (!chunk || typeof chunk !== 'object') {
+      return {};
+    }
+    const value = typeof chunk.value === 'string' ? chunk.value : '';
+    if (!value) return {};
+    if (chunk.type === 'thought') {
+      return thinkingEnabled ? { reasoning: value } : {};
+    }
+    return { content: value };
   }
 
   private getLanguageModelApi(): PromptApiGlobal | null {

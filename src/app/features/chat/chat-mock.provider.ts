@@ -15,7 +15,7 @@ export class ChatMockProvider implements ChatResponseProvider {
     const payload = buildSimulatedResponse({
       prompt: request.prompt,
       modelName: request.model.name,
-      webSearch: request.webSearch,
+      webSearch: request.webSearch ?? request.reasoningEnabled,
       attachmentNames: request.attachmentNames,
       variantIndex: request.variantIndex,
     });

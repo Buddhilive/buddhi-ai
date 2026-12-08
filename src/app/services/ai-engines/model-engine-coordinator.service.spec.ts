@@ -112,4 +112,27 @@ describe('ModelEngineCoordinatorService', () => {
     expect(coordinator.isSwitching()).toBe(false);
     expect(coordinator.activeEngine()).toBeNull();
   });
+
+  it('ensureEngineReady initializes and returns target engine or throws descriptive error on failure', async () => {
+    const builtIn = createStubEngine('built-in-ai');
+    const litert = createStubEngine('litert-lm');
+    litert.initialize.mockRejectedValueOnce(new Error('No cached weights'));
+
+    TestBed.configureTestingModule({
+      providers: [
+        ModelEngineCoordinatorService,
+        { provide: BuiltInAiEngineService, useValue: builtIn },
+        { provide: LiteRtLmEngineService, useValue: litert },
+      ],
+    });
+
+    const coordinator = TestBed.inject(ModelEngineCoordinatorService);
+
+    const ready = await coordinator.ensureEngineReady('gemini-nano-prompt');
+    expect(ready.engineId).toBe('built-in-ai');
+
+    await expect(coordinator.ensureEngineReady('litert-gemma-4-e2b-it')).rejects.toThrow(
+      'No cached weights',
+    );
+  });
 });

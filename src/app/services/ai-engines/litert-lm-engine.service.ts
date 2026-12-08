@@ -8,7 +8,9 @@ import type {
   EngineCallOptions,
   EngineErrorEvent,
   EngineLifecycleStatus,
+  EngineStreamOptions,
   ModelInferenceEngine,
+  OpenAiChatCompletionChunk,
   OpenAiChatCompletionRequest,
   OpenAiChatCompletionResponse,
   OpenAiChatMessage,
@@ -36,6 +38,7 @@ export const LITERT_WORKER_FACTORY = new InjectionToken<() => LiteRtWorkerLike |
 interface PendingRpc {
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason: unknown) => void;
+  readonly onChunk?: (chunk: OpenAiChatCompletionChunk) => void;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -64,6 +67,10 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       request: OpenAiChatCompletionRequest,
       options?: EngineCallOptions,
     ): Promise<OpenAiChatCompletionResponse> => this.runCompletion(request, options),
+    completionStream: (
+      request: OpenAiChatCompletionRequest,
+      options?: EngineStreamOptions,
+    ): Promise<OpenAiChatCompletionResponse> => this.runCompletionStream(request, options),
   };
 
   constructor() {
@@ -157,42 +164,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         );
         return result as OpenAiChatCompletionResponse;
       }
-
-      if (!this.mainThreadEngine) {
-        throw new Error('LiteRT-LM main-thread engine is not initialized.');
-      }
-
-      const conversation = await this.mainThreadEngine.createConversation();
-      try {
-        const nonSystem = request.messages.filter((m) => m.role !== 'system');
-        const lastMessage = nonSystem[nonSystem.length - 1];
-        const hasMultimodalLast = lastMessage && typeof lastMessage.content !== 'string';
-        const contentParts = hasMultimodalLast
-          ? await toLiteRtContentParts(lastMessage.content)
-          : [{ type: 'text' as const, text: this.formatMessagesPrompt(request.messages) }];
-        const reply = await conversation.sendMessage({
-          role: 'user',
-          content: contentParts,
-        });
-        return {
-          id: `chatcmpl-litert-${Date.now()}`,
-          object: 'chat.completion',
-          created: Math.floor(Date.now() / 1000),
-          model: request.model,
-          choices: [
-            {
-              index: 0,
-              message: {
-                role: 'assistant',
-                content: typeof reply.content === 'string' ? reply.content : '',
-              },
-              finish_reason: 'stop',
-            },
-          ],
-        };
-      } finally {
-        await conversation.delete().catch(() => {});
-      }
+      return await this.runMainThreadCompletion(request, options);
     } catch (err) {
       if (this.isAbortError(err)) {
         throw err;
@@ -203,6 +175,192 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         `LiteRT-LM completion failed for "${request.model}".`,
         err,
       );
+    }
+  }
+
+  private async runCompletionStream(
+    request: OpenAiChatCompletionRequest,
+    options?: EngineStreamOptions,
+  ): Promise<OpenAiChatCompletionResponse> {
+    if (this.status() !== 'ready' || this.activeModelId() !== request.model) {
+      await this.initialize(request.model, options?.signal);
+    }
+
+    try {
+      if (this.worker) {
+        const result = await this.sendWorkerRpc(
+          { id: 0, type: 'completeStream', payload: request },
+          options?.signal,
+          options?.onChunk,
+        );
+        return result as OpenAiChatCompletionResponse;
+      }
+      return await this.runMainThreadCompletion(request, options);
+    } catch (err) {
+      if (this.isAbortError(err)) {
+        throw err;
+      }
+      throw this.reportError(
+        request.model,
+        this.mapUserError(err, 'LiteRT-LM failed while generating a response.'),
+        `LiteRT-LM streaming completion failed for "${request.model}".`,
+        err,
+      );
+    }
+  }
+
+  private async runMainThreadCompletion(
+    request: OpenAiChatCompletionRequest,
+    options?: EngineStreamOptions,
+  ): Promise<OpenAiChatCompletionResponse> {
+    if (!this.mainThreadEngine) {
+      throw new Error('LiteRT-LM main-thread engine is not initialized.');
+    }
+
+    const enableThinking = request.reasoning?.enabled ?? false;
+    const systemMessages = request.messages.filter((m) => m.role === 'system');
+    const conversation = await this.mainThreadEngine.createConversation({
+      preface: {
+        ...(systemMessages.length > 0
+          ? {
+              messages: systemMessages.map((m) => ({
+                role: 'system',
+                content: [{ type: 'text', text: extractTextFromContent(m.content) }],
+              })),
+            }
+          : {}),
+        extra_context: { enable_thinking: enableThinking },
+      },
+      filterChannelContentFromKvCache: true,
+    });
+
+    const nonSystem = request.messages.filter((m) => m.role !== 'system');
+    const lastMessage = nonSystem[nonSystem.length - 1];
+    const hasMultimodalLast = lastMessage && typeof lastMessage.content !== 'string';
+    const contentParts = hasMultimodalLast
+      ? await toLiteRtContentParts(lastMessage.content)
+      : [{ type: 'text' as const, text: this.formatMessagesPrompt(request.messages) }];
+    const completionId = `chatcmpl-litert-${Date.now()}`;
+
+    try {
+      if (typeof conversation.sendMessageStreaming === 'function' && options?.onChunk) {
+        const stream = conversation.sendMessageStreaming({
+          role: 'user',
+          content: contentParts,
+        });
+        const reader = stream.getReader();
+        const onAbort = () => {
+          conversation.cancel();
+          void reader.cancel().catch(() => {});
+        };
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+
+        let fullContent = '';
+        let fullReasoning = '';
+        let completionTokens = 0;
+
+        try {
+          while (true) {
+            if (options.signal?.aborted) {
+              throw new DOMException('Operation aborted.', 'AbortError');
+            }
+            const { done, value: chunk } = await reader.read();
+            if (done) break;
+            if (!chunk) continue;
+
+            const reasoningDelta =
+              enableThinking && typeof chunk.channels?.['thought'] === 'string'
+                ? chunk.channels['thought']
+                : '';
+            const contentDelta = typeof chunk.content === 'string' ? chunk.content : '';
+
+            if (reasoningDelta) fullReasoning += reasoningDelta;
+            if (contentDelta) fullContent += contentDelta;
+
+            if (reasoningDelta || contentDelta) {
+              options.onChunk({
+                id: completionId,
+                model: request.model,
+                delta: {
+                  ...(reasoningDelta ? { reasoning: reasoningDelta } : {}),
+                  ...(contentDelta ? { content: contentDelta } : {}),
+                },
+              });
+            }
+
+            if (chunk.finish_reason) {
+              const metrics = chunk.executor_stats?.metrics;
+              completionTokens =
+                metrics?.['decode_tokens'] ??
+                metrics?.['completion_tokens'] ??
+                metrics?.['plain_steps'] ??
+                metrics?.['total_tokens'] ??
+                0;
+            }
+          }
+        } finally {
+          options.signal?.removeEventListener('abort', onAbort);
+        }
+
+        if (completionTokens === 0) {
+          completionTokens = await conversation.getTokenCount().catch(() => 0);
+        }
+
+        return {
+          id: completionId,
+          object: 'chat.completion',
+          created: Math.floor(Date.now() / 1000),
+          model: request.model,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: fullContent,
+                reasoning: fullReasoning || null,
+              },
+              finish_reason: 'stop',
+            },
+          ],
+          ...(completionTokens > 0
+            ? {
+                usage: {
+                  prompt_tokens: 0,
+                  completion_tokens: completionTokens,
+                  total_tokens: completionTokens,
+                },
+              }
+            : {}),
+        };
+      }
+
+      const reply = await conversation.sendMessage({
+        role: 'user',
+        content: contentParts,
+      });
+      const reasoning =
+        enableThinking && typeof reply.channels?.['thought'] === 'string'
+          ? reply.channels['thought']
+          : '';
+      return {
+        id: completionId,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: request.model,
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: typeof reply.content === 'string' ? reply.content : '',
+              reasoning: reasoning || null,
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      };
+    } finally {
+      await conversation.delete().catch(() => {});
     }
   }
 
@@ -228,6 +386,10 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       if (!data || typeof data.id !== 'number') return;
       const pending = this.pendingRpcs.get(data.id);
       if (!pending) return;
+      if (data.type === 'chunk') {
+        pending.onChunk?.(data.payload);
+        return;
+      }
       this.pendingRpcs.delete(data.id);
       if (data.type === 'ok') {
         pending.resolve(data.payload);
@@ -251,6 +413,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   private sendWorkerRpc(
     request: LiteRtWorkerRequest,
     signal?: AbortSignal,
+    onChunk?: (chunk: OpenAiChatCompletionChunk) => void,
   ): Promise<unknown> {
     if (!this.worker) {
       return Promise.reject(new Error('LiteRT-LM worker is not available.'));
@@ -266,12 +429,16 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
       const onAbort = () => {
         this.pendingRpcs.delete(id);
+        if (request.type === 'completeStream' && this.worker) {
+          this.worker.postMessage({ id: ++this.rpcId, type: 'cancel', targetId: id });
+        }
         reject(new DOMException('Operation aborted.', 'AbortError'));
       };
 
       signal?.addEventListener('abort', onAbort, { once: true });
 
       this.pendingRpcs.set(id, {
+        onChunk,
         resolve: (val) => {
           signal?.removeEventListener('abort', onAbort);
           resolve(val);

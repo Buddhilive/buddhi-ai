@@ -1,0 +1,248 @@
+import { inject, Injectable } from '@angular/core';
+import type {
+  OpenAiChatCompletionChunk,
+  OpenAiChatMessage,
+  OpenAiContentPart,
+} from '../../services/ai-engines/ai-engine.types';
+import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
+import type {
+  ChatAttachmentItem,
+  ChatMessage,
+  ChatResponseCallbacks,
+  ChatResponseProvider,
+  ChatResponseRequest,
+} from './chat.models';
+
+function estimateTokens(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return Math.max(1, Math.ceil(trimmed.length / 4));
+}
+
+function toOpenAiUserContent(
+  prompt: string,
+  attachments: readonly ChatAttachmentItem[] | undefined,
+): string | readonly OpenAiContentPart[] {
+  if (!attachments || attachments.length === 0) {
+    return prompt;
+  }
+
+  const parts: OpenAiContentPart[] = [];
+  const otherNotes: string[] = [];
+
+  for (const att of attachments) {
+    if (att.mediaType.startsWith('image/') && att.url) {
+      parts.push({ type: 'image_url', image_url: { url: att.url, detail: 'auto' } });
+    } else if (att.mediaType.startsWith('audio/') && att.url?.startsWith('data:')) {
+      const commaIdx = att.url.indexOf(',');
+      const base64 = commaIdx >= 0 ? att.url.slice(commaIdx + 1) : '';
+      const format = att.mediaType.split('/')[1] || 'wav';
+      if (base64) {
+        parts.push({ type: 'input_audio', input_audio: { data: base64, format } });
+      }
+    } else {
+      otherNotes.push(`[Attached file: ${att.filename} (${att.mediaType || 'unknown'})]`);
+    }
+  }
+
+  const textBody = otherNotes.length > 0 ? `${otherNotes.join('\n')}\n\n${prompt}` : prompt;
+  if (parts.length === 0) {
+    return textBody;
+  }
+
+  return [{ type: 'text', text: textBody }, ...parts];
+}
+
+function buildConversationMessages(request: ChatResponseRequest): OpenAiChatMessage[] {
+  const messages: OpenAiChatMessage[] = [];
+  const history: readonly ChatMessage[] = request.history ?? [];
+
+  for (const msg of history) {
+    if (msg.isError) continue;
+    if (msg.role === 'user') {
+      const content = msg.content?.trim() ?? '';
+      if (!content && (!msg.attachments || msg.attachments.length === 0)) continue;
+      messages.push({
+        role: 'user',
+        content: toOpenAiUserContent(content, msg.attachments),
+      });
+    } else if (msg.role === 'assistant') {
+      const activeIndex = msg.activeBranchIndex ?? 0;
+      const branch = msg.branches?.[activeIndex] ?? msg.branches?.[0];
+      const text = branch?.content?.trim() || msg.content?.trim() || '';
+      if (!text) continue;
+      messages.push({
+        role: 'assistant',
+        content: text,
+      });
+    }
+  }
+
+  messages.push({
+    role: 'user',
+    content: toOpenAiUserContent(request.prompt, request.attachments),
+  });
+
+  return messages;
+}
+
+function formatUserError(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message;
+  }
+  return fallback;
+}
+
+@Injectable({ providedIn: 'root' })
+export class ChatEngineProvider implements ChatResponseProvider {
+  private readonly coordinator = inject(ModelEngineCoordinatorService);
+
+  streamResponse(request: ChatResponseRequest, callbacks: ChatResponseCallbacks): () => void {
+    const controller = new AbortController();
+
+    void this.executeStream(request, callbacks, controller.signal);
+
+    return () => {
+      controller.abort();
+    };
+  }
+
+  private async executeStream(
+    request: ChatResponseRequest,
+    callbacks: ChatResponseCallbacks,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const requestStartMs = performance.now();
+    let reasoningStartMs: number | null = null;
+    let reasoningEndMs: number | null = null;
+    let hasEmittedChunk = false;
+    let fullReasoning = '';
+    let fullContent = '';
+
+    callbacks.onStatusChange('submitted');
+
+    try {
+      const engine = await this.coordinator.ensureEngineReady(request.model.id, signal);
+      if (signal.aborted) return;
+
+      const messages = buildConversationMessages(request);
+      const completionRequest = {
+        model: request.model.id,
+        messages,
+        stream: true,
+        reasoning: { enabled: request.reasoningEnabled },
+      };
+
+      const onChunk = (chunk: OpenAiChatCompletionChunk) => {
+        if (signal.aborted) return;
+        if (!hasEmittedChunk) {
+          hasEmittedChunk = true;
+          callbacks.onStatusChange('streaming');
+        }
+
+        const reasoningDelta = chunk.delta.reasoning ?? '';
+        const contentDelta = chunk.delta.content ?? '';
+
+        if (reasoningDelta) {
+          reasoningStartMs ??= performance.now();
+          fullReasoning += reasoningDelta;
+          callbacks.onPatchBranch((b) => ({
+            ...b,
+            reasoning: (b.reasoning ?? '') + reasoningDelta,
+            isReasoningStreaming: true,
+          }));
+        }
+
+        if (contentDelta) {
+          let closedReasoningDuration: number | undefined;
+          if (reasoningStartMs !== null && reasoningEndMs === null) {
+            reasoningEndMs = performance.now();
+            closedReasoningDuration = Math.max(
+              1,
+              Math.round((reasoningEndMs - reasoningStartMs) / 1000),
+            );
+          }
+          fullContent += contentDelta;
+          callbacks.onPatchBranch((b) => ({
+            ...b,
+            content: b.content + contentDelta,
+            isStreaming: true,
+            ...(closedReasoningDuration !== undefined
+              ? {
+                  isReasoningStreaming: false,
+                  reasoningDuration: closedReasoningDuration,
+                }
+              : {}),
+          }));
+        }
+      };
+
+      const response = engine.chat.completionStream
+        ? await engine.chat.completionStream(completionRequest, { signal, onChunk })
+        : await engine.chat.completion(completionRequest, { signal }).then((res) => {
+            const msg = res.choices[0]?.message;
+            if (msg?.reasoning || msg?.content) {
+              onChunk({
+                id: res.id,
+                model: res.model,
+                delta: {
+                  ...(msg.reasoning ? { reasoning: msg.reasoning } : {}),
+                  ...(msg.content ? { content: msg.content } : {}),
+                },
+              });
+            }
+            return res;
+          });
+
+      if (signal.aborted) return;
+
+      const durationMs = Math.max(1, Math.round(performance.now() - requestStartMs));
+      const finalReasoningDuration =
+        reasoningStartMs !== null && reasoningEndMs === null
+          ? Math.max(1, Math.round((performance.now() - reasoningStartMs) / 1000))
+          : undefined;
+      const reportedTokens = response.usage?.completion_tokens ?? 0;
+      const tokensGenerated =
+        reportedTokens > 0 ? reportedTokens : estimateTokens(fullReasoning + fullContent);
+
+      callbacks.onPatchBranch((b) => ({
+        ...b,
+        isStreaming: false,
+        isReasoningStreaming: false,
+        ...(finalReasoningDuration !== undefined
+          ? { reasoningDuration: finalReasoningDuration }
+          : {}),
+        tokensGenerated,
+        durationMs,
+      }));
+      callbacks.onStatusChange('ready');
+      callbacks.onComplete();
+    } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
+
+      console.error('[ChatEngineProvider] Chat inference failed', {
+        engineId: request.model.engineKind ?? 'unknown',
+        modelId: request.model.id,
+        threadId: request.threadId,
+        messageId: request.messageId,
+        reasoningEnabled: request.reasoningEnabled,
+        error: err,
+      });
+
+      const userMessage = formatUserError(
+        err,
+        `Unable to generate a response with ${request.model.name}. Please check model availability and try again.`,
+      );
+
+      callbacks.onPatchBranch((b) => ({
+        ...b,
+        isStreaming: false,
+        isReasoningStreaming: false,
+      }));
+      callbacks.onStatusChange('ready');
+      callbacks.onError?.(userMessage, err);
+    }
+  }
+}

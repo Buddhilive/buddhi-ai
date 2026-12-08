@@ -25,12 +25,55 @@ export class ModelEngineCoordinatorService {
 
   private switchSequence = 0;
   private activeAbortController: AbortController | null = null;
+  private lastSwitchErrorMessage: string | null = null;
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.activeAbortController?.abort();
       void this.destroyActiveEngine();
     });
+  }
+
+  async ensureEngineReady(modelId: string, signal?: AbortSignal): Promise<ModelInferenceEngine> {
+    if (signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+
+    const targetEngine = this.resolveEngineForModel(modelId);
+    if (!targetEngine) {
+      throw new Error(`Model "${modelId}" is not configured for local chat inference.`);
+    }
+
+    const currentEngine = this.activeEngine();
+    if (
+      currentEngine === targetEngine &&
+      targetEngine.status() === 'ready' &&
+      targetEngine.activeModelId() === modelId &&
+      !this.isSwitching()
+    ) {
+      return targetEngine;
+    }
+
+    await this.switchModel(modelId);
+
+    if (signal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+
+    const readyEngine = this.activeEngine();
+    if (
+      !readyEngine ||
+      readyEngine !== targetEngine ||
+      readyEngine.status() !== 'ready' ||
+      this.activeModelId() !== modelId
+    ) {
+      throw new Error(
+        this.lastSwitchErrorMessage ??
+          `Failed to initialize ${MODEL_CATALOG.find((m) => m.id === modelId)?.name ?? modelId}.`,
+      );
+    }
+
+    return readyEngine;
   }
 
   async switchModel(modelId: string): Promise<void> {
@@ -51,6 +94,7 @@ export class ModelEngineCoordinatorService {
     this.activeAbortController?.abort();
     const controller = new AbortController();
     this.activeAbortController = controller;
+    this.lastSwitchErrorMessage = null;
 
     const modelName = MODEL_CATALOG.find((m) => m.id === modelId)?.name ?? modelId;
     this.isSwitching.set(true);
@@ -75,6 +119,8 @@ export class ModelEngineCoordinatorService {
       if (seq === this.switchSequence && !(err instanceof DOMException && err.name === 'AbortError')) {
         this.activeEngine.set(null);
         this.activeModelId.set(null);
+        this.lastSwitchErrorMessage =
+          err instanceof Error && err.message ? err.message : `Failed to initialize ${modelName}.`;
       }
     } finally {
       if (seq === this.switchSequence) {
