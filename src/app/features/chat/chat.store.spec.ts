@@ -1,9 +1,12 @@
-import { signal } from '@angular/core';
+import { PLATFORM_ID, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter, Router } from '@angular/router';
+import { PGlite } from '@electric-sql/pglite';
 import { Subject } from 'rxjs';
-import { vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import type { EngineErrorEvent } from '../../services/ai-engines/ai-engine.types';
 import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
+import { ChatDbService, PGLITE_FACTORY } from '../../services/chat-db.service';
 import { MODEL_CATALOG } from '../../services/model-catalog';
 import { ModelManagementService } from '../../services/model-management.service';
 import type { ManagedModelView, ModelAvailabilityStatus } from '../../services/model-management.types';
@@ -90,6 +93,9 @@ describe('ChatStore', () => {
     TestBed.configureTestingModule({
       providers: [
         ChatStore,
+        provideRouter([]),
+        { provide: PLATFORM_ID, useValue: 'browser' },
+        { provide: PGLITE_FACTORY, useValue: () => Promise.resolve(new PGlite()) },
         { provide: CHAT_RESPONSE_PROVIDER, useValue: provider },
         {
           provide: ModelEngineCoordinatorService,
@@ -112,6 +118,7 @@ describe('ChatStore', () => {
       ],
     });
     store = TestBed.inject(ChatStore);
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
   });
 
   it('filters active chat-capable models and defaults to Built-in AI when available', () => {
@@ -144,31 +151,59 @@ describe('ChatStore', () => {
     expect(store.activeModel()).toBeNull();
   });
 
-  it('creates and selects a new chat thread', () => {
-    const initialCount = store.threads().length;
-    const created = store.createNewChat();
+  afterEach(async () => {
+    delete (globalThis as Record<string, unknown>)['Summarizer'];
+    await TestBed.inject(ChatDbService).close();
+  });
 
-    expect(store.threads().length).toBe(initialCount + 1);
-    expect(store.activeThreadId()).toBe(created.id);
+  it('starts in draft mode without persisting until the first prompt is sent', () => {
+    store.createNewChat();
+
+    expect(store.threads()).toEqual([]);
+    expect(store.activeThreadId()).toBeNull();
+    expect(store.activeThread().id).toBe('draft');
+    expect(store.activeThread().title).toBe('New Chat');
     expect(store.activeThread().messages.length).toBe(0);
   });
 
-  it('sends a message through CHAT_RESPONSE_PROVIDER and updates thread title', () => {
-    const thread = store.createNewChat();
-    store.sendMessage('Explain Angular signals', []);
+  it('sends a message through CHAT_RESPONSE_PROVIDER, assigns nanoid, updates URL, and truncates long titles to 50 chars', () => {
+    const router = TestBed.inject(Router);
+    const navSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
 
-    expect(provider.lastRequest?.prompt).toBe('Explain Angular signals');
-    expect(store.activeThread().id).toBe(thread.id);
-    expect(store.activeThread().title).toBe('Explain Angular signals');
+    const longPrompt =
+      'Explain Angular signals and fine-grained reactivity in large client-side applications';
+    store.sendMessage(longPrompt, []);
+
+    const createdId = store.activeThreadId();
+    expect(createdId).toBeTruthy();
+    expect(createdId).not.toBe('draft');
+    expect(navSpy).toHaveBeenCalledWith(['/app/chat', createdId], { replaceUrl: true });
+    expect(provider.lastRequest?.prompt).toBe(longPrompt);
+    expect(store.activeThread().title.length).toBeLessThanOrEqual(50);
     expect(store.activeThread().messages.length).toBe(2);
-    expect(store.activeThread().messages[1].branches?.[0].content).toBe(
-      'Echo: Explain Angular signals',
-    );
+    expect(store.activeThread().messages[1].branches?.[0].content).toBe(`Echo: ${longPrompt}`);
   });
 
-  it('switches branches and deletes threads safely', () => {
-    const firstId = store.activeThreadId();
+  it('upgrades chat title asynchronously via Chrome Summarizer API when prompt exceeds 50 chars', async () => {
+    const summarizeSpy = vi.fn().mockResolvedValue('Angular Signals Guide');
+    const destroySpy = vi.fn();
+    (globalThis as Record<string, unknown>)['Summarizer'] = {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: vi.fn().mockResolvedValue({ summarize: summarizeSpy, destroy: destroySpy }),
+    };
+
+    const longPrompt =
+      'Please summarize how Angular signals and computed values improve rendering performance in modern web apps';
+    store.sendMessage(longPrompt, []);
+    await vi.waitFor(() => {
+      expect(store.activeThread().title).toBe('Angular Signals Guide');
+      expect(destroySpy).toHaveBeenCalled();
+    });
+  });
+
+  it('switches branches, renames, and deletes threads safely', async () => {
     store.sendMessage('First question', []);
+    const firstId = store.activeThreadId()!;
     const assistantMsg = store.activeThread().messages[1];
     store.regenerateResponse(assistantMsg.id);
     expect(store.activeThread().messages[1].branches?.length).toBe(2);
@@ -178,10 +213,12 @@ describe('ChatStore', () => {
     store.setMessageBranch(assistantMsg.id, 1);
     expect(store.activeThread().messages[1].activeBranchIndex).toBe(1);
 
-    const created = store.createNewChat();
-    const nextId = store.deleteThread(created.id);
-    expect(nextId).toBe(firstId);
-    expect(store.activeThreadId()).toBe(firstId);
+    await store.renameThread(firstId, 'Renamed Chat');
+    expect(store.activeThread().title).toBe('Renamed Chat');
+
+    const wasActive = await store.deleteThread(firstId);
+    expect(wasActive).toBe(true);
+    expect(store.activeThreadId()).toBeNull();
   });
 
   it('defaults reasoningEnabled to true and toggles it in ChatResponseRequest', () => {
@@ -196,18 +233,21 @@ describe('ChatStore', () => {
     expect(provider.lastRequest?.reasoningEnabled).toBe(false);
   });
 
-  it('syncs engine switching when selecting a thread with a different model', () => {
-    const firstId = store.activeThreadId();
+  it('syncs engine switching when selecting a thread with a different model', async () => {
     store.selectModel('litert-gemma-4-e4b-it');
+    store.sendMessage('Thread one', []);
+    const firstId = store.activeThreadId()!;
     switchModelSpy.mockClear();
 
-    const second = store.createNewChat();
+    store.createNewChat();
     store.selectModel('gemini-nano-prompt');
+    store.sendMessage('Thread two', []);
+    const secondId = store.activeThreadId()!;
     switchModelSpy.mockClear();
 
-    store.selectThread(firstId);
+    await store.selectThread(firstId);
     expect(switchModelSpy).toHaveBeenCalledWith('litert-gemma-4-e4b-it');
-    expect(second.id).not.toBe(firstId);
+    expect(secondId).not.toBe(firstId);
   });
 
   it('converts failed inference into an error bubble and regenerates with the currently active model', () => {

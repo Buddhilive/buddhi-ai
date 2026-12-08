@@ -26,6 +26,11 @@ export const routes: Routes = [
         component: ChatWorkspaceComponent,
       },
       {
+        path: 'history',
+        loadComponent: () =>
+          import('./features/history/history-page.component').then((m) => m.HistoryPageComponent),
+      },
+      {
         path: 'models',
         loadComponent: () =>
           import('./features/models/models-page.component').then((m) => m.ModelsPageComponent),

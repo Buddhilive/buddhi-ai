@@ -1,12 +1,14 @@
-import { Component, input, output } from '@angular/core';
+import { Component, computed, input, output } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
   ChevronsUpDown,
   Cpu,
   Download,
+  History,
   MessageCircle,
   MessageSquare,
   MoreHorizontal,
+  Pencil,
   Plus,
   PlusCircle,
   Settings,
@@ -176,7 +178,7 @@ import type { ChatThread } from '../../chat.models';
             <span class="sr-only">New conversation</span>
           </button>
           <ul lkSidebarMenu>
-            @for (thread of threads(); track thread.id) {
+            @for (thread of recentThreads(); track thread.id) {
               <li lkSidebarMenuItem>
                 <button
                   lkSidebarMenuButton
@@ -210,7 +212,14 @@ import type { ChatThread } from '../../chat.models';
                     <button
                       type="button"
                       lkDropdownMenuItem
-                      [disabled]="thread.messages.length === 0"
+                      (click)="onRenameClick($event, thread)"
+                    >
+                      <lk-icon [icon]="PencilIcon" class="size-4 text-muted-foreground" />
+                      <span>Rename</span>
+                    </button>
+                    <button
+                      type="button"
+                      lkDropdownMenuItem
                       (click)="exportThread.emit(thread.id)"
                     >
                       <lk-icon [icon]="DownloadIcon" class="size-4 text-muted-foreground" />
@@ -221,16 +230,31 @@ import type { ChatThread } from '../../chat.models';
                       type="button"
                       lkDropdownMenuItem
                       variant="destructive"
-                      (click)="onDeleteClick($event, thread.id)"
+                      (click)="onDeleteClick($event, thread)"
                     >
                       <lk-icon [icon]="Trash2Icon" class="size-4" />
-                      <span>Delete Chat</span>
+                      <span>Delete</span>
                     </button>
                   </lk-dropdown-menu-content>
                 </ng-template>
               </li>
             }
           </ul>
+          @if (hasMoreThreads()) {
+            <ul lkSidebarMenu class="mt-1">
+              <li lkSidebarMenuItem>
+                <a
+                  lkSidebarMenuButton
+                  routerLink="/app/history"
+                  (click)="navigateHome.emit()"
+                  class="text-muted-foreground hover:text-foreground"
+                >
+                  <lk-icon [icon]="HistoryIcon" class="size-4" />
+                  <span>View more</span>
+                </a>
+              </li>
+            </ul>
+          }
         </lk-sidebar-group>
       </lk-sidebar-content>
 
@@ -303,16 +327,25 @@ import type { ChatThread } from '../../chat.models';
 })
 export class ChatSidebarComponent {
   readonly threads = input.required<readonly ChatThread[]>();
-  readonly activeThreadId = input.required<string>();
+  readonly totalThreadCount = input<number>(0);
+  readonly activeThreadId = input<string | null>(null);
+
+  readonly recentThreads = computed(() => this.threads().slice(0, 12));
+  readonly hasMoreThreads = computed(
+    () => Math.max(this.totalThreadCount(), this.threads().length) > 12,
+  );
 
   readonly newChat = output<void>();
   readonly selectThread = output<string>();
-  readonly deleteThread = output<string>();
+  readonly renameThread = output<ChatThread>();
+  readonly deleteThread = output<ChatThread>();
   readonly exportThread = output<string>();
   readonly navigateHome = output<void>();
 
   protected readonly ChevronsIcon = ChevronsUpDown;
   protected readonly CpuIcon = Cpu;
+  protected readonly HistoryIcon = History;
+  protected readonly PencilIcon = Pencil;
   protected readonly PlusIcon = Plus;
   protected readonly PlusCircleIcon = PlusCircle;
   protected readonly SettingsIcon = Settings;
@@ -322,8 +355,13 @@ export class ChatSidebarComponent {
   protected readonly Trash2Icon = Trash2;
   protected readonly DownloadIcon = Download;
 
-  protected onDeleteClick(event: Event, threadId: string): void {
+  protected onRenameClick(event: Event, thread: ChatThread): void {
     event.stopPropagation();
-    this.deleteThread.emit(threadId);
+    this.renameThread.emit(thread);
+  }
+
+  protected onDeleteClick(event: Event, thread: ChatThread): void {
+    event.stopPropagation();
+    this.deleteThread.emit(thread);
   }
 }

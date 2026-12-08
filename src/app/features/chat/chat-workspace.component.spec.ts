@@ -40,19 +40,30 @@ describe('ChatWorkspaceComponent', () => {
 
   it('activates the thread specified by /app/chat/:id', async () => {
     const store = TestBed.inject(ChatStore);
-    const created = store.createNewChat();
-    const firstId = store.threads()[1].id;
-    store.selectThread(firstId);
+    store.threads.set([
+      {
+        id: 'chat-abc',
+        title: 'Saved Thread',
+        updatedAt: 'Just now',
+        modelId: '',
+        messages: [],
+      },
+    ]);
+    store.isHistoryLoaded.set(true);
+    vi.spyOn(store, 'selectThread').mockImplementation(async (id) => {
+      store.activeThreadId.set(id);
+      return true;
+    });
 
     const router = TestBed.inject(Router);
-    await router.navigateByUrl(`/app/chat/${created.id}`);
+    await router.navigateByUrl('/app/chat/chat-abc');
 
     const fixture = TestBed.createComponent(ChatWorkspaceComponent);
-    fixture.componentRef.setInput('id', created.id);
+    fixture.componentRef.setInput('id', 'chat-abc');
     fixture.detectChanges();
     await fixture.whenStable();
 
-    expect(store.activeThreadId()).toBe(created.id);
+    expect(store.activeThreadId()).toBe('chat-abc');
     const compiled = fixture.nativeElement as HTMLElement;
     const header = compiled.querySelector('app-chat-header');
     expect(header).toBeTruthy();

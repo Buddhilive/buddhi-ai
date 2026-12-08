@@ -1,15 +1,23 @@
-import { computed, DestroyRef, inject, Injectable, OnDestroy, signal } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { computed, DestroyRef, inject, Injectable, OnDestroy, PLATFORM_ID, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import type { ConversationMessageExport } from '../../components/ui/conversation';
 import type {
   ChatSubmitStatus,
   PromptAttachmentFile,
 } from '../../components/ui/prompt-input';
 import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
+import { ChatDbService } from '../../services/chat-db.service';
+import type { ChatThreadSummary } from '../../services/chat-db.types';
 import { ModelManagementService } from '../../services/model-management.service';
-import type { ManagedModelView } from '../../services/model-management.types';
+import type {
+  ManagedModelView,
+  SummarizerApiLike,
+  SummarizerSessionLike,
+} from '../../services/model-management.types';
 import { ChatMockProvider } from './chat-mock.provider';
-import { CHAT_MODELS, CHAT_SUGGESTIONS, INITIAL_CHAT_THREADS } from './chat.data';
+import { CHAT_MODELS, CHAT_SUGGESTIONS } from './chat.data';
 import {
   CHAT_RESPONSE_PROVIDER,
   type ChatAttachmentItem,
@@ -51,12 +59,48 @@ function formatTime(): string {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+const MAX_TITLE_LENGTH = 50;
+
+export function truncateChatTitle(prompt: string, maxLength = MAX_TITLE_LENGTH): string {
+  const normalized = prompt.replace(/\s+/g, ' ').trim();
+  if (!normalized) return 'New Chat';
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+function summaryToThreadStub(summary: ChatThreadSummary): ChatThread {
+  return {
+    id: summary.id,
+    title: summary.title,
+    updatedAt: summary.updatedAt,
+    modelId: summary.modelId,
+    messages: [],
+  };
+}
+
+function getGlobalSummarizerApi(): SummarizerApiLike | null {
+  const g = globalThis as Record<string, unknown>;
+  const direct = g['Summarizer'] as SummarizerApiLike | undefined;
+  if (direct && typeof direct.availability === 'function' && typeof direct.create === 'function') {
+    return direct;
+  }
+  const aiNs = g['ai'] as { summarizer?: SummarizerApiLike } | undefined;
+  const legacy = aiNs?.summarizer;
+  if (legacy && typeof legacy.availability === 'function' && typeof legacy.create === 'function') {
+    return legacy;
+  }
+  return null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ChatStore implements OnDestroy {
   private readonly responseProvider =
     inject(CHAT_RESPONSE_PROVIDER, { optional: true }) ?? inject(ChatMockProvider);
   private readonly modelManagement = inject(ModelManagementService);
   private readonly engineCoordinator = inject(ModelEngineCoordinatorService);
+  private readonly chatDb = inject(ChatDbService);
+  private readonly router = inject(Router);
+  private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly destroyRef = inject(DestroyRef);
 
   readonly isSwitchingEngine = this.engineCoordinator.isSwitching;
@@ -71,13 +115,17 @@ export class ChatStore implements OnDestroy {
   readonly hasActiveChatModels = computed<boolean>(() => this.models().length > 0);
   readonly suggestions = CHAT_SUGGESTIONS;
 
-  readonly threads = signal<readonly ChatThread[]>(INITIAL_CHAT_THREADS);
-  readonly activeThreadId = signal<string>(INITIAL_CHAT_THREADS[0].id);
+  readonly threads = signal<readonly ChatThread[]>([]);
+  readonly totalThreadCount = signal<number>(0);
+  readonly hasMoreThreads = computed<boolean>(() => this.totalThreadCount() > 12);
+  readonly isHistoryLoaded = signal<boolean>(false);
+  readonly activeThreadId = signal<string | null>(null);
   readonly selectedModelId = signal<string>('');
   readonly reasoningEnabled = signal<boolean>(true);
   readonly chatStatus = signal<ChatSubmitStatus>('ready');
   readonly copiedMessageId = signal<string | null>(null);
 
+  private readonly loadedThreadIds = new Set<string>();
   private cancelStreamFn: (() => void) | null = null;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -89,19 +137,24 @@ export class ChatStore implements OnDestroy {
           this.appendEngineError(err.userMessage, err.modelId ?? undefined);
         }
       });
+
+    void this.hydrateRecentChats();
   }
 
-  readonly activeThread = computed<ChatThread>(
-    () =>
-      this.threads().find((t) => t.id === this.activeThreadId()) ??
-      this.threads()[0] ?? {
-        id: 'empty',
-        title: 'New Chat',
-        updatedAt: 'Just now',
-        modelId: this.selectedModelId(),
-        messages: [],
-      },
-  );
+  readonly activeThread = computed<ChatThread>(() => {
+    const currentId = this.activeThreadId();
+    if (currentId !== null) {
+      const found = this.threads().find((t) => t.id === currentId);
+      if (found) return found;
+    }
+    return {
+      id: 'draft',
+      title: 'New Chat',
+      updatedAt: 'Just now',
+      modelId: this.selectedModelId(),
+      messages: [],
+    };
+  });
 
   readonly activeModel = computed<ChatModelOption | null>(() => {
     const available = this.models();
@@ -139,6 +192,34 @@ export class ChatStore implements OnDestroy {
     }
   }
 
+  async hydrateRecentChats(): Promise<void> {
+    try {
+      const recent = await this.chatDb.getRecentChats(12);
+      this.totalThreadCount.set(recent.totalCount);
+
+      const existingById = new Map(this.threads().map((t) => [t.id, t]));
+      const merged = recent.items.map((summary) => {
+        const cached = existingById.get(summary.id);
+        if (cached && this.loadedThreadIds.has(summary.id)) {
+          return { ...cached, title: summary.title, updatedAt: summary.updatedAt };
+        }
+        return summaryToThreadStub(summary);
+      });
+
+      const activeId = this.activeThreadId();
+      if (activeId && !merged.some((t) => t.id === activeId)) {
+        const activeCached = existingById.get(activeId);
+        if (activeCached) {
+          merged.unshift(activeCached);
+        }
+      }
+
+      this.threads.set(merged);
+    } finally {
+      this.isHistoryLoaded.set(true);
+    }
+  }
+
   hasThread(threadId: string): boolean {
     return this.threads().some((t) => t.id === threadId);
   }
@@ -155,9 +236,14 @@ export class ChatStore implements OnDestroy {
   selectModel(modelId: string): void {
     this.selectedModelId.set(modelId);
     const currentId = this.activeThreadId();
+    if (!currentId) {
+      void this.engineCoordinator.switchModel(modelId);
+      return;
+    }
     this.threads.update((list) =>
       list.map((t) => (t.id === currentId ? { ...t, modelId } : t)),
     );
+    this.persistThread(currentId);
     void this.engineCoordinator.switchModel(modelId);
   }
 
@@ -170,7 +256,8 @@ export class ChatStore implements OnDestroy {
       isError: true,
       modelId: modelId ?? this.activeModel()?.id,
     };
-    const targetThreadId = this.activeThread().id;
+    const targetThreadId = this.activeThreadId();
+    if (!targetThreadId) return;
     this.threads.update((list) =>
       list.map((t) =>
         t.id === targetThreadId
@@ -178,20 +265,36 @@ export class ChatStore implements OnDestroy {
           : t,
       ),
     );
+    this.persistThread(targetThreadId);
   }
 
   toggleReasoning(): void {
     this.reasoningEnabled.update((prev) => !prev);
   }
 
-  selectThread(threadId: string): boolean {
-    const target = this.threads().find((t) => t.id === threadId);
-    if (!target) return false;
-    if (threadId === this.activeThreadId()) return true;
+  async selectThread(threadId: string): Promise<boolean> {
+    if (threadId === this.activeThreadId() && this.loadedThreadIds.has(threadId)) {
+      return true;
+    }
+
+    let target: ChatThread | undefined = this.threads().find((t) => t.id === threadId);
+    if (!target || !this.loadedThreadIds.has(threadId)) {
+      const loaded = await this.chatDb.getChatById(threadId);
+      if (!loaded) return false;
+      target = loaded;
+      this.loadedThreadIds.add(threadId);
+      this.threads.update((list) => {
+        const exists = list.some((t) => t.id === threadId);
+        return exists ? list.map((t) => (t.id === threadId ? loaded : t)) : [loaded, ...list];
+      });
+    }
+
     this.cancelActiveStream();
     this.chatStatus.set('ready');
     this.activeThreadId.set(threadId);
-    this.selectedModelId.set(target.modelId);
+    if (target.modelId) {
+      this.selectedModelId.set(target.modelId);
+    }
     const resolvedId = this.activeModel()?.id;
     if (resolvedId) {
       void this.engineCoordinator.switchModel(resolvedId);
@@ -199,57 +302,43 @@ export class ChatStore implements OnDestroy {
     return true;
   }
 
-  createNewChat(): ChatThread {
+  createNewChat(): void {
     this.cancelActiveStream();
     this.chatStatus.set('ready');
-    const newThread: ChatThread = {
-      id: uid('thread'),
-      title: 'New Chat',
-      updatedAt: 'Just now',
-      modelId: this.selectedModelId(),
-      messages: [],
-    };
-    this.threads.update((list) => [newThread, ...list]);
-    this.activeThreadId.set(newThread.id);
-    return newThread;
+    this.activeThreadId.set(null);
   }
 
-  deleteThread(threadId: string): string {
-    if (threadId === this.activeThreadId()) {
+  async renameThread(threadId: string, newTitle: string): Promise<void> {
+    const trimmed = newTitle.trim();
+    if (!trimmed) return;
+
+    this.threads.update((list) =>
+      list.map((t) => (t.id === threadId ? { ...t, title: trimmed, updatedAt: 'Just now' } : t)),
+    );
+    await this.chatDb.renameChat(threadId, trimmed);
+    await this.hydrateRecentChats();
+  }
+
+  async deleteThread(threadId: string): Promise<boolean> {
+    const wasActive = this.activeThreadId() === threadId;
+    if (wasActive) {
       this.cancelActiveStream();
       this.chatStatus.set('ready');
+      this.activeThreadId.set(null);
     }
 
-    const remaining = this.threads().filter((t) => t.id !== threadId);
-    if (remaining.length === 0) {
-      const fresh: ChatThread = {
-        id: uid('thread'),
-        title: 'New Chat',
-        updatedAt: 'Just now',
-        modelId: this.selectedModelId(),
-        messages: [],
-      };
-      this.threads.set([fresh]);
-      this.activeThreadId.set(fresh.id);
-      return fresh.id;
-    }
-
-    this.threads.set(remaining);
-    if (this.activeThreadId() === threadId) {
-      this.activeThreadId.set(remaining[0].id);
-      this.selectedModelId.set(remaining[0].modelId);
-      const resolvedId = this.activeModel()?.id;
-      if (resolvedId) {
-        void this.engineCoordinator.switchModel(resolvedId);
-      }
-    }
-    return this.activeThreadId();
+    this.loadedThreadIds.delete(threadId);
+    this.threads.update((list) => list.filter((t) => t.id !== threadId));
+    await this.chatDb.deleteChat(threadId);
+    await this.hydrateRecentChats();
+    return wasActive;
   }
 
   clearActiveThread(): void {
     this.cancelActiveStream();
     this.chatStatus.set('ready');
     const targetId = this.activeThreadId();
+    if (!targetId) return;
     this.threads.update((list) =>
       list.map((t) =>
         t.id === targetId
@@ -257,6 +346,7 @@ export class ChatStore implements OnDestroy {
           : t,
       ),
     );
+    this.persistThread(targetId);
   }
 
   sendMessage(text: string, files: readonly PromptAttachmentFile[]): void {
@@ -314,25 +404,44 @@ export class ChatStore implements OnDestroy {
       ],
     };
 
-    const targetThreadId = this.activeThread().id;
-    this.threads.update((list) =>
-      list.map((t) => {
-        if (t.id !== targetThreadId) return t;
-        const isFirstMessage = t.messages.length === 0;
-        const derivedTitle = isFirstMessage
-          ? promptText.length > 44
-            ? `${promptText.slice(0, 44)}...`
-            : promptText
-          : t.title;
-        return {
-          ...t,
-          title: derivedTitle,
-          updatedAt: 'Just now',
-          modelId: model.id,
-          messages: [...t.messages, userMessage, assistantMessage],
-        };
-      }),
-    );
+    const currentId = this.activeThreadId();
+    const isDraft = currentId === null;
+    const targetThreadId = isDraft ? this.chatDb.createChatId() : currentId;
+
+    if (isDraft) {
+      const newThread: ChatThread = {
+        id: targetThreadId,
+        title: truncateChatTitle(promptText),
+        updatedAt: 'Just now',
+        modelId: model.id,
+        messages: [userMessage, assistantMessage],
+      };
+      this.loadedThreadIds.add(targetThreadId);
+      this.threads.update((list) => [newThread, ...list]);
+      this.totalThreadCount.update((c) => c + 1);
+      this.activeThreadId.set(targetThreadId);
+      void this.chatDb.upsertChat(newThread);
+      void this.router.navigate(['/app/chat', targetThreadId], { replaceUrl: true });
+      if (promptText.length > MAX_TITLE_LENGTH) {
+        void this.trySummarizeTitle(targetThreadId, promptText);
+      }
+    } else {
+      this.threads.update((list) =>
+        list.map((t) => {
+          if (t.id !== targetThreadId) return t;
+          const isFirstMessage = t.messages.length === 0;
+          const derivedTitle = isFirstMessage ? truncateChatTitle(promptText) : t.title;
+          return {
+            ...t,
+            title: derivedTitle,
+            updatedAt: 'Just now',
+            modelId: model.id,
+            messages: [...t.messages, userMessage, assistantMessage],
+          };
+        }),
+      );
+      this.persistThread(targetThreadId);
+    }
 
     this.startStream(
       targetThreadId,
@@ -431,6 +540,7 @@ export class ChatStore implements OnDestroy {
 
   setMessageBranch(messageId: string, branchIndex: number): void {
     const threadId = this.activeThreadId();
+    if (!threadId) return;
     this.threads.update((list) =>
       list.map((t) => {
         if (t.id !== threadId) return t;
@@ -442,10 +552,12 @@ export class ChatStore implements OnDestroy {
         };
       }),
     );
+    this.persistThread(threadId);
   }
 
   setFeedback(messageId: string, vote: 'up' | 'down'): void {
     const threadId = this.activeThreadId();
+    if (!threadId) return;
     this.threads.update((list) =>
       list.map((t) => {
         if (t.id !== threadId) return t;
@@ -458,6 +570,7 @@ export class ChatStore implements OnDestroy {
         };
       }),
     );
+    this.persistThread(threadId);
   }
 
   copyBranchContent(messageId: string, content: string): void {
@@ -477,6 +590,7 @@ export class ChatStore implements OnDestroy {
   stopStreaming(): void {
     this.cancelActiveStream();
     this.chatStatus.set('ready');
+    const threadId = this.activeThreadId();
     this.threads.update((list) =>
       list.map((t) => ({
         ...t,
@@ -499,6 +613,9 @@ export class ChatStore implements OnDestroy {
         ),
       })),
     );
+    if (threadId) {
+      this.persistThread(threadId);
+    }
   }
 
   private startStream(
@@ -529,6 +646,7 @@ export class ChatStore implements OnDestroy {
         onPatchBranch: (updater) => this.patchBranch(threadId, messageId, branchId, updater),
         onComplete: () => {
           this.cancelStreamFn = null;
+          this.persistThread(threadId);
         },
         onError: (userMessage, detail) => {
           console.error('[ChatStore] Inference error', {
@@ -566,6 +684,7 @@ export class ChatStore implements OnDestroy {
         };
       }),
     );
+    this.persistThread(threadId);
   }
 
   private patchBranch(
@@ -589,6 +708,39 @@ export class ChatStore implements OnDestroy {
         };
       }),
     );
+  }
+
+  private persistThread(threadId: string): void {
+    const thread = this.threads().find((t) => t.id === threadId);
+    if (!thread) return;
+    void this.chatDb.upsertChat(thread);
+  }
+
+  private async trySummarizeTitle(threadId: string, promptText: string): Promise<void> {
+    if (!this.isBrowser) return;
+    const api = getGlobalSummarizerApi();
+    if (!api) return;
+
+    let session: SummarizerSessionLike | null = null;
+    try {
+      const availability = await api.availability();
+      if (availability !== 'available') return;
+
+      session = await api.create();
+      if (!session?.summarize) return;
+
+      const summary = await session.summarize(
+        `Generate a concise chat title (under 50 characters, no quotes): ${promptText}`,
+      );
+      const cleaned = truncateChatTitle(summary.replace(/^["']|["']$/g, '').trim(), MAX_TITLE_LENGTH);
+      if (cleaned && cleaned !== 'New Chat') {
+        await this.renameThread(threadId, cleaned);
+      }
+    } catch {
+      // Keep the 50-character truncated fallback title when Summarizer fails or is unsupported.
+    } finally {
+      session?.destroy?.();
+    }
   }
 
   private cancelActiveStream(): void {

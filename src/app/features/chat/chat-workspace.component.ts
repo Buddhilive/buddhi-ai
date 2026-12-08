@@ -56,15 +56,25 @@ export class ChatWorkspaceComponent {
   constructor() {
     effect(() => {
       const routeId = this.id();
-      if (routeId && !this.store.selectThread(routeId)) {
-        void this.router.navigate(['/app/chat'], { replaceUrl: true });
+      if (!routeId) {
+        if (this.store.activeThreadId() !== null) {
+          this.store.createNewChat();
+        }
+        return;
       }
+      if (!this.store.isHistoryLoaded()) return;
+
+      void this.store.selectThread(routeId).then((found) => {
+        if (!found) {
+          void this.router.navigate(['/app/chat'], { replaceUrl: true });
+        }
+      });
     });
   }
 
   protected onNewChat(): void {
-    const thread = this.store.createNewChat();
-    void this.router.navigate(['/app/chat', thread.id]);
+    this.store.createNewChat();
+    void this.router.navigate(['/app/chat']);
   }
 
   protected handlePromptSubmit(message: PromptSubmitMessage): void {
