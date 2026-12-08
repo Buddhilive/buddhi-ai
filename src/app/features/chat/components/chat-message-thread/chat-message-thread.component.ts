@@ -145,6 +145,26 @@ import type { ChatMessage, ChatModelOption } from '../../chat.models';
                     <lk-message-footer class="px-0.5">{{ msg.timestamp }}</lk-message-footer>
                   </lk-message-content>
                 </lk-message>
+              } @else if (msg.isError) {
+                <lk-message align="start">
+                  <lk-message-content class="gap-1.5">
+                    <lk-message-header class="gap-2 px-0">
+                      <span class="font-medium text-destructive">
+                        {{ modelNameFor(msg.modelId) }}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span class="tabular-nums">{{ msg.timestamp }}</span>
+                    </lk-message-header>
+                    <lk-bubble
+                      variant="destructive"
+                      align="start"
+                      role="alert"
+                      data-testid="engine-error-bubble"
+                    >
+                      <lk-bubble-content class="px-3.5 py-2">{{ msg.content }}</lk-bubble-content>
+                    </lk-bubble>
+                  </lk-message-content>
+                </lk-message>
               } @else {
                 <lk-message align="start">
                   <lk-message-content class="gap-2">

@@ -113,12 +113,24 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
           </lk-alert>
         }
 
+        @if (isSwitching()) {
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="engine-switching-status"
+            class="flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground"
+          >
+            <span class="size-2 animate-pulse rounded-full bg-primary" aria-hidden="true"></span>
+            <span>{{ switchingMessage() ?? 'Switching model engine…' }}</span>
+          </div>
+        }
+
         <lk-suggestions>
           @for (item of suggestions(); track item.label) {
             <button
               lkSuggestion
               [suggestion]="item.prompt"
-              [disabled]="!hasActiveModels()"
+              [disabled]="isInputLocked()"
               class="h-7 px-3 text-xs whitespace-nowrap"
               (suggestionClick)="onSuggestionClick($event)"
             >
@@ -131,8 +143,9 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
           [maxFiles]="5"
           [maxFileSize]="10 * 1024 * 1024"
           [status]="status()"
-          [disabled]="!hasActiveModels()"
-          [class]="!hasActiveModels() ? 'opacity-60' : ''"
+          [disabled]="isInputLocked()"
+          [attr.aria-busy]="isSwitching()"
+          [class]="isInputLocked() ? 'opacity-60' : ''"
           (promptSubmit)="onPromptSubmit($event)"
           (promptStop)="stopStreaming.emit()"
           (promptError)="onPromptError($event)"
@@ -145,11 +158,13 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
             <textarea
               lkPromptInputTextarea
               [placeholder]="
-                !hasActiveModels()
-                  ? 'Set up at least one model in Models to enable chat...'
-                  : micListening()
-                    ? 'Listening for voice input... (click microphone to stop)'
-                    : 'Ask anything, drop files, or press Enter to send...'
+                isSwitching()
+                  ? (switchingMessage() ?? 'Switching model engine…')
+                  : !hasActiveModels()
+                    ? 'Set up at least one model in Models to enable chat...'
+                    : micListening()
+                      ? 'Listening for voice input... (click microphone to stop)'
+                      : 'Ask anything, drop files, or press Enter to send...'
               "
             ></textarea>
           </lk-prompt-input-body>
@@ -159,7 +174,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               <lk-prompt-input-action-menu>
                 <button
                   [lkPromptInputActionMenuTrigger]="plusMenuTpl"
-                  [disabled]="!hasActiveModels()"
+                  [disabled]="isInputLocked()"
                   aria-label="Attach photos or files"
                 ></button>
                 <ng-template #plusMenuTpl>
@@ -172,7 +187,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               <button
                 lkPromptInputButton
                 size="sm"
-                [disabled]="!hasActiveModels()"
+                [disabled]="isInputLocked()"
                 [variant]="webSearchEnabled() ? 'default' : 'ghost'"
                 [attr.aria-pressed]="webSearchEnabled()"
                 (click)="toggleWebSearch.emit()"
@@ -183,7 +198,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
 
               <button
                 lkPromptInputSpeechButton
-                [disabled]="!hasActiveModels()"
+                [disabled]="isInputLocked()"
                 [(listening)]="micListening"
               ></button>
 
@@ -192,15 +207,15 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                   lkModelSelectorTrigger
                   variant="ghost"
                   size="sm"
-                  [disabled]="!hasActiveModels()"
+                  [disabled]="isInputLocked()"
                   class="h-7 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
                 >
                   <lk-model-selector-logo
-                    [provider]="selectedModel().provider"
+                    [provider]="selectedModel()?.provider ?? 'google'"
                     class="size-4 text-[9px]"
                   />
                   <span class="max-w-32 truncate">
-                    {{ hasActiveModels() ? selectedModel().name : 'No active model' }}
+                    {{ selectedModel()?.name ?? 'No active model' }}
                   </span>
                   <lucide-icon
                     [img]="ChevronDownIcon"
@@ -231,7 +246,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                             @if (m.shortcut) {
                               <lk-model-selector-shortcut>{{ m.shortcut }}</lk-model-selector-shortcut>
                             }
-                            @if (selectedModel().id === m.id) {
+                            @if (selectedModel()?.id === m.id) {
                               <lucide-icon
                                 [img]="CheckIcon"
                                 class="size-3.5 text-primary"
@@ -277,9 +292,11 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
 export class ChatPromptInputComponent implements OnInit {
   private readonly modelManagement = inject(ModelManagementService);
   readonly models = input.required<readonly ChatModelOption[]>();
-  readonly selectedModel = input.required<ChatModelOption>();
+  readonly selectedModel = input.required<ChatModelOption | null>();
   readonly webSearchEnabled = input.required<boolean>();
   readonly status = input.required<ChatSubmitStatus>();
+  readonly isSwitching = input<boolean>(false);
+  readonly switchingMessage = input<string | null>(null);
   readonly suggestions = input.required<readonly ChatSuggestionItem[]>();
 
   readonly submitPrompt = output<PromptSubmitMessage>();
@@ -297,7 +314,8 @@ export class ChatPromptInputComponent implements OnInit {
   protected readonly micListening = signal(false);
   protected readonly promptError = signal<string | null>(null);
 
-  protected readonly hasActiveModels = this.modelManagement.hasActiveModels;
+  protected readonly hasActiveModels = computed(() => this.models().length > 0);
+  protected readonly isInputLocked = computed(() => !this.hasActiveModels() || this.isSwitching());
 
   ngOnInit(): void {
     if (!this.modelManagement.systemProfile().isBrowser) {
@@ -335,13 +353,13 @@ export class ChatPromptInputComponent implements OnInit {
   });
 
   protected onPromptSubmit(message: PromptSubmitMessage): void {
-    if (!this.hasActiveModels()) return;
+    if (this.isInputLocked()) return;
     this.promptError.set(null);
     this.submitPrompt.emit(message);
   }
 
   protected onSuggestionClick(prompt: string): void {
-    if (!this.hasActiveModels()) return;
+    if (this.isInputLocked()) return;
     this.promptError.set(null);
     this.selectSuggestion.emit(prompt);
   }

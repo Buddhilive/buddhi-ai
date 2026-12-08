@@ -1,12 +1,14 @@
 import { InjectionToken } from '@angular/core';
 import type { ChatSubmitStatus } from '../../components/ui/prompt-input';
+import type { EngineKind } from '../../services/ai-engines/ai-engine.types';
 
 export interface ChatModelOption {
   readonly id: string;
   readonly name: string;
-  readonly provider: 'google' | 'anthropic' | 'openai' | 'deepseek';
+  readonly provider: 'google' | 'gemini' | 'anthropic' | 'openai' | 'deepseek' | (string & {});
   readonly group: string;
   readonly summary: string;
+  readonly engineKind?: EngineKind;
   readonly shortcut?: string;
 }
 
@@ -38,6 +40,7 @@ export interface ChatMessage {
   readonly role: 'user' | 'assistant';
   readonly timestamp: string;
   readonly content?: string;
+  readonly isError?: boolean;
   readonly attachments?: readonly ChatAttachmentItem[];
   readonly modelId?: string;
   readonly activeBranchIndex?: number;

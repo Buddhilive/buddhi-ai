@@ -221,6 +221,9 @@ importers:
       '@fontsource/source-serif-4':
         specifier: ^5.3.2
         version: 5.3.2
+      '@litert-lm/core':
+        specifier: ^0.20.1
+        version: 0.20.1
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -870,6 +873,12 @@ packages:
     peerDependencies:
       '@inquirer/prompts': '>= 3 < 9'
       listr2: ^11.0.0
+
+  '@litert-lm/core@0.20.1':
+    resolution: {integrity: sha512-zg6vqO8ZFnHj9zlmy0mJCbeKqG8qGgVePJ2DH755v0QRu4wt0jIs3asAb9qmyovFjh8vWOBRMIfT6Eb+1BgLUw==}
+
+  '@litertjs/utils@2.6.0':
+    resolution: {integrity: sha512-eQCk6M2AadRXhPqVn0ax8g9Dgw790Q2cBXfkivBiuSWTUra68KSacglfdok96yKyxHcCDhQnm0wk+xLfNNIX3A==}
 
   '@lmdb/lmdb-darwin-arm64@3.5.9':
     resolution: {integrity: sha512-7HlQ5rJEQca3zSyng5H80Fo97GngLUvJ2yyMbK+qpJAeTxA2jNSiu6D3jx9z5i2OwXDAEteGp0nk/nPqxd0W+g==}
@@ -3382,6 +3391,12 @@ snapshots:
       listr2: 11.4.1
     transitivePeerDependencies:
       - '@types/node'
+
+  '@litert-lm/core@0.20.1':
+    dependencies:
+      '@litertjs/utils': 2.6.0
+
+  '@litertjs/utils@2.6.0': {}
 
   '@lmdb/lmdb-darwin-arm64@3.5.9':
     optional: true
