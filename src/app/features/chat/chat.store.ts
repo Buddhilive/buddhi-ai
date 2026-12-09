@@ -405,6 +405,8 @@ export class ChatStore implements OnDestroy {
           id: branchId,
           reasoning: '',
           isReasoningStreaming: false,
+          isPending: true,
+          steps: [],
           sources: [],
           content: '',
           isStreaming: false,
@@ -516,6 +518,8 @@ export class ChatStore implements OnDestroy {
                 id: newBranchId,
                 reasoning: '',
                 isReasoningStreaming: false,
+                isPending: true,
+                steps: [],
                 sources: [],
                 content: '',
                 isStreaming: false,
@@ -607,11 +611,15 @@ export class ChatStore implements OnDestroy {
             ? {
                 ...m,
                 branches: m.branches?.map((b) =>
-                  b.isStreaming || b.isReasoningStreaming
+                  b.isStreaming || b.isReasoningStreaming || b.isPending
                     ? {
                         ...b,
+                        isPending: false,
                         isReasoningStreaming: false,
                         isStreaming: false,
+                        steps: b.steps?.map((step) =>
+                          step.status === 'active' ? { ...step, status: 'complete' as const } : step,
+                        ),
                         content: b.content || '_Generation stopped._',
                       }
                     : b,

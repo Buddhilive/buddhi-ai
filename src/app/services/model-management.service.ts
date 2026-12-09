@@ -91,7 +91,11 @@ export class ModelManagementService {
     return this.catalog().map((model) => {
       const effectiveModel =
         isGemma4Experimental && model.id === 'gemini-nano-prompt'
-          ? { ...model, estimatedSizeBytes: 2 * 1024 ** 3 }
+          ? {
+              ...model,
+              name: 'Gemma 4 (Built-in AI)',
+              estimatedSizeBytes: 2 * 1024 ** 3,
+            }
           : model;
       const downloadState = downloadRecord[effectiveModel.id] ?? INITIAL_DOWNLOAD_STATE(effectiveModel.id);
       const baseStatus = statusRecord[effectiveModel.id] ?? 'unavailable';

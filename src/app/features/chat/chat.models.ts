@@ -31,11 +31,23 @@ export interface ChatAttachmentItem {
   readonly url?: string;
 }
 
+export interface ChatThoughtStep {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly status: 'pending' | 'active' | 'complete';
+  readonly kind?: 'init' | 'rag' | 'reasoning';
+  readonly searchResults?: readonly string[];
+  readonly content?: string;
+}
+
 export interface ChatResponseBranch {
   readonly id: string;
   readonly reasoning?: string;
   readonly reasoningDuration?: number;
   readonly isReasoningStreaming?: boolean;
+  readonly isPending?: boolean;
+  readonly steps?: readonly ChatThoughtStep[];
   readonly tokensGenerated?: number;
   readonly durationMs?: number;
   readonly sources: readonly ChatSourceLink[];

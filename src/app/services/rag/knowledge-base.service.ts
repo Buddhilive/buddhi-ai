@@ -108,7 +108,8 @@ export class KnowledgeBaseService {
     return null;
   }
 
-  async ensureEmbeddingEngineReady(): Promise<boolean> {
+  async ensureEmbeddingEngineReady(options?: { readonly silent?: boolean }): Promise<boolean> {
+    const silent = options?.silent ?? false;
     if (this.embeddingEngine.status() === 'ready') {
       return true;
     }
@@ -124,11 +125,13 @@ export class KnowledgeBaseService {
       const msg = isDownloading
         ? 'EmbeddingGemma 2 is currently downloading. Please wait for the download to finish in Models.'
         : 'EmbeddingGemma 2 is not downloaded yet. Open Models to download "EmbeddingGemma 2 740M" first.';
-      console.error('[KnowledgeBaseService] Embedding model unavailable:', model.status);
-      this.toast.error(
-        isDownloading ? 'Embedding model downloading' : 'Embedding model required',
-        { description: msg },
-      );
+      if (!silent) {
+        console.error('[KnowledgeBaseService] Embedding model unavailable:', model.status);
+        this.toast.error(
+          isDownloading ? 'Embedding model downloading' : 'Embedding model required',
+          { description: msg },
+        );
+      }
       return false;
     }
 
@@ -136,13 +139,15 @@ export class KnowledgeBaseService {
       await this.embeddingEngine.initialize(KB_EMBEDDING_MODEL_ID);
       return true;
     } catch (error) {
-      console.error('[KnowledgeBaseService] Failed to initialize EmbeddingGemma 2:', error);
-      this.toast.error('Failed to initialize EmbeddingGemma 2', {
-        description:
-          error instanceof Error
-            ? error.message
-            : 'Ensure EmbeddingGemma 2 740M is downloaded in Models.',
-      });
+      if (!silent) {
+        console.error('[KnowledgeBaseService] Failed to initialize EmbeddingGemma 2:', error);
+        this.toast.error('Failed to initialize EmbeddingGemma 2', {
+          description:
+            error instanceof Error
+              ? error.message
+              : 'Ensure EmbeddingGemma 2 740M is downloaded in Models.',
+        });
+      }
       return false;
     }
   }
@@ -308,13 +313,25 @@ export class KnowledgeBaseService {
     }
   }
 
-  async hybridSearch(queryText: string, topK = 4): Promise<readonly RetrievedContext[]> {
+  isEmbeddingModelAvailable(): boolean {
+    if (this.embeddingEngine.status() === 'ready') {
+      return true;
+    }
+    const model = this.modelManagement.models().find((m) => m.id === KB_EMBEDDING_MODEL_ID);
+    return model?.status === 'available';
+  }
+
+  async hybridSearch(
+    queryText: string,
+    topK = 4,
+    options?: { readonly silent?: boolean },
+  ): Promise<readonly RetrievedContext[]> {
     const trimmed = queryText.trim();
     if (!trimmed) return [];
 
     this.isSearching.set(true);
     try {
-      const ready = await this.ensureEmbeddingEngineReady();
+      const ready = await this.ensureEmbeddingEngineReady({ silent: options?.silent });
       if (!ready) return [];
 
       await this.ensureInitialized();

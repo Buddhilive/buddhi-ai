@@ -71,7 +71,7 @@ describe('ChatMessageThreadComponent', () => {
     expect(el.querySelectorAll('[data-testid="response-token-count"]').length).toBe(2);
     expect(el.textContent).toContain('142 tokens');
     expect(el.textContent).toContain('1.8s');
-    expect(el.querySelectorAll('lk-reasoning').length).toBe(1);
+    expect(el.querySelectorAll('lk-chain-of-thought').length).toBe(1);
 
     const regenButtons = el.querySelectorAll('[data-testid="regenerate-button"]');
     expect(regenButtons.length).toBe(1);
@@ -117,7 +117,7 @@ describe('ChatMessageThreadComponent', () => {
     expect(regenSpy).toHaveBeenCalledWith('e1');
   });
 
-  it('hides an empty unstarted assistant placeholder while engine is initializing', () => {
+  it('renders Thinking shimmer and Chain of Thought steps while engine is initializing or RAG is running', () => {
     const messages: readonly ChatMessage[] = [
       { id: 'u1', role: 'user', timestamp: '10:00', content: 'Hello' },
       {
@@ -131,6 +131,15 @@ describe('ChatMessageThreadComponent', () => {
             id: 'b1',
             reasoning: '',
             isReasoningStreaming: false,
+            isPending: true,
+            steps: [
+              {
+                id: 'init',
+                kind: 'init',
+                label: 'Initializing model engine',
+                status: 'active',
+              },
+            ],
             sources: [],
             content: '',
             isStreaming: false,
@@ -146,8 +155,109 @@ describe('ChatMessageThreadComponent', () => {
     fixture.componentRef.setInput('isSwitching', true);
     fixture.detectChanges();
 
-    const renderedMessages = fixture.nativeElement.querySelectorAll('lk-message');
-    expect(renderedMessages.length).toBe(1);
-    expect(renderedMessages[0].textContent).toContain('Hello');
+    const el = fixture.nativeElement as HTMLElement;
+    const renderedMessages = el.querySelectorAll('lk-message');
+    expect(renderedMessages.length).toBe(2);
+    expect(el.querySelector('[data-testid="thinking-shimmer"]')?.textContent).toContain(
+      'Thinking...',
+    );
+    expect(el.querySelectorAll('lk-chain-of-thought-step').length).toBe(1);
+    expect(el.textContent).toContain('Initializing model engine');
+  });
+
+  it('renders inline citations inside the assistant paragraph at [1] while keeping lk-sources above and skipping code spans', () => {
+    const messages: readonly ChatMessage[] = [
+      { id: 'u1', role: 'user', timestamp: '10:00', content: 'What happened?' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        timestamp: '10:00',
+        modelId: 'litert-gemma-4-e2b-it',
+        activeBranchIndex: 0,
+        branches: [
+          {
+            id: 'b1',
+            sources: [
+              {
+                title: 'Formal Grievance Report',
+                href: '#citation-1',
+                citationIndex: 1,
+                pageNumber: 1,
+                sectionTitle: 'Summary',
+                snippet: 'Abdul Kareem reached out to the Form Builder team.',
+              },
+              {
+                title: 'Meeting Notes',
+                href: '#citation-2',
+                citationIndex: 2,
+                pageNumber: 3,
+              },
+            ],
+            content:
+              'They implemented a simpler solution [1].\n\nCheck `items[1]` in code and [1, 2] together.',
+          },
+        ],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(ChatMessageThreadComponent);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('fallbackModelName', 'Local AI');
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).not.toContain('Grounded sources');
+    expect(el.querySelector('lk-sources')?.textContent).toContain('Used 2 sources');
+
+    const responseEl = el.querySelector('lk-message-response');
+    expect(responseEl).toBeTruthy();
+    const paragraphs = Array.from(responseEl!.querySelectorAll('p'));
+    expect(paragraphs.length).toBe(2);
+
+    const firstInline = paragraphs[0].querySelector('lk-inline-citation');
+    expect(firstInline).toBeTruthy();
+    expect(firstInline?.textContent).toContain('Formal Grievance Report (p. 1)');
+    expect(paragraphs[0].textContent).toContain('They implemented a simpler solution');
+    expect(paragraphs[0].textContent).not.toContain('[1]');
+
+    const codeEl = paragraphs[1].querySelector('code');
+    expect(codeEl?.textContent).toBe('items[1]');
+    expect(codeEl?.querySelector('lk-inline-citation')).toBeNull();
+
+    const multiInline = paragraphs[1].querySelector('lk-inline-citation');
+    expect(multiInline?.textContent).toContain('Formal Grievance Report (p. 1) +1');
+  });
+
+  it('registers direct scroller items on lk-conversation-content with scrollAnchor on user messages', () => {
+    const messages: readonly ChatMessage[] = [
+      { id: 'u1', role: 'user', timestamp: '10:00', content: 'Hello' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        timestamp: '10:00',
+        modelId: 'litert-gemma-4-e2b-it',
+        activeBranchIndex: 0,
+        branches: [{ id: 'b1', sources: [], content: 'Hi there!' }],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(ChatMessageThreadComponent);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('fallbackModelName', 'Local AI');
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const contentEl = el.querySelector('lk-conversation-content');
+    expect(contentEl).toBeTruthy();
+    const directMessages = Array.from(contentEl!.children).filter(
+      (child) => child.getAttribute('data-slot') === 'message-scroller-item',
+    );
+    expect(directMessages.length).toBe(2);
+    expect(directMessages[0].getAttribute('data-message-id')).toBe('u1');
+    expect(directMessages[0].getAttribute('data-scroll-anchor')).toBe('true');
+    expect(directMessages[1].getAttribute('data-message-id')).toBe('a1');
+    expect(directMessages[1].getAttribute('data-scroll-anchor')).toBeNull();
   });
 });

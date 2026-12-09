@@ -87,7 +87,7 @@ describe('ChatEngineProvider (RAG Grounding & Citations)', () => {
       });
     });
 
-    expect(hybridSearchSpy).toHaveBeenCalledWith('What happens to entropy?', 4);
+    expect(hybridSearchSpy).toHaveBeenCalledWith('What happens to entropy?', 4, { silent: true });
     const sentMessages = completionStreamSpy.mock.calls[0][0].messages;
     expect(sentMessages[0].role).toBe('system');
     expect(sentMessages[0].content).toContain(
@@ -100,6 +100,45 @@ describe('ChatEngineProvider (RAG Grounding & Citations)', () => {
       sectionTitle: 'Chapter 3 > Thermodynamics',
       pageNumber: 12,
     });
+  });
+
+  it('skips RAG gracefully without failing when the embedding model is not downloaded', async () => {
+    const kb = TestBed.inject(KnowledgeBaseService) as unknown as {
+      isEmbeddingModelAvailable?: () => boolean;
+    };
+    kb.isEmbeddingModelAvailable = vi.fn(() => false);
+
+    let branch: ChatResponseBranch = { id: 'b-2', sources: [], content: '', isPending: true };
+    const req: ChatResponseRequest = {
+      threadId: 't-1',
+      messageId: 'm-2',
+      branchId: 'b-2',
+      prompt: 'Hello without embeddings',
+      model: { id: 'litert-gemma-4-e2b-it', name: 'Gemma 4 E2B', provider: 'google', group: 'Local', summary: '' },
+      reasoningEnabled: false,
+      ragEnabled: true,
+      attachmentNames: [],
+      variantIndex: 0,
+    };
+
+    await new Promise<void>((resolve) => {
+      provider.streamResponse(req, {
+        onStatusChange: vi.fn(),
+        onPatchBranch: (updater) => {
+          branch = updater(branch);
+        },
+        onComplete: () => resolve(),
+        onError: (msg) => {
+          throw new Error(msg);
+        },
+      });
+    });
+
+    expect(hybridSearchSpy).not.toHaveBeenCalled();
+    expect(branch.isPending).toBe(false);
+    expect(branch.steps?.some((s) => s.id === 'rag' && s.label === 'Skipped Knowledge Base')).toBe(
+      true,
+    );
   });
 });
 

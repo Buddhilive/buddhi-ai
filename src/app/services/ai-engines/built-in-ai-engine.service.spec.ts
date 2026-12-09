@@ -230,6 +230,7 @@ describe('BuiltInAiEngineService', () => {
     expect(warnSpy).toHaveBeenCalled();
     expect(createMock.mock.calls[1][0].expectedOutputs).toEqual([
       { type: 'text', languages: ['en'] },
+      { type: 'thought' },
     ]);
     expect(chunks).toEqual([
       { reasoning: 'Step 1. ' },
@@ -272,6 +273,9 @@ describe('BuiltInAiEngineService', () => {
 
     expect(createMock.mock.calls[1][0].thinking).toEqual({ effort: 'none' });
     expect(createMock.mock.calls[1][0].thinkingEffort).toBe('none');
+    expect(createMock.mock.calls[1][0].expectedOutputs).toEqual([
+      { type: 'text', languages: ['en'] },
+    ]);
     expect(response.choices[0].message.reasoning).toBeNull();
     expect(response.choices[0].message.content).toBe('Direct answer');
   });
@@ -306,6 +310,10 @@ describe('BuiltInAiEngineService', () => {
     });
 
     expect(createMock.mock.calls[1][0].thinking).toEqual({ effort: 'medium' });
+    expect(createMock.mock.calls[1][0].expectedOutputs).toEqual([
+      { type: 'text', languages: ['en'] },
+      { type: 'thought' },
+    ]);
     expect(promptStreamingMock).toHaveBeenCalledWith(
       'Think carefully',
       expect.objectContaining({

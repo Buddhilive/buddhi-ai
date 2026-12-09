@@ -1,6 +1,8 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
+import { ModelManagementService } from '../../../../services/model-management.service';
 import { VoiceInputService } from '../../../../services/voice-input.service';
 import type { ChatModelOption } from '../../chat.models';
 import { ChatPromptInputComponent } from './chat-prompt-input.component';
@@ -37,8 +39,12 @@ describe('ChatPromptInputComponent', () => {
 
     const reasoningBtn = el.querySelector('[data-testid="reasoning-toggle-button"]') as HTMLButtonElement;
     expect(reasoningBtn).toBeTruthy();
-    expect(reasoningBtn.textContent).toContain('Reasoning');
+    expect(reasoningBtn.textContent?.trim()).toBe('');
     expect(reasoningBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const ragBtn = el.querySelector('[data-testid="rag-toggle-button"]') as HTMLButtonElement;
+    expect(ragBtn).toBeTruthy();
+    expect(ragBtn.textContent?.trim()).toBe('');
 
     const submitActions = el.querySelector('[data-testid="prompt-submit-actions"]');
     expect(submitActions).toBeTruthy();
@@ -108,5 +114,57 @@ describe('ChatPromptInputComponent', () => {
     expect(statusBanner).toBeTruthy();
     expect(statusBanner.textContent).toContain('Initializing Gemini Nano…');
     expect(statusBanner.querySelector('lk-spinner')).toBeTruthy();
+  });
+
+  it('disables Knowledge Base toggle and explains how to enable it when no embedding model is active', () => {
+    const modelManagement = TestBed.inject(ModelManagementService) as unknown as {
+      models: ReturnType<typeof signal>;
+    };
+    const spy = vi.spyOn(modelManagement, 'models').mockReturnValue([
+      {
+        id: 'litert-embeddinggemma-2-740m',
+        name: 'EmbeddingGemma 2 740M',
+        provider: 'Hugging Face',
+        description: '',
+        sourceType: 'cache-api',
+        estimatedSizeBytes: 750_000_000,
+        minMemoryGb: 2,
+        capabilities: ['Embeddings'],
+        status: 'downloadable',
+        isSupported: true,
+        downloadAbility: { canDownload: true },
+        downloadState: {
+          modelId: 'litert-embeddinggemma-2-740m',
+          status: 'idle',
+          loadedBytes: 0,
+          totalBytes: 0,
+          percentage: 0,
+          indeterminate: false,
+        },
+        isRecommended: false,
+      },
+    ]);
+
+    const fixture = TestBed.createComponent(ChatPromptInputComponent);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('selectedModel', MODELS[0]);
+    fixture.componentRef.setInput('hasKnowledgeDocs', true);
+    fixture.componentRef.setInput('ragEnabled', true);
+    fixture.componentRef.setInput('status', 'ready');
+    fixture.detectChanges();
+
+    const ragBtn = fixture.nativeElement.querySelector(
+      '[data-testid="rag-toggle-button"]',
+    ) as HTMLButtonElement;
+    expect(ragBtn.disabled).toBe(true);
+    expect(ragBtn.getAttribute('aria-label')).toContain('Download EmbeddingGemma 2 in Models');
+
+    const trigger = ragBtn.parentElement as HTMLElement;
+    trigger.dispatchEvent(new Event('mouseenter'));
+    fixture.detectChanges();
+
+    const tooltip = document.querySelector('[data-slot="tooltip-content"]');
+    expect(tooltip?.textContent).toContain('Download EmbeddingGemma 2 in Models');
+    spy.mockRestore();
   });
 });

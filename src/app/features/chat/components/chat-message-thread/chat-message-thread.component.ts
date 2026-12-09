@@ -36,32 +36,20 @@ import {
   LkMessageBranchSelector,
   LkMessageContent,
   LkMessageFooter,
-  LkMessageGroup,
   LkMessageHeader,
   LkMessageResponse,
   LkMessageToolbar,
 } from '../../../../components/ui/message';
+import { LkMessageScrollerItem } from '../../../../components/ui/message-scroller';
 import {
-  LkReasoning,
-  LkReasoningContent,
-  LkReasoningTrigger,
-} from '../../../../components/ui/reasoning';
-import {
-  LkInlineCitation,
-  LkInlineCitationCard,
-  LkInlineCitationCardBody,
-  LkInlineCitationCardTrigger,
-  LkInlineCitationCarousel,
-  LkInlineCitationCarouselContent,
-  LkInlineCitationCarouselHeader,
-  LkInlineCitationCarouselIndex,
-  LkInlineCitationCarouselItem,
-  LkInlineCitationCarouselNext,
-  LkInlineCitationCarouselPrev,
-  LkInlineCitationQuote,
-  LkInlineCitationSource,
-  LkInlineCitationText,
-} from '../../../../components/ui/inline-citation';
+  LkChainOfThought,
+  LkChainOfThoughtContent,
+  LkChainOfThoughtHeader,
+  LkChainOfThoughtSearchResult,
+  LkChainOfThoughtSearchResults,
+  LkChainOfThoughtStep,
+} from '../../../../components/ui/chain-of-thought';
+import { LkShimmer } from '../../../../components/ui/shimmer';
 import {
   LkSource,
   LkSources,
@@ -72,7 +60,6 @@ import type {
   ChatMessage,
   ChatModelOption,
   ChatResponseBranch,
-  ChatSourceLink,
 } from '../../chat.models';
 
 @Component({
@@ -92,20 +79,6 @@ import type {
     LkConversationEmptyState,
     LkConversationScrollButton,
     LkIcon,
-    LkInlineCitation,
-    LkInlineCitationCard,
-    LkInlineCitationCardBody,
-    LkInlineCitationCardTrigger,
-    LkInlineCitationCarousel,
-    LkInlineCitationCarouselContent,
-    LkInlineCitationCarouselHeader,
-    LkInlineCitationCarouselIndex,
-    LkInlineCitationCarouselItem,
-    LkInlineCitationCarouselNext,
-    LkInlineCitationCarouselPrev,
-    LkInlineCitationQuote,
-    LkInlineCitationSource,
-    LkInlineCitationText,
     LkMessage,
     LkMessageAction,
     LkMessageActions,
@@ -118,13 +91,17 @@ import type {
     LkMessageBranchSelector,
     LkMessageContent,
     LkMessageFooter,
-    LkMessageGroup,
     LkMessageHeader,
     LkMessageResponse,
+    LkMessageScrollerItem,
     LkMessageToolbar,
-    LkReasoning,
-    LkReasoningContent,
-    LkReasoningTrigger,
+    LkChainOfThought,
+    LkChainOfThoughtContent,
+    LkChainOfThoughtHeader,
+    LkChainOfThoughtSearchResult,
+    LkChainOfThoughtSearchResults,
+    LkChainOfThoughtStep,
+    LkShimmer,
     LkSource,
     LkSources,
     LkSourcesContent,
@@ -144,10 +121,14 @@ import type {
             description="Ask research questions, attach documents, or send a prompt below."
           />
         } @else {
-          <lk-message-group class="gap-6">
-            @for (msg of messages(); track msg.id; let idx = $index; let isLast = $last) {
-              @if (msg.role === 'user') {
-                <lk-message align="end">
+          @for (msg of messages(); track msg.id; let idx = $index; let isLast = $last) {
+            @if (msg.role === 'user') {
+              <lk-message
+                lkMessageScrollerItem
+                [messageId]="msg.id"
+                [scrollAnchor]="true"
+                align="end"
+              >
                   <lk-message-content class="gap-1.5">
                     <span class="sr-only">You: </span>
                     @if (msg.attachments && msg.attachments.length > 0) {
@@ -184,7 +165,11 @@ import type {
                   </lk-message-content>
                 </lk-message>
               } @else if (msg.isError) {
-                <lk-message align="start">
+                <lk-message
+                  lkMessageScrollerItem
+                  [messageId]="msg.id"
+                  align="start"
+                >
                   <lk-message-content class="gap-1.5">
                     <span class="sr-only">Assistant error: </span>
                     <lk-message-header class="gap-2 px-0">
@@ -233,9 +218,13 @@ import type {
                 </lk-message>
               } @else if (shouldRenderAssistantMessage(msg)) {
                 <lk-message
+                  lkMessageScrollerItem
+                  [messageId]="msg.id"
                   align="start"
                   [attr.aria-busy]="
-                    !!activeBranch(msg)?.isStreaming || !!activeBranch(msg)?.isReasoningStreaming
+                    !!activeBranch(msg)?.isPending ||
+                      !!activeBranch(msg)?.isStreaming ||
+                      !!activeBranch(msg)?.isReasoningStreaming
                   "
                 >
                   <lk-message-content class="gap-2">
@@ -274,60 +263,75 @@ import type {
                           let branchIdx = $index
                         ) {
                           <lk-message-branch-item [index]="branchIdx">
-                            @if (branch.reasoning || branch.isReasoningStreaming) {
-                              <lk-reasoning
-                                [isStreaming]="!!branch.isReasoningStreaming"
-                                [duration]="branch.reasoningDuration"
-                                [defaultOpen]="!!branch.isReasoningStreaming"
+                            @if (
+                              (branch.steps && branch.steps.length > 0) ||
+                              branch.reasoning ||
+                              branch.isReasoningStreaming
+                            ) {
+                              <lk-chain-of-thought
+                                [open]="!!branch.isPending || !!branch.isReasoningStreaming"
                                 class="mb-3"
                               >
-                                <lk-reasoning-trigger />
-                                <lk-reasoning-content [content]="branch.reasoning ?? ''" />
-                              </lk-reasoning>
+                                <lk-chain-of-thought-header>
+                                  {{ chainOfThoughtTitle(branch) }}
+                                </lk-chain-of-thought-header>
+                                <lk-chain-of-thought-content>
+                                  @if (branch.steps && branch.steps.length > 0) {
+                                    @for (step of branch.steps; track step.id) {
+                                      <lk-chain-of-thought-step
+                                        [label]="step.label"
+                                        [description]="step.description"
+                                        [status]="step.status"
+                                      >
+                                        @if (step.searchResults && step.searchResults.length > 0) {
+                                          <lk-chain-of-thought-search-results>
+                                            @for (result of step.searchResults; track result) {
+                                              <span lkChainOfThoughtSearchResult>{{ result }}</span>
+                                            }
+                                          </lk-chain-of-thought-search-results>
+                                        }
+                                        @if (step.content) {
+                                          <div
+                                            class="whitespace-pre-wrap rounded-md bg-muted/40 p-2.5 text-xs leading-relaxed text-muted-foreground"
+                                          >
+                                            {{ step.content }}
+                                          </div>
+                                        }
+                                      </lk-chain-of-thought-step>
+                                    }
+                                  } @else {
+                                    <lk-chain-of-thought-step
+                                      label="Reasoning"
+                                      [description]="
+                                        branch.reasoningDuration
+                                          ? 'Thought for ' + branch.reasoningDuration + 's'
+                                          : undefined
+                                      "
+                                      [status]="branch.isReasoningStreaming ? 'active' : 'complete'"
+                                    >
+                                      @if (branch.reasoning) {
+                                        <div
+                                          class="whitespace-pre-wrap rounded-md bg-muted/40 p-2.5 text-xs leading-relaxed text-muted-foreground"
+                                        >
+                                          {{ branch.reasoning }}
+                                        </div>
+                                      }
+                                    </lk-chain-of-thought-step>
+                                  }
+                                </lk-chain-of-thought-content>
+                              </lk-chain-of-thought>
+                            }
+
+                            @if (branch.isPending && !branch.content) {
+                              <lk-shimmer
+                                class="mb-2 text-sm text-muted-foreground"
+                                data-testid="thinking-shimmer"
+                              >
+                                Thinking...
+                              </lk-shimmer>
                             }
 
                             @if (branch.sources.length > 0) {
-                              <div class="mb-3 flex flex-wrap items-center gap-2">
-                                <lk-inline-citation>
-                                  <lk-inline-citation-text class="text-xs font-medium text-muted-foreground">
-                                    Grounded sources
-                                  </lk-inline-citation-text>
-                                  <lk-inline-citation-card #citationCard>
-                                    <button
-                                      lkInlineCitationCardTrigger
-                                      [sources]="citationLabels(branch.sources)"
-                                      [attr.aria-expanded]="citationCard.open()"
-                                      aria-label="View inline citation sources"
-                                      (click)="citationCard.open.set(!citationCard.open())"
-                                    ></button>
-                                    <lk-inline-citation-card-body (keydown.escape)="citationCard.open.set(false)">
-                                      <lk-inline-citation-carousel>
-                                        <lk-inline-citation-carousel-header>
-                                          <button lkInlineCitationCarouselPrev></button>
-                                          <button lkInlineCitationCarouselNext></button>
-                                          <lk-inline-citation-carousel-index />
-                                        </lk-inline-citation-carousel-header>
-                                        <lk-inline-citation-carousel-content>
-                                          @for (source of branch.sources; track source.href) {
-                                            <lk-inline-citation-carousel-item>
-                                              <lk-inline-citation-source
-                                                [title]="source.title"
-                                                [description]="formatCitationMeta(source)"
-                                              />
-                                              @if (source.snippet) {
-                                                <lk-inline-citation-quote>
-                                                  {{ source.snippet }}
-                                                </lk-inline-citation-quote>
-                                              }
-                                            </lk-inline-citation-carousel-item>
-                                          }
-                                        </lk-inline-citation-carousel-content>
-                                      </lk-inline-citation-carousel>
-                                    </lk-inline-citation-card-body>
-                                  </lk-inline-citation-card>
-                                </lk-inline-citation>
-                              </div>
-
                               <lk-sources class="mb-3">
                                 <lk-sources-trigger [count]="branch.sources.length" />
                                 <lk-sources-content>
@@ -347,6 +351,7 @@ import type {
 
                             <lk-message-response
                               [content]="branch.content"
+                              [sources]="branch.sources"
                               [streaming]="!!branch.isStreaming"
                             />
                           </lk-message-branch-item>
@@ -396,7 +401,6 @@ import type {
                 </lk-message>
               }
             }
-          </lk-message-group>
         }
       </lk-conversation-content>
 
@@ -440,10 +444,24 @@ export class ChatMessageThreadComponent {
     return Boolean(
       branch.content ||
         branch.reasoning ||
+        branch.isPending ||
+        (branch.steps && branch.steps.length > 0) ||
         branch.isStreaming ||
         branch.isReasoningStreaming ||
         branch.tokensGenerated != null,
     );
+  }
+
+  protected chainOfThoughtTitle(branch: ChatResponseBranch): string {
+    if (branch.isPending || branch.isReasoningStreaming) {
+      const activeStep = branch.steps?.find((s) => s.status === 'active');
+      if (activeStep) return activeStep.label;
+      return 'Thinking...';
+    }
+    if (branch.reasoningDuration) {
+      return `Chain of Thought (${branch.reasoningDuration}s)`;
+    }
+    return 'Chain of Thought';
   }
 
   protected formatDuration(durationMs: number): string {
@@ -467,17 +485,6 @@ export class ChatMessageThreadComponent {
     if (active) {
       this.copyBranch.emit({ messageId: msg.id, content: active.content });
     }
-  }
-
-  protected citationLabels(sources: readonly ChatSourceLink[]): readonly string[] {
-    return sources.map((s) => (s.pageNumber ? `${s.title} (p. ${s.pageNumber})` : s.title));
-  }
-
-  protected formatCitationMeta(source: ChatSourceLink): string {
-    const parts: string[] = [];
-    if (source.sectionTitle) parts.push(source.sectionTitle);
-    if (source.pageNumber != null) parts.push(`Page ${source.pageNumber}`);
-    return parts.join(' • ');
   }
 
   protected formatBytes(bytes: number): string {

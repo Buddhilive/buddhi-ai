@@ -15,6 +15,11 @@ import { ModelManagementService } from '../../../../services/model-management.se
 import { VoiceInputService } from '../../../../services/voice-input.service';
 import { LkSpinner } from '../../../../components/ui/spinner';
 import {
+  LkTooltip,
+  LkTooltipContent,
+  LkTooltipTrigger,
+} from '../../../../components/ui/tooltip';
+import {
   LkModelSelector,
   LkModelSelectorContent,
   LkModelSelectorEmpty,
@@ -84,6 +89,9 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
     LkPromptInputTextarea,
     LkPromptInputTools,
     LkSpinner,
+    LkTooltip,
+    LkTooltipContent,
+    LkTooltipTrigger,
   ],
   template: `
     <footer class="shrink-0 border-t border-border/60 bg-background/90 px-4 pt-2.5 pb-4 backdrop-blur-xs">
@@ -179,41 +187,56 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                 </ng-template>
               </lk-prompt-input-action-menu>
 
-              <button
-                lkPromptInputButton
-                size="sm"
-                data-testid="reasoning-toggle-button"
-                [disabled]="isInputLocked()"
-                [variant]="reasoningEnabled() ? 'default' : 'ghost'"
-                [attr.aria-pressed]="reasoningEnabled()"
-                [attr.aria-label]="
-                  reasoningEnabled() ? 'Disable reasoning mode' : 'Enable reasoning mode'
-                "
-                (click)="toggleReasoning.emit()"
-              >
-                <lucide-icon [img]="BrainIcon" class="size-3.5" aria-hidden="true" />
-                <span>Reasoning</span>
-              </button>
+              <lk-tooltip>
+                <button
+                  lkPromptInputButton
+                  lkTooltipTrigger
+                  size="icon-sm"
+                  data-testid="reasoning-toggle-button"
+                  [disabled]="isInputLocked()"
+                  [variant]="reasoningEnabled() ? 'default' : 'ghost'"
+                  [attr.aria-pressed]="reasoningEnabled()"
+                  [attr.aria-label]="
+                    reasoningEnabled() ? 'Disable reasoning mode' : 'Enable reasoning mode'
+                  "
+                  (click)="toggleReasoning.emit()"
+                >
+                  <lucide-icon [img]="BrainIcon" class="size-3.5" aria-hidden="true" />
+                </button>
+                <lk-tooltip-content>
+                  {{ reasoningEnabled() ? 'Reasoning: On' : 'Reasoning: Off' }}
+                </lk-tooltip-content>
+              </lk-tooltip>
 
-              <button
-                lkPromptInputButton
-                size="sm"
-                data-testid="rag-toggle-button"
-                [disabled]="isInputLocked() || !hasKnowledgeDocs()"
-                [variant]="ragEnabled() && hasKnowledgeDocs() ? 'default' : 'ghost'"
-                [attr.aria-pressed]="ragEnabled() && hasKnowledgeDocs()"
-                [attr.aria-label]="
-                  !hasKnowledgeDocs()
-                    ? 'Knowledge Base empty — upload documents first'
-                    : ragEnabled()
-                      ? 'Disable Knowledge Base context'
-                      : 'Enable Knowledge Base context'
-                "
-                (click)="toggleRag.emit()"
-              >
-                <lucide-icon [img]="BookOpenIcon" class="size-3.5" aria-hidden="true" />
-                <span>Knowledge</span>
-              </button>
+              <lk-tooltip>
+                <span
+                  lkTooltipTrigger
+                  class="inline-flex"
+                  [attr.tabindex]="!hasActiveEmbeddingModel() || !hasKnowledgeDocs() ? 0 : null"
+                >
+                  <button
+                    lkPromptInputButton
+                    size="icon-sm"
+                    data-testid="rag-toggle-button"
+                    [disabled]="isInputLocked() || !hasActiveEmbeddingModel() || !hasKnowledgeDocs()"
+                    [variant]="
+                      ragEnabled() && hasActiveEmbeddingModel() && hasKnowledgeDocs()
+                        ? 'default'
+                        : 'ghost'
+                    "
+                    [attr.aria-pressed]="
+                      ragEnabled() && hasActiveEmbeddingModel() && hasKnowledgeDocs()
+                    "
+                    [attr.aria-label]="ragTooltipText()"
+                    (click)="toggleRag.emit()"
+                  >
+                    <lucide-icon [img]="BookOpenIcon" class="size-3.5" aria-hidden="true" />
+                  </button>
+                </span>
+                <lk-tooltip-content>
+                  {{ ragTooltipText() }}
+                </lk-tooltip-content>
+              </lk-tooltip>
 
               <lk-model-selector [(open)]="modelSelectorOpen">
                 <button
@@ -341,6 +364,20 @@ export class ChatPromptInputComponent implements OnInit {
   protected readonly promptError = signal<string | null>(null);
 
   protected readonly hasActiveModels = computed(() => this.models().length > 0);
+  protected readonly hasActiveEmbeddingModel = computed(() =>
+    this.modelManagement
+      .models()
+      .some((m) => m.capabilities.includes('Embeddings') && m.status === 'available'),
+  );
+  protected readonly ragTooltipText = computed(() => {
+    if (!this.hasActiveEmbeddingModel()) {
+      return 'Download EmbeddingGemma 2 in Models to enable Knowledge Base';
+    }
+    if (!this.hasKnowledgeDocs()) {
+      return 'Upload documents in Knowledge Base first';
+    }
+    return this.ragEnabled() ? 'Knowledge Base: On' : 'Knowledge Base: Off';
+  });
   protected readonly isInputLocked = computed(() => !this.hasActiveModels() || this.isSwitching());
 
   ngOnInit(): void {

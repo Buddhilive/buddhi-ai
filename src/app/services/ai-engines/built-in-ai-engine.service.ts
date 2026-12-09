@@ -65,7 +65,7 @@ interface PromptApiSession extends LanguageModelSessionLike {
 
 interface PromptApiCreateOptions {
   readonly expectedInputs?: readonly { type: string; languages?: readonly string[] }[];
-  readonly expectedOutputs?: readonly { type: string; languages?: readonly string[] }[];
+  readonly expectedOutputs?: readonly { type: 'text' | 'thought'; languages?: readonly string[] }[];
   readonly initialPrompts?: readonly PromptApiMessage[];
   readonly thinking?: { readonly effort?: 'none' | 'low' | 'medium' | 'high' };
   readonly thinkingEffort?: 'none' | 'low' | 'medium' | 'high';
@@ -357,12 +357,16 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       : {};
 
     const effort = params.thinkingEnabled ? 'medium' : 'none';
+    const expectedOutputs: { type: 'text' | 'thought'; languages?: readonly string[] }[] =
+      params.thinkingEnabled
+        ? [{ type: 'text', languages: ['en'] }, { type: 'thought' }]
+        : [{ type: 'text', languages: ['en'] }];
     const thinkingOptions: PromptApiCreateOptions = {
       ...baseOptions,
       ...samplingOptions,
       thinking: { effort },
       thinkingEffort: effort,
-      expectedOutputs: [{ type: 'text', languages: ['en'] }],
+      expectedOutputs,
     };
 
     try {

@@ -13,7 +13,20 @@ import type {
   ChatResponseCallbacks,
   ChatResponseProvider,
   ChatResponseRequest,
+  ChatThoughtStep,
 } from './chat.models';
+
+function upsertThoughtStep(
+  steps: readonly ChatThoughtStep[] | undefined,
+  nextStep: ChatThoughtStep,
+): readonly ChatThoughtStep[] {
+  const existing = steps ?? [];
+  const idx = existing.findIndex((s) => s.id === nextStep.id);
+  if (idx < 0) {
+    return [...existing, nextStep];
+  }
+  return existing.map((s, i) => (i === idx ? nextStep : s));
+}
 
 function estimateTokens(text: string): number {
   const trimmed = text.trim();
@@ -157,33 +170,102 @@ export class ChatEngineProvider implements ChatResponseProvider {
     let fullContent = '';
 
     callbacks.onStatusChange('submitted');
+    callbacks.onPatchBranch((b) => ({
+      ...b,
+      isPending: true,
+      steps: upsertThoughtStep(b.steps, {
+        id: 'init',
+        kind: 'init',
+        label: 'Initializing model engine',
+        status: 'active',
+      }),
+    }));
 
     try {
       const engine = await this.coordinator.ensureEngineReady(request.model.id, signal);
       if (signal.aborted) return;
 
+      callbacks.onPatchBranch((b) => ({
+        ...b,
+        steps: upsertThoughtStep(b.steps, {
+          id: 'init',
+          kind: 'init',
+          label: 'Model engine ready',
+          status: 'complete',
+        }),
+      }));
+
       const messages = buildConversationMessages(request);
 
       if (request.ragEnabled) {
-        const retrieved = await this.knowledgeBase.hybridSearch(request.prompt, 4);
-        if (signal.aborted) return;
-
-        if (retrieved.length > 0) {
-          const { systemMessage, usedContexts } = buildRagSystemMessage(retrieved);
-          messages.unshift(systemMessage);
+        const embeddingAvailable = this.knowledgeBase.isEmbeddingModelAvailable?.() ?? true;
+        if (!embeddingAvailable) {
           callbacks.onPatchBranch((b) => ({
             ...b,
-            sources: usedContexts.map((ctx) => ({
-              title: ctx.documentTitle,
-              href: `#citation-${ctx.citationIndex}`,
-              citationIndex: ctx.citationIndex,
-              documentId: ctx.documentId,
-              sectionTitle: ctx.headingPath || 'Document Body',
-              pageNumber: ctx.pageNumber,
-              snippet: ctx.matchedExcerpt,
-              score: ctx.rrfScore,
-            })),
+            steps: upsertThoughtStep(b.steps, {
+              id: 'rag',
+              kind: 'rag',
+              label: 'Skipped Knowledge Base',
+              description: 'Embedding model is not downloaded.',
+              status: 'complete',
+            }),
           }));
+        } else {
+          callbacks.onPatchBranch((b) => ({
+            ...b,
+            steps: upsertThoughtStep(b.steps, {
+              id: 'rag',
+              kind: 'rag',
+              label: 'Searching Knowledge Base',
+              status: 'active',
+            }),
+          }));
+
+          const retrieved = await this.knowledgeBase.hybridSearch(request.prompt, 4, {
+            silent: true,
+          });
+          if (signal.aborted) return;
+
+          if (retrieved.length > 0) {
+            const { systemMessage, usedContexts } = buildRagSystemMessage(retrieved);
+            messages.unshift(systemMessage);
+            callbacks.onPatchBranch((b) => ({
+              ...b,
+              steps: upsertThoughtStep(b.steps, {
+                id: 'rag',
+                kind: 'rag',
+                label: 'Searched Knowledge Base',
+                description: `Retrieved ${usedContexts.length} grounded ${usedContexts.length === 1 ? 'passage' : 'passages'}`,
+                status: 'complete',
+                searchResults: usedContexts.map((ctx) =>
+                  ctx.pageNumber
+                    ? `${ctx.documentTitle} (p. ${ctx.pageNumber})`
+                    : ctx.documentTitle,
+                ),
+              }),
+              sources: usedContexts.map((ctx) => ({
+                title: ctx.documentTitle,
+                href: `#citation-${ctx.citationIndex}`,
+                citationIndex: ctx.citationIndex,
+                documentId: ctx.documentId,
+                sectionTitle: ctx.headingPath || 'Document Body',
+                pageNumber: ctx.pageNumber,
+                snippet: ctx.matchedExcerpt,
+                score: ctx.rrfScore,
+              })),
+            }));
+          } else {
+            callbacks.onPatchBranch((b) => ({
+              ...b,
+              steps: upsertThoughtStep(b.steps, {
+                id: 'rag',
+                kind: 'rag',
+                label: 'Searched Knowledge Base',
+                description: 'No matching Knowledge Base passages found.',
+                status: 'complete',
+              }),
+            }));
+          }
         }
       }
 
@@ -211,6 +293,13 @@ export class ChatEngineProvider implements ChatResponseProvider {
             ...b,
             reasoning: (b.reasoning ?? '') + reasoningDelta,
             isReasoningStreaming: true,
+            steps: upsertThoughtStep(b.steps, {
+              id: 'reasoning',
+              kind: 'reasoning',
+              label: 'Reasoning',
+              status: 'active',
+              content: fullReasoning,
+            }),
           }));
         }
 
@@ -227,11 +316,20 @@ export class ChatEngineProvider implements ChatResponseProvider {
           callbacks.onPatchBranch((b) => ({
             ...b,
             content: b.content + contentDelta,
+            isPending: false,
             isStreaming: true,
             ...(closedReasoningDuration !== undefined
               ? {
                   isReasoningStreaming: false,
                   reasoningDuration: closedReasoningDuration,
+                  steps: upsertThoughtStep(b.steps, {
+                    id: 'reasoning',
+                    kind: 'reasoning',
+                    label: 'Reasoning',
+                    description: `Thought for ${closedReasoningDuration}s`,
+                    status: 'complete',
+                    content: fullReasoning,
+                  }),
                 }
               : {}),
           }));
@@ -268,10 +366,21 @@ export class ChatEngineProvider implements ChatResponseProvider {
 
       callbacks.onPatchBranch((b) => ({
         ...b,
+        isPending: false,
         isStreaming: false,
         isReasoningStreaming: false,
         ...(finalReasoningDuration !== undefined
-          ? { reasoningDuration: finalReasoningDuration }
+          ? {
+              reasoningDuration: finalReasoningDuration,
+              steps: upsertThoughtStep(b.steps, {
+                id: 'reasoning',
+                kind: 'reasoning',
+                label: 'Reasoning',
+                description: `Thought for ${finalReasoningDuration}s`,
+                status: 'complete',
+                content: fullReasoning,
+              }),
+            }
           : {}),
         tokensGenerated,
         durationMs,
@@ -299,8 +408,10 @@ export class ChatEngineProvider implements ChatResponseProvider {
 
       callbacks.onPatchBranch((b) => ({
         ...b,
+        isPending: false,
         isStreaming: false,
         isReasoningStreaming: false,
+        steps: b.steps?.map((s) => (s.status === 'active' ? { ...s, status: 'complete' as const } : s)),
       }));
       callbacks.onStatusChange('ready');
       callbacks.onError?.(userMessage, err);
