@@ -17,6 +17,7 @@ import type {
   SummarizerApiLike,
   SummarizerSessionLike,
 } from '../../services/model-management.types';
+import { ChatCompactionService, type EffectiveContextUsage } from './chat-compaction.service';
 import { ChatMockProvider } from './chat-mock.provider';
 import { CHAT_MODELS, CHAT_SUGGESTIONS } from './chat.data';
 import {
@@ -100,6 +101,7 @@ export class ChatStore implements OnDestroy {
   private readonly modelManagement = inject(ModelManagementService);
   private readonly knowledgeBase = inject(KnowledgeBaseService);
   private readonly engineCoordinator = inject(ModelEngineCoordinatorService);
+  private readonly compaction = inject(ChatCompactionService);
   private readonly chatDb = inject(ChatDbService);
   private readonly router = inject(Router);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
@@ -107,6 +109,8 @@ export class ChatStore implements OnDestroy {
 
   readonly isSwitchingEngine = this.engineCoordinator.isSwitching;
   readonly switchingEngineMessage = this.engineCoordinator.switchingMessage;
+  readonly isCompacting = signal<boolean>(false);
+  readonly compactionMessage = signal<string | null>(null);
 
   readonly models = computed<readonly ChatModelOption[]>(() => {
     const active = this.modelManagement.models().filter(isChatCapableModel);
@@ -131,6 +135,8 @@ export class ChatStore implements OnDestroy {
 
   private readonly loadedThreadIds = new Set<string>();
   private cancelStreamFn: (() => void) | null = null;
+  private compactionAbortController: AbortController | null = null;
+  private pendingSelectThread: { id: string; promise: Promise<boolean> } | null = null;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
@@ -159,6 +165,10 @@ export class ChatStore implements OnDestroy {
       messages: [],
     };
   });
+
+  readonly contextUsage = computed<EffectiveContextUsage>(() =>
+    this.compaction.computeEffectiveContextTokens(this.activeThread()),
+  );
 
   readonly activeModel = computed<ChatModelOption | null>(() => {
     const available = this.models();
@@ -191,6 +201,7 @@ export class ChatStore implements OnDestroy {
 
   ngOnDestroy(): void {
     this.cancelActiveStream();
+    this.cancelActiveCompaction();
     if (this.copyTimer !== null) {
       clearTimeout(this.copyTimer);
     }
@@ -281,10 +292,28 @@ export class ChatStore implements OnDestroy {
   }
 
   async selectThread(threadId: string): Promise<boolean> {
+    if (this.pendingSelectThread?.id === threadId) {
+      return this.pendingSelectThread.promise;
+    }
     if (threadId === this.activeThreadId() && this.loadedThreadIds.has(threadId)) {
+      const existing = this.threads().find((t) => t.id === threadId);
+      if (existing && this.compaction.needsCompaction(existing)) {
+        const resolvedId = this.activeModel()?.id ?? existing.modelId ?? null;
+        await this.runAutoCompaction(threadId, resolvedId);
+      }
       return true;
     }
 
+    const run = this.executeSelectThread(threadId).finally(() => {
+      if (this.pendingSelectThread?.id === threadId) {
+        this.pendingSelectThread = null;
+      }
+    });
+    this.pendingSelectThread = { id: threadId, promise: run };
+    return run;
+  }
+
+  private async executeSelectThread(threadId: string): Promise<boolean> {
     let target: ChatThread | undefined = this.threads().find((t) => t.id === threadId);
     if (!target || !this.loadedThreadIds.has(threadId)) {
       const loaded = await this.chatDb.getChatById(threadId);
@@ -298,12 +327,17 @@ export class ChatStore implements OnDestroy {
     }
 
     this.cancelActiveStream();
+    this.cancelActiveCompaction();
     this.chatStatus.set('ready');
     this.activeThreadId.set(threadId);
     if (target.modelId) {
       this.selectedModelId.set(target.modelId);
     }
     const resolvedId = this.activeModel()?.id;
+    const needs = this.compaction.needsCompaction(target);
+    if (needs) {
+      await this.runAutoCompaction(threadId, resolvedId ?? target.modelId ?? null);
+    }
     if (resolvedId) {
       void this.engineCoordinator.switchModel(resolvedId);
     }
@@ -357,9 +391,10 @@ export class ChatStore implements OnDestroy {
     this.persistThread(targetId);
   }
 
-  sendMessage(text: string, files: readonly PromptAttachmentFile[]): void {
+  async sendMessage(text: string, files: readonly PromptAttachmentFile[]): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return;
+    if (this.isCompacting()) return;
 
     const model = this.activeModel();
     if (!model) {
@@ -381,6 +416,20 @@ export class ChatStore implements OnDestroy {
     }));
 
     const promptText = trimmed || `Analyze ${files.length} attached file(s)`;
+    const currentId = this.activeThreadId();
+    const isDraft = currentId === null;
+
+    if (!isDraft && this.compaction.needsCompaction(this.activeThread(), promptText)) {
+      await this.runAutoCompaction(currentId, model.id);
+      if (this.compaction.needsCompaction(this.activeThread(), promptText)) {
+        this.appendEngineError(
+          'Unable to compact conversation history to fit the context window. Please switch models or start a new chat.',
+          model.id,
+        );
+        return;
+      }
+    }
+
     const userMessage: ChatMessage = {
       id: uid('msg'),
       role: 'user',
@@ -391,7 +440,10 @@ export class ChatStore implements OnDestroy {
 
     const assistantMsgId = uid('msg');
     const branchId = uid('branch');
-    const priorHistory = this.activeThread().messages;
+    const currentThread = this.activeThread();
+    const priorHistory = currentThread.messages;
+    const compactedSummary = currentThread.compactedSummary;
+    const compactedUpToMessageId = currentThread.compactedUpToMessageId;
 
     const assistantMessage: ChatMessage = {
       id: assistantMsgId,
@@ -414,8 +466,6 @@ export class ChatStore implements OnDestroy {
       ],
     };
 
-    const currentId = this.activeThreadId();
-    const isDraft = currentId === null;
     const targetThreadId = isDraft ? this.chatDb.createChatId() : currentId;
 
     if (isDraft) {
@@ -462,6 +512,8 @@ export class ChatStore implements OnDestroy {
       attachments,
       priorHistory,
       0,
+      compactedSummary,
+      compactedUpToMessageId,
     );
   }
 
@@ -547,6 +599,8 @@ export class ChatStore implements OnDestroy {
       attachments,
       priorHistory,
       nextVariantIdx,
+      thread.compactedSummary,
+      thread.compactedUpToMessageId,
     );
   }
 
@@ -643,6 +697,8 @@ export class ChatStore implements OnDestroy {
     attachments: readonly ChatAttachmentItem[],
     history: readonly ChatMessage[],
     variantIndex: number,
+    compactedSummary?: string,
+    compactedUpToMessageId?: string,
   ): void {
     this.cancelStreamFn = this.responseProvider.streamResponse(
       {
@@ -654,6 +710,8 @@ export class ChatStore implements OnDestroy {
         reasoningEnabled: this.reasoningEnabled(),
         ragEnabled: this.ragEnabled() && this.hasKnowledgeDocs(),
         history,
+        compactedSummary,
+        compactedUpToMessageId,
         attachments,
         attachmentNames: attachments.map((a) => a.filename),
         variantIndex,
@@ -664,6 +722,10 @@ export class ChatStore implements OnDestroy {
         onComplete: () => {
           this.cancelStreamFn = null;
           this.persistThread(threadId);
+          const completedThread = this.threads().find((t) => t.id === threadId);
+          if (completedThread && this.compaction.needsCompaction(completedThread)) {
+            void this.runAutoCompaction(threadId, model.id);
+          }
         },
         onError: (userMessage, detail) => {
           console.error('[ChatStore] Inference error', {
@@ -758,6 +820,54 @@ export class ChatStore implements OnDestroy {
     } finally {
       session?.destroy?.();
     }
+  }
+
+  private async runAutoCompaction(threadId: string, modelId: string | null): Promise<void> {
+    const target = this.threads().find((t) => t.id === threadId);
+    if (!target) return;
+
+    this.cancelActiveCompaction();
+    const controller = new AbortController();
+    this.compactionAbortController = controller;
+    this.isCompacting.set(true);
+    this.compactionMessage.set('Compacting conversation history to fit context window…');
+
+    try {
+      const result = await this.compaction.compactThread(target, modelId, controller.signal);
+      if (controller.signal.aborted || !result) return;
+
+      this.threads.update((list) =>
+        list.map((t) =>
+          t.id === threadId
+            ? {
+                ...t,
+                compactedSummary: result.compactedSummary,
+                compactedUpToMessageId: result.compactedUpToMessageId,
+              }
+            : t,
+        ),
+      );
+      this.persistThread(threadId);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        console.warn('[ChatStore] Auto-compaction failed:', err);
+      }
+    } finally {
+      if (this.compactionAbortController === controller) {
+        this.compactionAbortController = null;
+        this.isCompacting.set(false);
+        this.compactionMessage.set(null);
+      }
+    }
+  }
+
+  private cancelActiveCompaction(): void {
+    if (this.compactionAbortController) {
+      this.compactionAbortController.abort();
+      this.compactionAbortController = null;
+    }
+    this.isCompacting.set(false);
+    this.compactionMessage.set(null);
   }
 
   private cancelActiveStream(): void {

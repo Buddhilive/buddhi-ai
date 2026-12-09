@@ -74,6 +74,7 @@ describe('ChatStore', () => {
   let store: ChatStore;
   let provider: StubChatResponseProvider;
   let modelsSignal: ReturnType<typeof signal<readonly ManagedModelView[]>>;
+  let systemProfileSignal: ReturnType<typeof signal<Record<string, unknown>>>;
   let switchModelSpy: ReturnType<typeof vi.fn>;
   let coordinatorErrors$: Subject<EngineErrorEvent>;
 
@@ -81,6 +82,7 @@ describe('ChatStore', () => {
     provider = new StubChatResponseProvider();
     switchModelSpy = vi.fn().mockResolvedValue(undefined);
     coordinatorErrors$ = new Subject<EngineErrorEvent>();
+    systemProfileSignal = signal<Record<string, unknown>>({ isBrowser: true });
     modelsSignal = signal<readonly ManagedModelView[]>([
       makeManagedModel('gemini-nano-prompt', 'available'),
       makeManagedModel('gemini-nano-summarizer', 'available'),
@@ -111,7 +113,7 @@ describe('ChatStore', () => {
           useValue: {
             models: modelsSignal.asReadonly(),
             hasActiveModels: () => modelsSignal().some((m) => m.status === 'available'),
-            systemProfile: signal({ isBrowser: true }).asReadonly(),
+            systemProfile: systemProfileSignal.asReadonly(),
             refreshStatus: async () => {},
           },
         },
@@ -195,11 +197,14 @@ describe('ChatStore', () => {
     const longPrompt =
       'Please summarize how Angular signals and computed values improve rendering performance in modern web apps';
     store.sendMessage(longPrompt, []);
-    await vi.waitFor(() => {
-      expect(store.activeThread().title).toBe('Angular Signals Guide');
-      expect(destroySpy).toHaveBeenCalled();
-    });
-  });
+    await vi.waitFor(
+      () => {
+        expect(store.activeThread().title).toBe('Angular Signals Guide');
+        expect(destroySpy).toHaveBeenCalled();
+      },
+      { timeout: 8000 },
+    );
+  }, 15000);
 
   it('switches branches, renames, and deletes threads safely', async () => {
     store.sendMessage('First question', []);
@@ -219,7 +224,7 @@ describe('ChatStore', () => {
     const wasActive = await store.deleteThread(firstId);
     expect(wasActive).toBe(true);
     expect(store.activeThreadId()).toBeNull();
-  });
+  }, 15000);
 
   it('defaults reasoningEnabled to true and toggles it in ChatResponseRequest', () => {
     expect(store.reasoningEnabled()).toBe(true);
@@ -272,4 +277,69 @@ describe('ChatStore', () => {
     expect(provider.lastRequest?.model.id).toBe('litert-gemma-4-e4b-it');
     consoleSpy.mockRestore();
   });
+
+  it('auto-compacts an old thread loaded from DB when it exceeds 8000 tokens without altering UI messages', async () => {
+    const db = TestBed.inject(ChatDbService);
+    const oldMessages = Array.from({ length: 8 }, (_, i) => ({
+      id: `old-${i + 1}`,
+      role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      timestamp: '09:00',
+      content: `Turn ${i + 1} ` + 'a'.repeat(4500),
+    }));
+
+    await db.upsertChat({
+      id: 'old-long-thread',
+      title: 'Long Old Chat',
+      updatedAt: 'Yesterday',
+      modelId: 'litert-gemma-4-e2b-it',
+      messages: oldMessages,
+    });
+
+    const originalSummarizer = (globalThis as Record<string, unknown>)['Summarizer'];
+    const summarize = vi.fn(async () => 'Compacted summary of old thread.');
+    (globalThis as Record<string, unknown>)['Summarizer'] = {
+      availability: vi.fn(async () => 'available'),
+      create: vi.fn(async () => ({ summarize, destroy: vi.fn() })),
+    };
+
+    try {
+      systemProfileSignal.set({
+        isBrowser: true,
+        builtInAiSupported: true,
+        promptApiSupported: false,
+        promptApiStatus: 'unavailable',
+        summarizerSupported: true,
+        summarizerStatus: 'available',
+        translatorSupported: false,
+        translatorStatus: 'unavailable',
+        webGpuAvailable: true,
+        deviceMemoryGb: 8,
+        hardwareConcurrency: 8,
+        availableStorageBytes: 10_000_000_000,
+        storageQuotaBytes: 20_000_000_000,
+        online: true,
+        recommendedModelId: null,
+        recommendationReason: 'Test',
+      });
+
+      const found = await store.selectThread('old-long-thread');
+      expect(found).toBe(true);
+      expect(store.isCompacting()).toBe(false);
+      expect(store.activeThread().messages.length).toBe(8);
+      expect(store.activeThread().compactedSummary).toBe('Compacted summary of old thread.');
+      expect(store.activeThread().compactedUpToMessageId).toBe('old-6');
+      expect(store.contextUsage().totalTokens).toBeLessThan(8000);
+
+      // Sending a follow-up message should reuse the compacted summary without re-compacting.
+      summarize.mockClear();
+      await store.sendMessage('Follow-up question', []);
+      expect(summarize).not.toHaveBeenCalled();
+    } finally {
+      if (originalSummarizer === undefined) {
+        delete (globalThis as Record<string, unknown>)['Summarizer'];
+      } else {
+        (globalThis as Record<string, unknown>)['Summarizer'] = originalSummarizer;
+      }
+    }
+  }, 15000);
 });

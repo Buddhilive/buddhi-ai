@@ -70,9 +70,24 @@ function toOpenAiUserContent(
 
 function buildConversationMessages(request: ChatResponseRequest): OpenAiChatMessage[] {
   const messages: OpenAiChatMessage[] = [];
-  const history: readonly ChatMessage[] = request.history ?? [];
+  const fullHistory: readonly ChatMessage[] = request.history ?? [];
 
-  for (const msg of history) {
+  let historyToSend = fullHistory;
+  const summary = request.compactedSummary?.trim();
+  const upToId = request.compactedUpToMessageId;
+
+  if (summary && upToId) {
+    const compactedIdx = fullHistory.findIndex((m) => m.id === upToId);
+    if (compactedIdx >= 0) {
+      messages.push({
+        role: 'user',
+        content: `Previous conversation summary:\n${summary}`,
+      });
+      historyToSend = fullHistory.slice(compactedIdx + 1);
+    }
+  }
+
+  for (const msg of historyToSend) {
     if (msg.isError) continue;
     if (msg.role === 'user') {
       const content = msg.content?.trim() ?? '';

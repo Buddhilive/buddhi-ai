@@ -158,7 +158,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       const modelInput = await resolveModelInput(data.payload);
       activeEngine = await Engine.create({
         model: modelInput,
-        mainExecutorSettings: { maxNumTokens: 4096 },
+        mainExecutorSettings: { maxNumTokens: 8192 },
       });
       activeConversation = await activeEngine.createConversation();
       postMessage({ id, type: 'ok' } satisfies LiteRtWorkerResponse);

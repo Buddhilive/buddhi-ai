@@ -472,7 +472,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
     this.mainThreadEngine = await Engine.create({
       model: modelInput,
-      mainExecutorSettings: { maxNumTokens: 4096 },
+      mainExecutorSettings: { maxNumTokens: 8192 },
     });
   }
 

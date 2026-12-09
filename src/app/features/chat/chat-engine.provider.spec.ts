@@ -169,4 +169,77 @@ describe('ChatEngineProvider', () => {
     expect(capturedError).toBe('WebGPU device lost');
     expect(consoleSpy).toHaveBeenCalled();
   });
+
+  it('sends compactedSummary plus uncompacted tail messages instead of older history', async () => {
+    let sentMessages: OpenAiChatCompletionRequest['messages'] = [];
+    const completionStream = vi.fn(async (req: OpenAiChatCompletionRequest) => {
+      sentMessages = req.messages;
+      return {
+        id: 'c2',
+        object: 'chat.completion' as const,
+        created: 1700000000,
+        model: 'litert-gemma-4-e2b-it',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant' as const, content: 'Done.' },
+            finish_reason: 'stop' as const,
+          },
+        ],
+      };
+    });
+
+    const mockEngine: ModelInferenceEngine = {
+      engineId: 'litert-lm',
+      status: signal('ready'),
+      activeModelId: signal('litert-gemma-4-e2b-it'),
+      initialize: vi.fn(),
+      destroy: vi.fn(),
+      chat: { completion: vi.fn(), completionStream },
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: ModelEngineCoordinatorService,
+          useValue: { ensureEngineReady: vi.fn(async () => mockEngine) },
+        },
+      ],
+    });
+
+    const provider = TestBed.inject(ChatEngineProvider);
+
+    await new Promise<void>((resolve) => {
+      provider.streamResponse(
+        {
+          threadId: 't1',
+          messageId: 'm4',
+          branchId: 'b1',
+          prompt: 'Latest question',
+          model: makeModel('litert-lm'),
+          reasoningEnabled: false,
+          compactedSummary: 'User discussed architecture A.',
+          compactedUpToMessageId: 'm2',
+          history: [
+            { id: 'm1', role: 'user', timestamp: '10:00', content: 'Old message 1' },
+            { id: 'm2', role: 'assistant', timestamp: '10:01', content: 'Old reply 2' },
+            { id: 'm3', role: 'user', timestamp: '10:02', content: 'Recent message 3' },
+          ],
+          attachmentNames: [],
+          variantIndex: 0,
+        },
+        {
+          onStatusChange: () => {},
+          onPatchBranch: () => {},
+          onComplete: () => resolve(),
+        },
+      );
+    });
+
+    expect(sentMessages).toEqual([
+      { role: 'user', content: 'Previous conversation summary:\nUser discussed architecture A.' },
+      { role: 'user', content: 'Recent message 3' },
+      { role: 'user', content: 'Latest question' },
+    ]);
+  });
 });

@@ -11,6 +11,17 @@ import {
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../../../components/ui/alert';
 import { LkBadge } from '../../../../components/ui/badge';
 import { LkButton } from '../../../../components/ui/button';
+import {
+  LkContext,
+  LkContextCacheUsage,
+  LkContextContent,
+  LkContextContentBody,
+  LkContextContentHeader,
+  LkContextInputUsage,
+  LkContextOutputUsage,
+  LkContextTrigger,
+  type LanguageModelUsage,
+} from '../../../../components/ui/context';
 import { ModelManagementService } from '../../../../services/model-management.service';
 import { VoiceInputService } from '../../../../services/voice-input.service';
 import { LkSpinner } from '../../../../components/ui/spinner';
@@ -63,6 +74,14 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
     LkAlertDescription,
     LkBadge,
     LkButton,
+    LkContext,
+    LkContextCacheUsage,
+    LkContextContent,
+    LkContextContentBody,
+    LkContextContentHeader,
+    LkContextInputUsage,
+    LkContextOutputUsage,
+    LkContextTrigger,
     LkModelSelector,
     LkModelSelectorContent,
     LkModelSelectorEmpty,
@@ -129,6 +148,17 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
           </div>
         }
 
+        @if (isCompacting()) {
+          <div
+            role="status"
+            data-testid="chat-compacting-status"
+            class="flex items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-1.5 text-xs text-muted-foreground"
+          >
+            <lk-spinner class="size-3.5 text-primary" aria-hidden="true" />
+            <span>{{ compactionMessage() ?? 'Compacting conversation history…' }}</span>
+          </div>
+        }
+
         @if (promptError(); as errMessage) {
           <div
             role="alert"
@@ -145,7 +175,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
           [maxFileSize]="10 * 1024 * 1024"
           [status]="status()"
           [disabled]="isInputLocked()"
-          [attr.aria-busy]="isSwitching()"
+          [attr.aria-busy]="isSwitching() || isCompacting()"
           [class]="isInputLocked() ? 'opacity-60' : ''"
           (promptSubmit)="onPromptSubmit($event)"
           (promptStop)="stopStreaming.emit()"
@@ -159,15 +189,17 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
             <textarea
               lkPromptInputTextarea
               [placeholder]="
-                isSwitching()
-                  ? (switchingMessage() ?? 'Switching model engine…')
-                  : !hasActiveModels()
-                    ? 'Set up at least one model in Models to enable chat...'
-                    : micListening()
-                      ? voiceInput.interimTranscript()
-                        ? 'Listening: ' + voiceInput.interimTranscript()
-                        : 'Listening for voice input... (click microphone to stop)'
-                      : 'Ask anything, drop files, or press Enter to send...'
+                isCompacting()
+                  ? (compactionMessage() ?? 'Compacting conversation history…')
+                  : isSwitching()
+                    ? (switchingMessage() ?? 'Switching model engine…')
+                    : !hasActiveModels()
+                      ? 'Set up at least one model in Models to enable chat...'
+                      : micListening()
+                        ? voiceInput.interimTranscript()
+                          ? 'Listening: ' + voiceInput.interimTranscript()
+                          : 'Listening for voice input... (click microphone to stop)'
+                        : 'Ask anything, drop files, or press Enter to send...'
               "
             ></textarea>
           </lk-prompt-input-body>
@@ -319,6 +351,23 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
             </lk-prompt-input-tools>
 
             <div class="flex items-center gap-1.5" data-testid="prompt-submit-actions">
+              <lk-context
+                data-testid="chat-context-usage"
+                [usedTokens]="contextUsedTokens()"
+                [maxTokens]="contextMaxTokens()"
+                [usage]="contextUsage()"
+                [modelId]="selectedModel()?.name"
+              >
+                <button lkContextTrigger></button>
+                <lk-context-content>
+                  <lk-context-content-header />
+                  <lk-context-content-body>
+                    <lk-context-input-usage />
+                    <lk-context-output-usage />
+                    <lk-context-cache-usage />
+                  </lk-context-content-body>
+                </lk-context-content>
+              </lk-context>
               <button
                 lkPromptInputSpeechButton
                 [disabled]="isInputLocked()"
@@ -344,6 +393,11 @@ export class ChatPromptInputComponent implements OnInit {
   readonly status = input.required<ChatSubmitStatus>();
   readonly isSwitching = input<boolean>(false);
   readonly switchingMessage = input<string | null>(null);
+  readonly isCompacting = input<boolean>(false);
+  readonly compactionMessage = input<string | null>(null);
+  readonly contextUsedTokens = input<number>(0);
+  readonly contextMaxTokens = input<number>(8000);
+  readonly contextUsage = input<LanguageModelUsage | undefined>(undefined);
   readonly suggestions = input<readonly ChatSuggestionItem[]>([]);
 
   readonly submitPrompt = output<PromptSubmitMessage>();
@@ -378,7 +432,9 @@ export class ChatPromptInputComponent implements OnInit {
     }
     return this.ragEnabled() ? 'Knowledge Base: On' : 'Knowledge Base: Off';
   });
-  protected readonly isInputLocked = computed(() => !this.hasActiveModels() || this.isSwitching());
+  protected readonly isInputLocked = computed(
+    () => !this.hasActiveModels() || this.isSwitching() || this.isCompacting(),
+  );
 
   ngOnInit(): void {
     if (!this.modelManagement.systemProfile().isBrowser) {

@@ -49,7 +49,7 @@ describe('ChatPromptInputComponent', () => {
     const submitActions = el.querySelector('[data-testid="prompt-submit-actions"]');
     expect(submitActions).toBeTruthy();
     const children = Array.from(submitActions!.children).map((c) => c.getAttribute('data-slot'));
-    expect(children).toEqual(['prompt-input-speech-button', 'prompt-input-submit']);
+    expect(children).toEqual(['context', 'prompt-input-speech-button', 'prompt-input-submit']);
   });
 
   it('emits toggleReasoning when Reasoning button is clicked', () => {
@@ -166,5 +166,48 @@ describe('ChatPromptInputComponent', () => {
     const tooltip = document.querySelector('[data-slot="tooltip-content"]');
     expect(tooltip?.textContent).toContain('Download EmbeddingGemma 2 in Models');
     spy.mockRestore();
+  });
+
+  it('renders context usage gauge left of voice input and locks input when compacting', () => {
+    const fixture = TestBed.createComponent(ChatPromptInputComponent);
+    fixture.componentRef.setInput('models', [
+      {
+        id: 'litert-gemma-4-e2b-it',
+        name: 'Gemma 4',
+        provider: 'google',
+        group: 'Web LLM',
+        summary: 'Local',
+      },
+    ]);
+    fixture.componentRef.setInput('selectedModel', {
+      id: 'litert-gemma-4-e2b-it',
+      name: 'Gemma 4',
+      provider: 'google',
+      group: 'Web LLM',
+      summary: 'Local',
+    });
+    fixture.componentRef.setInput('status', 'ready');
+    fixture.componentRef.setInput('contextUsedTokens', 4000);
+    fixture.componentRef.setInput('contextMaxTokens', 8000);
+    fixture.componentRef.setInput('isCompacting', true);
+    fixture.componentRef.setInput('compactionMessage', 'Compacting chat history…');
+    fixture.detectChanges();
+
+    const actions = fixture.nativeElement.querySelector('[data-testid="prompt-submit-actions"]') as HTMLElement;
+    const children = Array.from(actions.children);
+    const contextIdx = children.findIndex(
+      (el) => el.getAttribute('data-testid') === 'chat-context-usage',
+    );
+    const speechIdx = children.findIndex((el) => el.hasAttribute('lkPromptInputSpeechButton'));
+    expect(contextIdx).toBeGreaterThanOrEqual(0);
+    expect(speechIdx).toBeGreaterThan(contextIdx);
+
+    const statusBanner = fixture.nativeElement.querySelector(
+      '[data-testid="chat-compacting-status"]',
+    ) as HTMLElement;
+    expect(statusBanner?.textContent).toContain('Compacting chat history…');
+
+    const textarea = fixture.nativeElement.querySelector('textarea') as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(true);
   });
 });

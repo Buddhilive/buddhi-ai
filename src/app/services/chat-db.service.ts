@@ -14,14 +14,19 @@ const CHAT_DB_DATA_DIR = 'idb://buddhi-ai-db';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS chats (
-  id          TEXT PRIMARY KEY,
-  title       TEXT NOT NULL,
-  model_id    TEXT NOT NULL DEFAULT '',
-  messages    JSONB NOT NULL DEFAULT '[]'::jsonb,
-  search_text TEXT NOT NULL DEFAULT '',
-  created_at  BIGINT NOT NULL,
-  updated_at  BIGINT NOT NULL
+  id                       TEXT PRIMARY KEY,
+  title                    TEXT NOT NULL,
+  model_id                 TEXT NOT NULL DEFAULT '',
+  messages                 JSONB NOT NULL DEFAULT '[]'::jsonb,
+  search_text              TEXT NOT NULL DEFAULT '',
+  compacted_summary        TEXT,
+  compacted_up_to_message_id TEXT,
+  created_at               BIGINT NOT NULL,
+  updated_at               BIGINT NOT NULL
 );
+
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS compacted_summary TEXT;
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS compacted_up_to_message_id TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_chats_updated_at
   ON chats (updated_at DESC);
@@ -51,6 +56,8 @@ interface ChatDetailRow {
   readonly title: string;
   readonly model_id: string;
   readonly messages: readonly ChatMessage[] | string;
+  readonly compacted_summary?: string | null;
+  readonly compacted_up_to_message_id?: string | null;
   readonly updated_at: number | string | bigint;
 }
 
@@ -150,17 +157,34 @@ export class ChatDbService {
     const sanitized = sanitizeMessagesForStorage(thread.messages);
     const searchText = buildSearchText(sanitized);
     const messagesJson = JSON.stringify(sanitized);
+    const compactedSummary = thread.compactedSummary ?? null;
+    const compactedUpToMessageId = thread.compactedUpToMessageId ?? null;
 
     await db.query(
-      `INSERT INTO chats (id, title, model_id, messages, search_text, created_at, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+      `INSERT INTO chats (
+         id, title, model_id, messages, search_text,
+         compacted_summary, compacted_up_to_message_id, created_at, updated_at
+       )
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)
        ON CONFLICT (id) DO UPDATE SET
          title = EXCLUDED.title,
          model_id = EXCLUDED.model_id,
          messages = EXCLUDED.messages,
          search_text = EXCLUDED.search_text,
+         compacted_summary = EXCLUDED.compacted_summary,
+         compacted_up_to_message_id = EXCLUDED.compacted_up_to_message_id,
          updated_at = EXCLUDED.updated_at`,
-      [thread.id, thread.title, thread.modelId, messagesJson, searchText, updatedAtMs, updatedAtMs],
+      [
+        thread.id,
+        thread.title,
+        thread.modelId,
+        messagesJson,
+        searchText,
+        compactedSummary,
+        compactedUpToMessageId,
+        updatedAtMs,
+        updatedAtMs,
+      ],
     );
   }
 
@@ -273,7 +297,7 @@ export class ChatDbService {
     if (!db) return null;
 
     const result = await db.query<ChatDetailRow>(
-      `SELECT id, title, model_id, messages, updated_at
+      `SELECT id, title, model_id, messages, compacted_summary, compacted_up_to_message_id, updated_at
        FROM chats
        WHERE id = $1
        LIMIT 1`,
@@ -294,6 +318,10 @@ export class ChatDbService {
       modelId: row.model_id ?? '',
       updatedAt: formatRelativeTimestamp(Number(row.updated_at)),
       messages,
+      ...(row.compacted_summary ? { compactedSummary: row.compacted_summary } : {}),
+      ...(row.compacted_up_to_message_id
+        ? { compactedUpToMessageId: row.compacted_up_to_message_id }
+        : {}),
     };
   }
 

@@ -74,6 +74,8 @@ export interface ChatThread {
   readonly updatedAt: string;
   readonly modelId: string;
   readonly messages: readonly ChatMessage[];
+  readonly compactedSummary?: string;
+  readonly compactedUpToMessageId?: string;
 }
 
 export interface ChatSuggestionItem {
@@ -95,6 +97,8 @@ export interface ChatResponseRequest {
   readonly ragEnabled?: boolean;
   readonly webSearch?: boolean;
   readonly history?: readonly ChatMessage[];
+  readonly compactedSummary?: string;
+  readonly compactedUpToMessageId?: string;
   readonly attachments?: readonly ChatAttachmentItem[];
   readonly attachmentNames: readonly string[];
   readonly variantIndex: number;
