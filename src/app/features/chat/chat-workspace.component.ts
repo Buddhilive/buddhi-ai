@@ -33,6 +33,8 @@ import { ChatPromptInputComponent } from './components/chat-prompt-input/chat-pr
       [models]="store.models()"
       [selectedModel]="store.activeModel()"
       [reasoningEnabled]="store.reasoningEnabled()"
+      [ragEnabled]="store.ragEnabled()"
+      [hasKnowledgeDocs]="store.hasKnowledgeDocs()"
       [status]="store.chatStatus()"
       [isSwitching]="store.isSwitchingEngine()"
       [switchingMessage]="store.switchingEngineMessage()"
@@ -42,6 +44,7 @@ import { ChatPromptInputComponent } from './components/chat-prompt-input/chat-pr
       (selectSuggestion)="handleSuggestion($event)"
       (selectModel)="store.selectModel($event)"
       (toggleReasoning)="store.toggleReasoning()"
+      (toggleRag)="store.toggleRag()"
     />
   `,
 })

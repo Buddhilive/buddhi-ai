@@ -8,7 +8,7 @@ import type {
   OpenAiChatMessage,
 } from './ai-engine.types';
 import { extractTextFromContent, toLiteRtContentParts } from './multimodal.utils';
-import { resolveLiteRtModelInput } from './litert-model-input.utils';
+import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtWorkerInitPayload {
   readonly modelId: string;
@@ -154,6 +154,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
   try {
     if (type === 'init') {
       await cleanupResources();
+      await ensureLiteRtLmWasmLoaded();
       const modelInput = await resolveModelInput(data.payload);
       activeEngine = await Engine.create({
         model: modelInput,

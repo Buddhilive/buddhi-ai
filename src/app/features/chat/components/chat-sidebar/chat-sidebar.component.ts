@@ -3,6 +3,7 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
   ChevronsUpDown,
   Cpu,
+  Database,
   Download,
   History,
   MessageCircle,
@@ -160,6 +161,21 @@ import type { ChatThread } from '../../chat.models';
               >
                 <lk-icon [icon]="CpuIcon" class="size-4" />
                 <span>Models</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem>
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/knowledge-base"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #kbLink="routerLinkActive"
+                [isActive]="kbLink.isActive"
+                [attr.aria-current]="kbLink.isActive ? 'page' : null"
+                tooltip="Knowledge Base"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="DatabaseIcon" class="size-4" />
+                <span>Knowledge Base</span>
               </a>
             </li>
           </ul>
@@ -344,6 +360,7 @@ export class ChatSidebarComponent {
 
   protected readonly ChevronsIcon = ChevronsUpDown;
   protected readonly CpuIcon = Cpu;
+  protected readonly DatabaseIcon = Database;
   protected readonly HistoryIcon = History;
   protected readonly PencilIcon = Pencil;
   protected readonly PlusIcon = Plus;

@@ -5,6 +5,8 @@ import type {
   OpenAiContentPart,
 } from '../../services/ai-engines/ai-engine.types';
 import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
+import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
+import type { RetrievedContext } from '../../services/rag/knowledge-base.types';
 import type {
   ChatAttachmentItem,
   ChatMessage,
@@ -86,6 +88,40 @@ function buildConversationMessages(request: ChatResponseRequest): OpenAiChatMess
   return messages;
 }
 
+const MAX_RAG_CONTEXT_TOKENS = 2500;
+
+const GROUNDED_SYSTEM_INSTRUCTION =
+  'Answer exclusively using the provided context blocks. Cite the source heading/page. If the answer is not in the context, say so.';
+
+function buildRagSystemMessage(contexts: readonly RetrievedContext[]): {
+  readonly systemMessage: OpenAiChatMessage;
+  readonly usedContexts: readonly RetrievedContext[];
+} {
+  const usedContexts: RetrievedContext[] = [];
+  const blocks: string[] = [];
+  let usedTokens = estimateTokens(GROUNDED_SYSTEM_INSTRUCTION) + 20;
+
+  for (const ctx of contexts) {
+    const heading = ctx.headingPath || 'Document Body';
+    const block = `[${ctx.citationIndex}] Document: ${ctx.documentTitle} | Heading: ${heading} | Page: ${ctx.pageNumber}\n${ctx.parentContent}`;
+    const blockTokens = estimateTokens(block);
+    if (usedContexts.length > 0 && usedTokens + blockTokens > MAX_RAG_CONTEXT_TOKENS) {
+      break;
+    }
+    usedContexts.push(ctx);
+    blocks.push(block);
+    usedTokens += blockTokens;
+  }
+
+  return {
+    systemMessage: {
+      role: 'system',
+      content: `${GROUNDED_SYSTEM_INSTRUCTION}\n\nContext Blocks:\n${blocks.join('\n\n---\n\n')}`,
+    },
+    usedContexts,
+  };
+}
+
 function formatUserError(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) {
     return err.message;
@@ -96,6 +132,7 @@ function formatUserError(err: unknown, fallback: string): string {
 @Injectable({ providedIn: 'root' })
 export class ChatEngineProvider implements ChatResponseProvider {
   private readonly coordinator = inject(ModelEngineCoordinatorService);
+  private readonly knowledgeBase = inject(KnowledgeBaseService);
 
   streamResponse(request: ChatResponseRequest, callbacks: ChatResponseCallbacks): () => void {
     const controller = new AbortController();
@@ -126,6 +163,30 @@ export class ChatEngineProvider implements ChatResponseProvider {
       if (signal.aborted) return;
 
       const messages = buildConversationMessages(request);
+
+      if (request.ragEnabled) {
+        const retrieved = await this.knowledgeBase.hybridSearch(request.prompt, 4);
+        if (signal.aborted) return;
+
+        if (retrieved.length > 0) {
+          const { systemMessage, usedContexts } = buildRagSystemMessage(retrieved);
+          messages.unshift(systemMessage);
+          callbacks.onPatchBranch((b) => ({
+            ...b,
+            sources: usedContexts.map((ctx) => ({
+              title: ctx.documentTitle,
+              href: `#citation-${ctx.citationIndex}`,
+              citationIndex: ctx.citationIndex,
+              documentId: ctx.documentId,
+              sectionTitle: ctx.headingPath || 'Document Body',
+              pageNumber: ctx.pageNumber,
+              snippet: ctx.matchedExcerpt,
+              score: ctx.rrfScore,
+            })),
+          }));
+        }
+      }
+
       const completionRequest = {
         model: request.model.id,
         messages,

@@ -28,7 +28,7 @@ import type {
   LiteRtEmbeddingWorkerRequest,
   LiteRtEmbeddingWorkerResponse,
 } from './litert-embedding.worker';
-import { resolveLiteRtModelInput } from './litert-model-input.utils';
+import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtEmbeddingWorkerLike {
   postMessage(message: LiteRtEmbeddingWorkerRequest): void;
@@ -401,6 +401,8 @@ export class LiteRtEmbeddingEngineService {
     if (signal?.aborted) {
       throw new DOMException('Embedding engine initialization aborted.', 'AbortError');
     }
+
+    await ensureLiteRtLmWasmLoaded();
 
     const modelInput = await resolveLiteRtModelInput({
       modelId: definition.id,

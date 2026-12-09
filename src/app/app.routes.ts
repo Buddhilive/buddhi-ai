@@ -36,6 +36,13 @@ export const routes: Routes = [
           import('./features/models/models-page.component').then((m) => m.ModelsPageComponent),
       },
       {
+        path: 'knowledge-base',
+        loadComponent: () =>
+          import('./features/knowledge-base/knowledge-base-page.component').then(
+            (m) => m.KnowledgeBasePageComponent,
+          ),
+      },
+      {
         path: 'settings',
         loadComponent: () =>
           import('./features/settings/settings-page.component').then((m) => m.SettingsPageComponent),

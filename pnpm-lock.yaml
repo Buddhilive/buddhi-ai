@@ -209,6 +209,9 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.6.2
         version: 0.6.2
+      '@electric-sql/pglite-pgvector':
+        specifier: ^0.1.2
+        version: 0.1.2(@electric-sql/pglite@0.6.2)
       '@fontsource/geist':
         specifier: ^5.3.1
         version: 5.3.1
@@ -233,6 +236,9 @@ importers:
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
+      edgeparse-wasm:
+        specifier: ^0.2.5
+        version: 0.2.5
       lucide-angular:
         specifier: ^1.0.0
         version: 1.0.0(@angular/common@22.3.2(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.2(@angular/compiler@22.3.2)(rxjs@7.8.2))
@@ -503,6 +509,11 @@ packages:
 
   '@bufbuild/protobuf@2.17.0':
     resolution: {integrity: sha512-hcPkSz6D7MiTU/5VBBhK+kxaYDoOdQ6yJRFJ3kS8Nydp+VZXfg1vrpABKPNod8bXMufsVCmiUJVIKFzCzta4uw==}
+
+  '@electric-sql/pglite-pgvector@0.1.2':
+    resolution: {integrity: sha512-8RCjYou0kK41I3dQgDEx5hVdFBQ74CCKR24x78NhtYvbKlP2FQ2pltSExcAfhYA2n90LzuEdJzsaoBNHXj3fcA==}
+    peerDependencies:
+      '@electric-sql/pglite': 0.6.2
 
   '@electric-sql/pglite@0.6.2':
     resolution: {integrity: sha512-YsK+TkngVxQ203VMfHSJYiIYMkHsLVVSRvzxead0DC9EiMePMNUZ701kloy1iPdsUtLXo+UPorguqfC5UKTn2Q==}
@@ -1912,6 +1923,9 @@ packages:
       oxc-resolver:
         optional: true
 
+  edgeparse-wasm@0.2.5:
+    resolution: {integrity: sha512-TPD/NWruDACItEKTvtW5KoG/Sj/w3phbnyLBunOslkZBGjYqKZaAEToSFCMNIiItvfpWhDKd4d203BgS+T6Akw==}
+
   electron-to-chromium@1.5.501:
     resolution: {integrity: sha512-UVcdnFm1UW3UZBBL/Nsi7mLqdxGqUbzW0rO0WsdEqwJr4vnFWrs93MBig2neS0TnQ5MUCwg3y91FhM/+oZE4hg==}
 
@@ -3155,6 +3169,10 @@ snapshots:
 
   '@bufbuild/protobuf@2.17.0': {}
 
+  '@electric-sql/pglite-pgvector@0.1.2(@electric-sql/pglite@0.6.2)':
+    dependencies:
+      '@electric-sql/pglite': 0.6.2
+
   '@electric-sql/pglite@0.6.2': {}
 
   '@emnapi/core@2.0.0-alpha.6':
@@ -4130,6 +4148,8 @@ snapshots:
       domhandler: 6.0.1
 
   dts-resolver@3.0.0: {}
+
+  edgeparse-wasm@0.2.5: {}
 
   electron-to-chromium@1.5.501: {}
 

@@ -11,6 +11,7 @@ import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-e
 import { ChatDbService } from '../../services/chat-db.service';
 import type { ChatThreadSummary } from '../../services/chat-db.types';
 import { ModelManagementService } from '../../services/model-management.service';
+import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
 import type {
   ManagedModelView,
   SummarizerApiLike,
@@ -97,6 +98,7 @@ export class ChatStore implements OnDestroy {
   private readonly responseProvider =
     inject(CHAT_RESPONSE_PROVIDER, { optional: true }) ?? inject(ChatMockProvider);
   private readonly modelManagement = inject(ModelManagementService);
+  private readonly knowledgeBase = inject(KnowledgeBaseService);
   private readonly engineCoordinator = inject(ModelEngineCoordinatorService);
   private readonly chatDb = inject(ChatDbService);
   private readonly router = inject(Router);
@@ -122,6 +124,8 @@ export class ChatStore implements OnDestroy {
   readonly activeThreadId = signal<string | null>(null);
   readonly selectedModelId = signal<string>('');
   readonly reasoningEnabled = signal<boolean>(true);
+  readonly ragEnabled = signal<boolean>(true);
+  readonly hasKnowledgeDocs = computed<boolean>(() => this.knowledgeBase.readyDocumentCount() > 0);
   readonly chatStatus = signal<ChatSubmitStatus>('ready');
   readonly copiedMessageId = signal<string | null>(null);
 
@@ -245,6 +249,10 @@ export class ChatStore implements OnDestroy {
     );
     this.persistThread(currentId);
     void this.engineCoordinator.switchModel(modelId);
+  }
+
+  toggleRag(): void {
+    this.ragEnabled.update((v) => !v);
   }
 
   appendEngineError(message: string, modelId?: string): void {
@@ -636,6 +644,7 @@ export class ChatStore implements OnDestroy {
         prompt,
         model,
         reasoningEnabled: this.reasoningEnabled(),
+        ragEnabled: this.ragEnabled() && this.hasKnowledgeDocs(),
         history,
         attachments,
         attachmentNames: attachments.map((a) => a.filename),

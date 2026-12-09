@@ -2,6 +2,7 @@ import { Component, computed, inject, input, OnInit, output, signal } from '@ang
 import { RouterLink } from '@angular/router';
 import {
   AlertTriangleIcon,
+  BookOpenIcon,
   BrainIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -194,6 +195,26 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                 <span>Reasoning</span>
               </button>
 
+              <button
+                lkPromptInputButton
+                size="sm"
+                data-testid="rag-toggle-button"
+                [disabled]="isInputLocked() || !hasKnowledgeDocs()"
+                [variant]="ragEnabled() && hasKnowledgeDocs() ? 'default' : 'ghost'"
+                [attr.aria-pressed]="ragEnabled() && hasKnowledgeDocs()"
+                [attr.aria-label]="
+                  !hasKnowledgeDocs()
+                    ? 'Knowledge Base empty — upload documents first'
+                    : ragEnabled()
+                      ? 'Disable Knowledge Base context'
+                      : 'Enable Knowledge Base context'
+                "
+                (click)="toggleRag.emit()"
+              >
+                <lucide-icon [img]="BookOpenIcon" class="size-3.5" aria-hidden="true" />
+                <span>Knowledge</span>
+              </button>
+
               <lk-model-selector [(open)]="modelSelectorOpen">
                 <button
                   lkModelSelectorTrigger
@@ -295,6 +316,8 @@ export class ChatPromptInputComponent implements OnInit {
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly selectedModel = input.required<ChatModelOption | null>();
   readonly reasoningEnabled = input<boolean>(true);
+  readonly ragEnabled = input<boolean>(true);
+  readonly hasKnowledgeDocs = input<boolean>(false);
   readonly status = input.required<ChatSubmitStatus>();
   readonly isSwitching = input<boolean>(false);
   readonly switchingMessage = input<string | null>(null);
@@ -305,8 +328,10 @@ export class ChatPromptInputComponent implements OnInit {
   readonly selectSuggestion = output<string>();
   readonly selectModel = output<string>();
   readonly toggleReasoning = output<void>();
+  readonly toggleRag = output<void>();
 
   protected readonly AlertTriangleIcon = AlertTriangleIcon;
+  protected readonly BookOpenIcon = BookOpenIcon;
   protected readonly BrainIcon = BrainIcon;
   protected readonly CheckIcon = CheckIcon;
   protected readonly ChevronDownIcon = ChevronDownIcon;

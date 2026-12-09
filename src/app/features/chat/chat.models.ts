@@ -15,6 +15,12 @@ export interface ChatModelOption {
 export interface ChatSourceLink {
   readonly title: string;
   readonly href: string;
+  readonly citationIndex?: number;
+  readonly documentId?: string;
+  readonly sectionTitle?: string;
+  readonly pageNumber?: number;
+  readonly snippet?: string;
+  readonly score?: number;
 }
 
 export interface ChatAttachmentItem {
@@ -74,6 +80,7 @@ export interface ChatResponseRequest {
   readonly prompt: string;
   readonly model: ChatModelOption;
   readonly reasoningEnabled: boolean;
+  readonly ragEnabled?: boolean;
   readonly webSearch?: boolean;
   readonly history?: readonly ChatMessage[];
   readonly attachments?: readonly ChatAttachmentItem[];

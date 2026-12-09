@@ -6,7 +6,7 @@ import {
   type EmbeddingInput,
   type EmbeddingOptions,
 } from '@litert-lm/core';
-import { resolveLiteRtModelInput } from './litert-model-input.utils';
+import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtEmbeddingWorkerInitPayload {
   readonly modelId: string;
@@ -67,6 +67,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtEmbeddingWorkerR
   try {
     if (type === 'init') {
       await cleanupResources();
+      await ensureLiteRtLmWasmLoaded();
       const modelInput = await resolveLiteRtModelInput(data.payload);
       const primaryBackend = data.payload.preferGpu ? Backend.GPU : Backend.CPU;
       activeEmbeddingEngine = await EmbeddingEngine.create({

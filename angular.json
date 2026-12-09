@@ -22,6 +22,11 @@
               {
                 "glob": "**/*",
                 "input": "public"
+              },
+              {
+                "glob": "**/*",
+                "input": "node_modules/@litert-lm/core/wasm",
+                "output": "litert-lm/wasm"
               }
             ],
             "styles": ["src/styles.css"],

@@ -47,12 +47,33 @@ import {
   LkReasoningTrigger,
 } from '../../../../components/ui/reasoning';
 import {
+  LkInlineCitation,
+  LkInlineCitationCard,
+  LkInlineCitationCardBody,
+  LkInlineCitationCardTrigger,
+  LkInlineCitationCarousel,
+  LkInlineCitationCarouselContent,
+  LkInlineCitationCarouselHeader,
+  LkInlineCitationCarouselIndex,
+  LkInlineCitationCarouselItem,
+  LkInlineCitationCarouselNext,
+  LkInlineCitationCarouselPrev,
+  LkInlineCitationQuote,
+  LkInlineCitationSource,
+  LkInlineCitationText,
+} from '../../../../components/ui/inline-citation';
+import {
   LkSource,
   LkSources,
   LkSourcesContent,
   LkSourcesTrigger,
 } from '../../../../components/ui/sources';
-import type { ChatMessage, ChatModelOption, ChatResponseBranch } from '../../chat.models';
+import type {
+  ChatMessage,
+  ChatModelOption,
+  ChatResponseBranch,
+  ChatSourceLink,
+} from '../../chat.models';
 
 @Component({
   selector: 'app-chat-message-thread',
@@ -71,6 +92,20 @@ import type { ChatMessage, ChatModelOption, ChatResponseBranch } from '../../cha
     LkConversationEmptyState,
     LkConversationScrollButton,
     LkIcon,
+    LkInlineCitation,
+    LkInlineCitationCard,
+    LkInlineCitationCardBody,
+    LkInlineCitationCardTrigger,
+    LkInlineCitationCarousel,
+    LkInlineCitationCarouselContent,
+    LkInlineCitationCarouselHeader,
+    LkInlineCitationCarouselIndex,
+    LkInlineCitationCarouselItem,
+    LkInlineCitationCarouselNext,
+    LkInlineCitationCarouselPrev,
+    LkInlineCitationQuote,
+    LkInlineCitationSource,
+    LkInlineCitationText,
     LkMessage,
     LkMessageAction,
     LkMessageActions,
@@ -252,11 +287,59 @@ import type { ChatMessage, ChatModelOption, ChatResponseBranch } from '../../cha
                             }
 
                             @if (branch.sources.length > 0) {
+                              <div class="mb-3 flex flex-wrap items-center gap-2">
+                                <lk-inline-citation>
+                                  <lk-inline-citation-text class="text-xs font-medium text-muted-foreground">
+                                    Grounded sources
+                                  </lk-inline-citation-text>
+                                  <lk-inline-citation-card #citationCard>
+                                    <button
+                                      lkInlineCitationCardTrigger
+                                      [sources]="citationLabels(branch.sources)"
+                                      [attr.aria-expanded]="citationCard.open()"
+                                      aria-label="View inline citation sources"
+                                      (click)="citationCard.open.set(!citationCard.open())"
+                                    ></button>
+                                    <lk-inline-citation-card-body (keydown.escape)="citationCard.open.set(false)">
+                                      <lk-inline-citation-carousel>
+                                        <lk-inline-citation-carousel-header>
+                                          <button lkInlineCitationCarouselPrev></button>
+                                          <button lkInlineCitationCarouselNext></button>
+                                          <lk-inline-citation-carousel-index />
+                                        </lk-inline-citation-carousel-header>
+                                        <lk-inline-citation-carousel-content>
+                                          @for (source of branch.sources; track source.href) {
+                                            <lk-inline-citation-carousel-item>
+                                              <lk-inline-citation-source
+                                                [title]="source.title"
+                                                [description]="formatCitationMeta(source)"
+                                              />
+                                              @if (source.snippet) {
+                                                <lk-inline-citation-quote>
+                                                  {{ source.snippet }}
+                                                </lk-inline-citation-quote>
+                                              }
+                                            </lk-inline-citation-carousel-item>
+                                          }
+                                        </lk-inline-citation-carousel-content>
+                                      </lk-inline-citation-carousel>
+                                    </lk-inline-citation-card-body>
+                                  </lk-inline-citation-card>
+                                </lk-inline-citation>
+                              </div>
+
                               <lk-sources class="mb-3">
                                 <lk-sources-trigger [count]="branch.sources.length" />
                                 <lk-sources-content>
                                   @for (source of branch.sources; track source.href) {
-                                    <lk-source [href]="source.href" [title]="source.title" />
+                                    <lk-source
+                                      [href]="source.href"
+                                      [title]="
+                                        source.pageNumber
+                                          ? source.title + ' — ' + (source.sectionTitle || 'Section') + ' (p. ' + source.pageNumber + ')'
+                                          : source.title
+                                      "
+                                    />
                                   }
                                 </lk-sources-content>
                               </lk-sources>
@@ -384,6 +467,17 @@ export class ChatMessageThreadComponent {
     if (active) {
       this.copyBranch.emit({ messageId: msg.id, content: active.content });
     }
+  }
+
+  protected citationLabels(sources: readonly ChatSourceLink[]): readonly string[] {
+    return sources.map((s) => (s.pageNumber ? `${s.title} (p. ${s.pageNumber})` : s.title));
+  }
+
+  protected formatCitationMeta(source: ChatSourceLink): string {
+    const parts: string[] = [];
+    if (source.sectionTitle) parts.push(source.sectionTitle);
+    if (source.pageNumber != null) parts.push(`Page ${source.pageNumber}`);
+    return parts.join(' • ');
   }
 
   protected formatBytes(bytes: number): string {

@@ -192,6 +192,8 @@ describe('LiteRtEmbeddingEngineService', () => {
       Backend: { CPU: 2, GPU: 3 },
       InputOverflowStrategy: { CHUNK_AND_AVERAGE: 0, TRUNCATE: 1, ERROR: 2 },
       EmbeddingEngine: { create: createFn },
+      hasGlobalLiteRtLmPromise: () => false,
+      getOrLoadGlobalLiteRtLm: vi.fn().mockResolvedValue(undefined),
     }));
 
     const service = setupService(() => null);

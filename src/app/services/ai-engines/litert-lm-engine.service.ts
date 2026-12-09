@@ -21,7 +21,7 @@ import type {
   LiteRtWorkerResponse,
 } from './litert-lm.worker';
 import { extractTextFromContent, toLiteRtContentParts } from './multimodal.utils';
-import { resolveLiteRtModelInput } from './litert-model-input.utils';
+import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtWorkerLike {
   postMessage(message: LiteRtWorkerRequest): void;
@@ -462,6 +462,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     if (signal?.aborted) {
       throw new DOMException('Engine initialization aborted.', 'AbortError');
     }
+    await ensureLiteRtLmWasmLoaded();
     const modelInput = await resolveLiteRtModelInput({
       modelId: definition.id,
       cacheName: MODEL_CACHE_NAME,

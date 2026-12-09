@@ -69,6 +69,7 @@ export class ModelManagementService {
   readonly isRefreshing = signal<boolean>(false);
 
   private readonly abortControllers = new Map<string, AbortController>();
+  private refreshPromise: Promise<void> | null = null;
   private readonly activeSessions = new Map<
     string,
     LanguageModelSessionLike | SummarizerSessionLike | TranslatorSessionLike
@@ -158,6 +159,18 @@ export class ModelManagementService {
       this.systemProfile.set(INITIAL_SYSTEM_PROFILE);
       return;
     }
+
+    if (this.refreshPromise) {
+      return this.refreshPromise;
+    }
+
+    this.refreshPromise = this.runRefreshStatus().finally(() => {
+      this.refreshPromise = null;
+    });
+    return this.refreshPromise;
+  }
+
+  private async runRefreshStatus(): Promise<void> {
 
     this.isRefreshing.set(true);
     try {

@@ -1,46 +1,47 @@
 # A11y Verification Report (`buddhi-ai`)
 
 ## Validation Context
-- **Feature/Epic:** Real AI Engine Chat, Reasoning Mode, Voice Input, and Error Handling (`003-buddhi-ai-implement`)
+- **Feature/Epic:** Structure-Aware Hybrid RAG, Knowledge Base UI & Inline Citations (`005-structure-aware-hybrid-rag`)
 - **Test Date:** 2026-12-08
-- **Covers interface as of:** Branch `003-buddhi-ai-implement`
+- **Covers interface as of:** Branch `005-structure-aware-hybrid-rag`
 - **Standard version:** 2.5.0
 - **Compliance Status:** CONDITIONAL (automated unit/component checks & static contrast verified; live browser/screen-reader checkpoints pending human QA)
-- **Verification Independence:** fresh-context — *unprimed verification subagent over `buddhi-ai/src/app/features/chat`, `buddhi-ai/src/app/components/ui/bubble/bubble.ts`, `buddhi-ai/src/app/components/ui/reasoning/reasoning.ts`, and `buddhi-ai/src/app/components/ui/prompt-input/prompt-input.ts`*
+- **Verification Independence:** fresh-context — *unprimed verification subagent over `buddhi-ai/src/app/features/knowledge-base/knowledge-base-page.component.ts`, `buddhi-ai/src/app/features/chat/components/chat-sidebar/chat-sidebar.component.ts`, `buddhi-ai/src/app/features/chat/components/chat-prompt-input/chat-prompt-input.component.ts`, `buddhi-ai/src/app/features/chat/components/chat-message-thread/chat-message-thread.component.ts`, and `buddhi-ai/src/app/app.html`*
 - **Static gate (`verify-a11y.py`):** PASS (0 errors) — run on: 2026-12-08
 
 ## 1. Technical Verification (Automated & Semantics)
 - [ ] **Axe-Core / Lighthouse:** Requires live browser session; not run in headless environment.
-- [x] **HTML Semantics:** Native `<button>` controls used for Reasoning toggle, Microphone, Send/Stop, Copy, and Regenerate; `<time>` used for message timestamps; `role="alert"` used on error bubbles.
-- [x] **Heading Hierarchy (H1-H6):** Preserved across chat shell and empty state.
+- [x] **HTML Semantics:** Native `<button>` controls used for Reasoning/Knowledge toggles, Tabs (`button[lkTabsTrigger]`), Delete, Pagination, Send/Stop; native `<input type="file">` nested inside `<label for="kb-file-input">`; native `<table>` with `<thead>` and `<th scope="col">`; `<label for="kb-doc-search">` paired with search input.
+- [x] **Heading Hierarchy (H1-H6):** Preserved across Knowledge Base page, Chat shell, and empty states.
 
 ## 2. Tab Order and Focus Management
-- [x] **Focus Indicator:** `LkReasoningTrigger` uses `focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2` (survives forced-colors); all prompt/thread action buttons preserve focus rings.
-- [x] **Logical Navigation:** Verified DOM order in `ChatPromptInputComponent` places Reasoning toggle in tools and Microphone immediately before Send/Stop.
-- [ ] **Captured Focus (Modals/Overlays):** Requires live keyboard walkthrough in browser.
+- [x] **Focus Indicator:** Nested `<input id="kb-file-input">` inside `<label>` with `focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2`; all buttons preserve visible focus rings.
+- [x] **Logical Navigation:** Knowledge Base nav link placed directly under Models in `ChatSidebarComponent`; Knowledge RAG toggle placed next to Reasoning in `ChatPromptInputComponent`.
+- [x] **Captured Focus (Modals/Overlays):** `LkAlertDialogContent` handles `Escape` dismissal and restores focus to the triggering Delete button (or `#kb-doc-search` fallback); `LkInlineCitationCardTrigger` supports click toggle + `aria-expanded` + `Escape` close alongside keyboard-accessible `LkSources`.
 
 ## 3. Behavior and Task Return
 - [ ] **Screen Reader Test:** Requires live NVDA/VoiceOver + browser session (headless environment).
-- [x] **Voice Control:** Verified by code inspection that visible "Reasoning" button label matches its text/accessible name and icon-only controls (`Microphone`, `Send`/`Stop`, `Copy`, `Regenerate`) expose clear `aria-label` attributes.
+- [x] **Voice Control:** Visible button labels ("Knowledge", "Select Files", "Delete", "Cancel") match accessible names; icon-only Delete button exposes `[attr.aria-label]="'Delete ' + doc.title"`.
 - [x] **Interactive states inventoried:**
-  - Reasoning toggle: `aria-pressed="true"|"false"` — verified in `chat-prompt-input.component.spec.ts`
-  - `LkReasoning` disclosure: `aria-expanded` + `aria-controls` — code-read in `reasoning.ts`
-  - Error bubble: `role="alert"` + `data-variant="destructive"` — verified in `chat-message-thread.component.spec.ts`
-  - Streaming status: `sr-only` `role="status"` + `aria-busy` — code-read in `chat-message-thread.component.ts`
-- [x] **Status Change (`aria-live`):** State transitions announced via `role="status"` without noisy token-level `aria-live`.
-- [x] **Form Filling:** Chat textarea and model selector controls have accessible names and single non-duplicate error alerts (`role="alert"` in `ChatPromptInputComponent`).
+  - Knowledge RAG toggle: `aria-pressed="true"|"false"`
+  - Inline citation trigger: `aria-expanded` + click/hover card + `LkSources` fallback
+  - Pipeline progress & search count: `role="status"` + `aria-live="polite"`
+  - Validation & file errors: `role="alert"` (never combined with `aria-live`)
+  - Sonner toaster (`<lk-toaster />`): `role="status"`, `role="alert"`, `Escape` dismissal
 
 ## 4. Visual Perception and Comprehension
-- [x] **Text & UI Contrast:** Verified via `check_contrast` (standard AA profile):
+- [x] **Text & UI Contrast:** Verified via `buddhi scripts contrast` (standard AA profile):
   | Pair | Foreground | Background | Ratio | Floor | Result |
   | :--- | :--- | :--- | ---: | ---: | :--- |
-  | Destructive bubble text (light) | #991b1b | #e9dadc | 6.14:1 | 4.5:1 | PASS |
-  | Destructive bubble text (dark) | #fecaca | #462a36 | 8.82:1 | 4.5:1 | PASS |
-- [x] **Redundancy:** Error bubbles pair destructive color with `AlertCircleIcon` (`aria-hidden="true"`) and explicit error text.
+  | Primary text (light) | #18181b | #ffffff | 17.72:1 | 4.5:1 | PASS |
+  | Primary text (dark) | #fafafa | #09090b | 19.06:1 | 4.5:1 | PASS |
+  | Destructive alert text (light) | #991b1b | #e9dadc | 6.14:1 | 4.5:1 | PASS |
+  | Destructive alert text (dark) | #fecaca | #462a36 | 8.82:1 | 4.5:1 | PASS |
+- [x] **Redundancy:** Error alerts and file failures pair destructive color with `AlertCircleIcon` (`aria-hidden="true"`) and explicit error descriptions.
 - [ ] **Scale / Zoom:** 200% / 320px reflow requires live browser verification.
 
 ## 5. Time-Based Media and Motion
 N/A — no time-based media.
 
 ## 6. Cognitive Load and Flow
-N/A — single-screen chat workspace without multi-step auth or time limits.
+N/A — single-page two-tab Knowledge Base workflow with persistent background pipeline state.
