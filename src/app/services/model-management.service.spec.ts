@@ -263,4 +263,104 @@ describe('ModelManagementService', () => {
 
     delete (globalThis as Record<string, unknown>)['Translator'];
   });
+
+  it('shows a single Built-in AI entry and passes samplingMode when Experimental Gemma 4 is enabled', async () => {
+    const createMock = vi.fn(async () => ({ destroy: vi.fn() }));
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn(async () => 'downloadable' as const),
+      create: createMock,
+    };
+
+    const settings = TestBed.inject(SettingsService);
+    await settings.setExperimentalGemma4BuiltIn(true);
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    expect(service.builtInModels().map((m) => m.id)).toEqual(['gemini-nano-prompt']);
+    expect(service.builtInModels()[0].estimatedSizeBytes).toBe(2 * 1024 ** 3);
+    expect(service.systemProfile().recommendationReason).toContain('Gemma 4 Experimental');
+
+    await service.downloadModel('gemini-nano-prompt');
+    expect(createMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        samplingMode: 'most-predictable',
+      }),
+    );
+  });
+
+  it('recommends LiteRT-LM Web LLM approach when Built-in AI is unavailable', async () => {
+    delete (globalThis as Record<string, unknown>)['LanguageModel'];
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    expect(service.systemProfile().builtInAiSupported).toBe(false);
+    expect(service.systemProfile().recommendationReason).toContain('LiteRT-LM Web LLM');
+  });
+
+  it('syncs with Chrome background download after cancel and on refreshStatus', async () => {
+    let availabilityState: 'downloadable' | 'downloading' | 'available' = 'downloadable';
+    let progressCb: ((e: DownloadProgressEventLike) => void) | undefined;
+    let resolveSecondCreate!: (s: LanguageModelSessionLike) => void;
+
+    const createMock = vi
+      .fn()
+      .mockImplementationOnce((opts?: { signal?: AbortSignal }) => {
+        availabilityState = 'downloading';
+        return new Promise<LanguageModelSessionLike>((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      })
+      .mockImplementationOnce((opts?: { monitor?: (m: LanguageModelMonitor) => void }) => {
+        opts?.monitor?.({
+          addEventListener: (_type, cb) => {
+            progressCb = cb;
+          },
+        });
+        return new Promise<LanguageModelSessionLike>((resolve) => {
+          resolveSecondCreate = resolve;
+        });
+      });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn(async () => availabilityState),
+      create: createMock,
+    };
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const firstDownload = service.downloadModel('gemini-nano-prompt');
+    service.cancelDownload('gemini-nano-prompt');
+    await firstDownload;
+    await service.refreshStatus();
+
+    // Broker is still downloading in the background while local state is cancelled
+    expect(service.models().find((m) => m.id === 'gemini-nano-prompt')?.status).toBe('downloading');
+    expect(service.models().find((m) => m.id === 'gemini-nano-prompt')?.downloadState.status).toBe(
+      'cancelled',
+    );
+    expect(createMock).toHaveBeenCalledTimes(1);
+
+    // Re-triggering download syncs with the background download
+    const syncedDownload = service.downloadModel('gemini-nano-prompt');
+    const syncedModel = service.models().find((m) => m.id === 'gemini-nano-prompt');
+    expect(syncedModel?.downloadState.status).toBe('downloading');
+    expect(syncedModel?.downloadState.isBackgroundSync).toBe(true);
+
+    expect(progressCb).toBeDefined();
+    progressCb!({ loaded: 0.5, total: 1 } as DownloadProgressEventLike);
+    const midModel = service.models().find((m) => m.id === 'gemini-nano-prompt');
+    expect(midModel?.downloadState.isBackgroundSync).toBe(true);
+    expect(midModel?.downloadState.percentage).toBe(50);
+    expect(midModel?.downloadState.totalBytes).toBe(1_700_000_000);
+
+    availabilityState = 'available';
+    resolveSecondCreate({ destroy: vi.fn() });
+    await syncedDownload;
+
+    expect(service.models().find((m) => m.id === 'gemini-nano-prompt')?.status).toBe('available');
+  });
 });

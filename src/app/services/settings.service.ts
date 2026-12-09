@@ -5,6 +5,7 @@ const SETTINGS_DB_NAME = 'buddhi-ai-settings';
 const SETTINGS_DB_VERSION = 1;
 const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
+const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
 
 /**
  * Persists user configuration (such as the Hugging Face access token) in browser IndexedDB.
@@ -15,6 +16,7 @@ export class SettingsService {
 
   readonly hfToken = signal<string>('');
   readonly hasHfToken = computed(() => this.hfToken().trim().length > 0);
+  readonly experimentalGemma4BuiltIn = signal<boolean>(false);
   readonly isLoaded = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
   readonly error = signal<string | null>(null);
@@ -30,8 +32,12 @@ export class SettingsService {
     }
 
     try {
-      const value = await this.readFromStore<string>(HF_TOKEN_KEY);
-      this.hfToken.set(typeof value === 'string' ? value : '');
+      const [tokenValue, gemma4Value] = await Promise.all([
+        this.readFromStore<string>(HF_TOKEN_KEY),
+        this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
+      ]);
+      this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
+      this.experimentalGemma4BuiltIn.set(gemma4Value === true);
       this.error.set(null);
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to load settings from IndexedDB.');
@@ -66,6 +72,27 @@ export class SettingsService {
 
   async clearHfToken(): Promise<void> {
     await this.saveHfToken('');
+  }
+
+  async setExperimentalGemma4BuiltIn(enabled: boolean): Promise<void> {
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        await this.writeToStore(EXPERIMENTAL_GEMMA4_KEY, enabled);
+      }
+      this.experimentalGemma4BuiltIn.set(enabled);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to save Experimental Gemma 4 setting to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
   }
 
   private hasIndexedDb(): boolean {

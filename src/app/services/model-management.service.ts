@@ -86,28 +86,38 @@ export class ModelManagementService {
     const downloadRecord = this.downloadsMap();
     const profile = this.systemProfile();
 
+    const isGemma4Experimental = this.settings.experimentalGemma4BuiltIn();
+
     return this.catalog().map((model) => {
-      const downloadState = downloadRecord[model.id] ?? INITIAL_DOWNLOAD_STATE(model.id);
-      const baseStatus = statusRecord[model.id] ?? 'unavailable';
+      const effectiveModel =
+        isGemma4Experimental && model.id === 'gemini-nano-prompt'
+          ? { ...model, estimatedSizeBytes: 2 * 1024 ** 3 }
+          : model;
+      const downloadState = downloadRecord[effectiveModel.id] ?? INITIAL_DOWNLOAD_STATE(effectiveModel.id);
+      const baseStatus = statusRecord[effectiveModel.id] ?? 'unavailable';
       const status: ModelAvailabilityStatus =
         downloadState.status === 'downloading' ? 'downloading' : baseStatus;
-      const isSupported = this.isModelSupported(model, profile);
+      const isSupported = this.isModelSupported(effectiveModel, profile);
 
       return {
-        ...model,
+        ...effectiveModel,
         status,
         isSupported,
-        downloadAbility: this.canDownload(model, profile, status),
+        downloadAbility: this.canDownload(effectiveModel, profile, status),
         downloadState,
-        isRecommended: profile.recommendedModelId === model.id,
-        cachedBytes: cachedRecord[model.id],
+        isRecommended: profile.recommendedModelId === effectiveModel.id,
+        cachedBytes: cachedRecord[effectiveModel.id],
       };
     });
   });
 
-  readonly builtInModels = computed<readonly ManagedModelView[]>(() =>
-    this.models().filter((m) => m.sourceType === 'built-in'),
-  );
+  readonly builtInModels = computed<readonly ManagedModelView[]>(() => {
+    const builtIn = this.models().filter((m) => m.sourceType === 'built-in');
+    if (this.settings.experimentalGemma4BuiltIn()) {
+      return builtIn.filter((m) => m.id === 'gemini-nano-prompt');
+    }
+    return builtIn;
+  });
 
   readonly webLlmModels = computed<readonly ManagedModelView[]>(() =>
     this.models().filter((m) => m.sourceType === 'cache-api'),
@@ -245,6 +255,8 @@ export class ModelManagementService {
         recommendedModelId: recommendation.modelId,
         recommendationReason: recommendation.reason,
       });
+
+      this.syncBackgroundBuiltInDownloads(nextStatuses);
     } finally {
       this.isRefreshing.set(false);
     }
@@ -330,6 +342,9 @@ export class ModelManagementService {
       return;
     }
 
+    const isBackgroundDownloading =
+      model.sourceType === 'built-in' && this.statuses()[modelId] === 'downloading';
+
     const controller = new AbortController();
     this.abortControllers.set(modelId, controller);
     this.patchDownloadState(modelId, {
@@ -338,7 +353,8 @@ export class ModelManagementService {
       loadedBytes: 0,
       totalBytes: model.estimatedSizeBytes,
       percentage: 0,
-      indeterminate: false,
+      indeterminate: isBackgroundDownloading,
+      isBackgroundSync: isBackgroundDownloading,
       startedAt: Date.now(),
     });
 
@@ -388,6 +404,24 @@ export class ModelManagementService {
     const controller = this.abortControllers.get(modelId);
     if (controller) {
       controller.abort();
+    }
+    const model = this.catalog().find((m) => m.id === modelId);
+    if (model?.sourceType === 'built-in') {
+      void this.refreshStatus();
+    }
+  }
+
+  private syncBackgroundBuiltInDownloads(nextStatuses: Record<string, ModelAvailabilityStatus>): void {
+    const activeBuiltIn = this.builtInModels();
+    const downloads = this.downloadsMap();
+    for (const model of activeBuiltIn) {
+      if (
+        nextStatuses[model.id] === 'downloading' &&
+        !this.abortControllers.has(model.id) &&
+        downloads[model.id]?.status !== 'cancelled'
+      ) {
+        void this.downloadModel(model.id);
+      }
     }
   }
 
@@ -508,11 +542,20 @@ export class ModelManagementService {
   ): Promise<void> {
     const attachMonitor = (monitor: LanguageModelMonitor) => {
       monitor.addEventListener('downloadprogress', (event: DownloadProgressEventLike) => {
-        this.updateProgress(
-          model.id,
-          event.loaded ?? 0,
-          event.total && event.total > 0 ? event.total : 0,
-        );
+        const rawLoaded = event.loaded ?? 0;
+        const rawTotal = event.total && event.total > 0 ? event.total : 0;
+
+        // Chrome Built-in AI reports downloadprogress as normalized 0..1 when total === 1.
+        if (rawTotal === 1 && rawLoaded >= 0 && rawLoaded <= 1) {
+          const estimatedTotal =
+            this.settings.experimentalGemma4BuiltIn() && model.id === 'gemini-nano-prompt'
+              ? 2 * 1024 ** 3
+              : model.estimatedSizeBytes;
+          this.updateProgress(model.id, Math.round(rawLoaded * estimatedTotal), estimatedTotal);
+          return;
+        }
+
+        this.updateProgress(model.id, rawLoaded, rawTotal);
       });
     };
 
@@ -545,18 +588,39 @@ export class ModelManagementService {
     if (!api) {
       throw new Error('Chrome Prompt API (LanguageModel) is not enabled.');
     }
-    const session = await api.create({
-      expectedInputs: [{ type: 'text', languages: ['en'] }],
-      expectedOutputs: [{ type: 'text', languages: ['en'] }],
+    const baseOptions = {
+      expectedInputs: [{ type: 'text', languages: ['en'] }] as const,
+      expectedOutputs: [{ type: 'text', languages: ['en'] }] as const,
       signal,
       monitor: attachMonitor,
-    });
+    };
+    let session: LanguageModelSessionLike;
+    if (this.settings.experimentalGemma4BuiltIn()) {
+      try {
+        session = await api.create({
+          ...baseOptions,
+          samplingMode: 'most-predictable',
+        });
+      } catch (err) {
+        if (
+          err instanceof TypeError ||
+          (err instanceof DOMException && err.name === 'NotSupportedError')
+        ) {
+          session = await api.create(baseOptions);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      session = await api.create(baseOptions);
+    }
     this.activeSessions.set(model.id, session);
   }
 
   private updateProgress(modelId: string, loaded: number, total: number): void {
     const indeterminate = total <= 0;
     const percentage = indeterminate ? 0 : Math.min(100, Math.round((loaded / total) * 100));
+    const isBackgroundSync = this.downloadsMap()[modelId]?.isBackgroundSync;
     this.patchDownloadState(modelId, {
       modelId,
       status: 'downloading',
@@ -564,6 +628,7 @@ export class ModelManagementService {
       totalBytes: total,
       percentage,
       indeterminate,
+      isBackgroundSync,
     });
   }
 
@@ -587,8 +652,9 @@ export class ModelManagementService {
     ) {
       return {
         modelId: 'gemini-nano-prompt',
-        reason:
-          'Chrome Built-in AI (Gemini Nano) is supported by your browser and hardware with zero app-cache overhead.',
+        reason: this.settings.experimentalGemma4BuiltIn()
+          ? 'Chrome Built-in AI (Gemma 4 Experimental) is supported by your browser and hardware with zero app-cache overhead.'
+          : 'Chrome Built-in AI (Gemini Nano) is supported by your browser and hardware with zero app-cache overhead.',
       };
     }
 
@@ -608,7 +674,7 @@ export class ModelManagementService {
       return {
         modelId: 'litert-gemma-4-e4b-it',
         reason:
-          'WebGPU acceleration and 8+ GB RAM are available; Gemma 4 E4B Instruct (LiteRT-LM) provides the strongest local chat quality.',
+          'Built-in AI is unavailable; use the LiteRT-LM Web LLM approach — Gemma 4 E4B Instruct runs with WebGPU acceleration and 8+ GB RAM.',
       };
     }
 
@@ -621,14 +687,14 @@ export class ModelManagementService {
       return {
         modelId: 'litert-gemma-4-e2b-it',
         reason:
-          'WebGPU acceleration is available; Gemma 4 E2B Instruct (LiteRT-LM) balances local speed and memory usage.',
+          'Built-in AI is unavailable; use the LiteRT-LM Web LLM approach — Gemma 4 E2B Instruct balances WebGPU speed and memory usage.',
       };
     }
 
     return {
       modelId: 'litert-embeddinggemma-2-740m',
       reason:
-        'EmbeddingGemma 2 740M (LiteRT-LM) runs reliably on devices without WebGPU or high memory.',
+        'Built-in AI is unavailable; use the LiteRT-LM Web LLM approach — EmbeddingGemma 2 740M runs reliably without WebGPU or high memory.',
     };
   }
 

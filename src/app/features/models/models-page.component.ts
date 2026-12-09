@@ -39,7 +39,10 @@ function formatBytes(bytes: number | null | undefined): string {
     return '0 B';
   }
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const exp = Math.max(
+    0,
+    Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1),
+  );
   const value = bytes / 1024 ** exp;
   return `${value >= 10 || exp === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[exp]}`;
 }
@@ -251,8 +254,128 @@ function formatBytes(bytes: number | null | undefined): string {
                   <div lkAlertDescription class="text-sm">
                     Your current browser does not expose Chrome Built-in AI APIs
                     (<code>LanguageModel</code>, <code>Summarizer</code>, or
-                    <code>Translator</code>). Built-In models are disabled. Switch to the
-                    <strong>Web LLM</strong> tab to download LiteRT-LM models from Hugging Face.
+                    <code>Translator</code>). Built-In models are disabled. For non-Chrome
+                    browsers, we recommend using the <strong>LiteRT-LM based Web LLM</strong>
+                    approach in the <strong>Web LLM</strong> tab.
+                  </div>
+                </lk-alert>
+              }
+
+              <div
+                class="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-card p-4"
+                data-testid="experimental-gemma4-card"
+              >
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2">
+                    <span id="gemma4-switch-label" class="text-sm font-medium">
+                      Experimental Gemma 4 (Built-in AI)
+                    </span>
+                    <span lkBadge variant="secondary">Experimental</span>
+                  </div>
+                  <p id="gemma4-switch-desc" class="text-xs text-muted-foreground">
+                    Gemini Nano is the default. Toggle on to use Chrome's experimental Gemma 4
+                    Built-in AI backend with Multi-Token Prediction (MTP).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  [attr.aria-checked]="settings.experimentalGemma4BuiltIn()"
+                  aria-labelledby="gemma4-switch-label"
+                  aria-describedby="gemma4-switch-desc"
+                  data-testid="experimental-gemma4-switch"
+                  (click)="toggleExperimentalGemma4()"
+                  class="inline-flex min-h-9 min-w-16 items-center gap-2 rounded-full border border-border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  [class.bg-primary]="settings.experimentalGemma4BuiltIn()"
+                  [class.text-primary-foreground]="settings.experimentalGemma4BuiltIn()"
+                  [class.bg-muted]="!settings.experimentalGemma4BuiltIn()"
+                  [class.text-foreground]="!settings.experimentalGemma4BuiltIn()"
+                >
+                  <span
+                    class="inline-block size-3.5 rounded-full transition-transform"
+                    [class.bg-primary-foreground]="settings.experimentalGemma4BuiltIn()"
+                    [class.bg-foreground]="!settings.experimentalGemma4BuiltIn()"
+                    [class.translate-x-0.5]="settings.experimentalGemma4BuiltIn()"
+                  ></span>
+                  <span>{{ settings.experimentalGemma4BuiltIn() ? 'On' : 'Off' }}</span>
+                </button>
+              </div>
+
+              @if (settings.experimentalGemma4BuiltIn()) {
+                <lk-alert variant="default" data-testid="gemma4-flags-alert">
+                  <lk-icon [icon]="SparklesIcon" class="size-4" />
+                  <div lkAlertTitle>Enable Chrome flags for Experimental Gemma 4</div>
+                  <div lkAlertDescription class="mt-2 space-y-2 text-sm">
+                    <p>
+                      To run experimental Gemma 4 with Chrome Built-in AI, enable both flags below,
+                      relaunch Chrome, and then click <strong>Download</strong> on the Built-in AI
+                      card:
+                    </p>
+                    <ol class="list-decimal space-y-1.5 pl-5">
+                      <li class="flex flex-wrap items-center gap-2">
+                        <span>Open</span>
+                        <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+                          chrome://flags/#gemma4-for-built-in-ai
+                        </code>
+                        <span>and set it to <strong>Enabled</strong>.</span>
+                        <button
+                          lkButton
+                          variant="ghost"
+                          size="sm"
+                          type="button"
+                          class="h-6 px-2 text-xs"
+                          aria-label="Copy Gemma 4 Built-in AI flag URL"
+                          (click)="copySnippet('chrome://flags/#gemma4-for-built-in-ai')"
+                        >
+                          <lk-icon
+                            [icon]="copiedSnippet() === 'chrome://flags/#gemma4-for-built-in-ai' ? CheckIcon : CopyIcon"
+                            class="size-3.5"
+                          />
+                          <span>
+                            {{
+                              copiedSnippet() === 'chrome://flags/#gemma4-for-built-in-ai'
+                                ? 'Copied'
+                                : 'Copy'
+                            }}
+                          </span>
+                        </button>
+                      </li>
+                      <li class="flex flex-wrap items-center gap-2">
+                        <span>Open</span>
+                        <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+                          chrome://flags/#built-in-ai-mtp
+                        </code>
+                        <span>
+                          and set it to <strong>Enabled</strong> (enables Multi-Token Prediction
+                          speculative decoding with <code>samplingMode: "most-predictable"</code>).
+                        </span>
+                        <button
+                          lkButton
+                          variant="ghost"
+                          size="sm"
+                          type="button"
+                          class="h-6 px-2 text-xs"
+                          aria-label="Copy Built-in AI MTP flag URL"
+                          (click)="copySnippet('chrome://flags/#built-in-ai-mtp')"
+                        >
+                          <lk-icon
+                            [icon]="copiedSnippet() === 'chrome://flags/#built-in-ai-mtp' ? CheckIcon : CopyIcon"
+                            class="size-3.5"
+                          />
+                          <span>
+                            {{
+                              copiedSnippet() === 'chrome://flags/#built-in-ai-mtp'
+                                ? 'Copied'
+                                : 'Copy'
+                            }}
+                          </span>
+                        </button>
+                      </li>
+                      <li>
+                        <strong>Relaunch / reload Chrome</strong>, then return here and click
+                        <strong>Download</strong> below to start downloading the model.
+                      </li>
+                    </ol>
                   </div>
                 </lk-alert>
               }
@@ -304,7 +427,7 @@ function formatBytes(bytes: number | null | undefined): string {
               <div lkCardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div class="space-y-1">
-                    <h3 lkCardTitle class="text-base">{{ model.name }}</h3>
+                    <h3 lkCardTitle class="text-base">{{ displayModelName(model) }}</h3>
                     <p class="text-xs text-muted-foreground">
                       {{ model.huggingfaceRepo ? model.huggingfaceRepo : model.provider }}
                     </p>
@@ -325,7 +448,7 @@ function formatBytes(bytes: number | null | undefined): string {
                     </span>
                   </div>
                 </div>
-                <p lkCardDescription class="pt-1">{{ model.description }}</p>
+                <p lkCardDescription class="pt-1">{{ displayModelDescription(model) }}</p>
               </div>
 
               <div lkCardContent class="space-y-3">
@@ -346,7 +469,7 @@ function formatBytes(bytes: number | null | undefined): string {
                   }
                 </div>
 
-                @if (model.downloadState.status === 'downloading') {
+                @if (model.downloadState.status === 'downloading' && !model.downloadState.isBackgroundSync) {
                   <div class="space-y-1.5" [attr.data-testid]="'progress-container-' + model.id">
                     <div class="flex items-center justify-between text-xs">
                       <span class="font-medium">
@@ -368,6 +491,19 @@ function formatBytes(bytes: number | null | undefined): string {
                       [attr.aria-label]="model.name + ' download progress'"
                     />
                   </div>
+                } @else if (model.downloadState.status === 'downloading' && model.downloadState.isBackgroundSync) {
+                  <div class="flex items-center gap-2" [attr.data-testid]="'bg-sync-chip-' + model.id">
+                    <span lkBadge variant="outline">
+                      Downloading in background — syncing…
+                    </span>
+                  </div>
+                }
+
+                @if (model.status === 'downloading' && model.downloadState.status !== 'downloading') {
+                  <p class="text-xs text-muted-foreground" [attr.data-testid]="'bg-download-note-' + model.id">
+                    Chrome is downloading this model in the background. Click
+                    <strong>Sync Download</strong> to track progress.
+                  </p>
                 }
 
                 @if (model.downloadState.status === 'error' && model.downloadState.errorMessage) {
@@ -415,7 +551,15 @@ function formatBytes(bytes: number | null | undefined): string {
                     (click)="startDownload(model)"
                   >
                     <lk-icon [icon]="DownloadIcon" class="size-4" />
-                    <span>{{ model.isSupported ? 'Download' : 'Not supported' }}</span>
+                    <span>
+                      {{
+                        !model.isSupported
+                          ? 'Not supported'
+                          : model.status === 'downloading'
+                            ? 'Sync Download'
+                            : 'Download'
+                      }}
+                    </span>
                   </button>
                 } @else if (model.sourceType === 'cache-api') {
                   <button
@@ -469,7 +613,8 @@ export class ModelsPageComponent implements OnInit {
   protected readonly recommendedModelName = computed(() => {
     const id = this.profile().recommendedModelId;
     if (!id) return null;
-    return this.modelService.models().find((m) => m.id === id)?.name ?? null;
+    const model = this.modelService.models().find((m) => m.id === id);
+    return model ? this.displayModelName(model) : null;
   });
 
   protected readonly AlertIcon = AlertTriangle;
@@ -494,6 +639,30 @@ export class ModelsPageComponent implements OnInit {
   protected async refresh(): Promise<void> {
     await this.modelService.refreshStatus();
     this.liveAnnouncement.set('Model availability status refreshed.');
+  }
+
+  protected async toggleExperimentalGemma4(): Promise<void> {
+    const next = !this.settings.experimentalGemma4BuiltIn();
+    await this.settings.setExperimentalGemma4BuiltIn(next);
+    this.liveAnnouncement.set(
+      next
+        ? 'Experimental Gemma 4 for Built-in AI enabled. Follow the Chrome flag instructions before downloading.'
+        : 'Experimental Gemma 4 for Built-in AI disabled. Defaulting to Gemini Nano.',
+    );
+  }
+
+  protected displayModelName(model: ManagedModelView): string {
+    if (model.sourceType === 'built-in' && this.settings.experimentalGemma4BuiltIn()) {
+      return 'Chrome Built-in AI (Gemma 4 Experimental)';
+    }
+    return model.name;
+  }
+
+  protected displayModelDescription(model: ManagedModelView): string {
+    if (model.sourceType === 'built-in' && this.settings.experimentalGemma4BuiltIn()) {
+      return 'Experimental on-device Gemma 4 model managed by Chrome Built-in AI with Multi-Token Prediction (MTP) speculative decoding.';
+    }
+    return model.description;
   }
 
   protected async startDownload(model: ManagedModelView): Promise<void> {

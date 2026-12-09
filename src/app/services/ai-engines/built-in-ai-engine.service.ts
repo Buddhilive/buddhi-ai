@@ -2,6 +2,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, PLATFORM_ID, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 import type { LanguageModelApiLike, LanguageModelSessionLike } from '../model-management.types';
+import { SettingsService } from '../settings.service';
 import type {
   EngineCallOptions,
   EngineErrorEvent,
@@ -68,6 +69,7 @@ interface PromptApiCreateOptions {
   readonly initialPrompts?: readonly PromptApiMessage[];
   readonly thinking?: { readonly effort?: 'none' | 'low' | 'medium' | 'high' };
   readonly thinkingEffort?: 'none' | 'low' | 'medium' | 'high';
+  readonly samplingMode?: 'most-predictable' | 'default';
   readonly temperature?: number;
   readonly topK?: number;
   readonly signal?: AbortSignal;
@@ -81,6 +83,7 @@ type PromptApiGlobal = Omit<LanguageModelApiLike, 'create'> & {
 export class BuiltInAiEngineService implements ModelInferenceEngine {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly destroyRef = inject(DestroyRef);
+  private readonly settings = inject(SettingsService);
 
   readonly engineId = 'built-in-ai' as const;
   readonly status = signal<EngineLifecycleStatus>('idle');
@@ -145,7 +148,7 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       }
 
       this.destroySession();
-      this.baseSession = await api.create({
+      this.baseSession = await this.createSessionWithSamplingFallback(api, {
         expectedInputs: [{ type: 'text', languages: ['en'] }],
         expectedOutputs: [{ type: 'text', languages: ['en'] }],
         signal,
@@ -335,21 +338,28 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     params: {
       readonly expectedInputs: readonly { type: string; languages?: readonly string[] }[];
       readonly initialPrompts?: readonly PromptApiMessage[];
-      readonly temperature?: number;
+      readonly samplingMode?: 'most-predictable' | 'default';
+  readonly temperature?: number;
       readonly signal?: AbortSignal;
       readonly thinkingEnabled: boolean;
     },
   ): Promise<PromptApiSession> {
     const baseOptions: PromptApiCreateOptions = {
       expectedInputs: params.expectedInputs,
+      expectedOutputs: [{ type: 'text', languages: ['en'] }],
       initialPrompts: params.initialPrompts,
       temperature: params.temperature,
       signal: params.signal,
     };
 
+    const samplingOptions = this.settings.experimentalGemma4BuiltIn()
+      ? ({ samplingMode: 'most-predictable' } as const)
+      : {};
+
     const effort = params.thinkingEnabled ? 'medium' : 'none';
     const thinkingOptions: PromptApiCreateOptions = {
       ...baseOptions,
+      ...samplingOptions,
       thinking: { effort },
       thinkingEffort: effort,
       expectedOutputs: [{ type: 'text', languages: ['en'] }],
@@ -364,13 +374,42 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
         (err instanceof DOMException && err.name === 'NotSupportedError')
       ) {
         console.warn(
-          '[BuiltInAiEngine] Native thinking options rejected by browser; falling back to standard Prompt API session.',
+          '[BuiltInAiEngine] Native thinking/sampling options rejected by browser; falling back to standard Prompt API session.',
           err,
         );
-        return await api.create({
+        return await this.createSessionWithSamplingFallback(api, {
           ...baseOptions,
           expectedOutputs: [{ type: 'text', languages: ['en'] }],
         });
+      }
+      throw err;
+    }
+  }
+
+  private async createSessionWithSamplingFallback(
+    api: PromptApiGlobal,
+    options: PromptApiCreateOptions,
+  ): Promise<PromptApiSession> {
+    if (!this.settings.experimentalGemma4BuiltIn()) {
+      return await api.create(options);
+    }
+
+    try {
+      return await api.create({
+        ...options,
+        samplingMode: 'most-predictable',
+      });
+    } catch (err) {
+      if (this.isAbortError(err)) throw err;
+      if (
+        err instanceof TypeError ||
+        (err instanceof DOMException && err.name === 'NotSupportedError')
+      ) {
+        console.warn(
+          '[BuiltInAiEngine] samplingMode rejected by browser; falling back to default Prompt API sampling.',
+          err,
+        );
+        return await api.create(options);
       }
       throw err;
     }

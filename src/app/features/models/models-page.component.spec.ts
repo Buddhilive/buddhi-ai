@@ -4,6 +4,7 @@ import { App } from '../../app';
 import { routes } from '../../app.routes';
 import { LkSidebarService } from '../../services/sidebar.service';
 import { ModelManagementService } from '../../services/model-management.service';
+import { SettingsService } from '../../services/settings.service';
 import type {
   DownloadProgressEventLike,
   LanguageModelApiLike,
@@ -144,7 +145,9 @@ describe('ModelsPageComponent', () => {
     expect(webLlmTab).toBeTruthy();
 
     expect(el.querySelector('[data-testid="built-in-not-supported-badge"]')).toBeTruthy();
-    expect(el.querySelector('[data-testid="built-in-unsupported-alert"]')).toBeTruthy();
+    const unsupportedAlert = el.querySelector('[data-testid="built-in-unsupported-alert"]');
+    expect(unsupportedAlert).toBeTruthy();
+    expect(unsupportedAlert?.textContent).toContain('LiteRT-LM based Web LLM');
     expect(el.querySelector('[data-testid="model-card-gemini-nano-translator"]')).toBeTruthy();
     const promptDownloadBtn = el.querySelector(
       '[data-testid="download-btn-gemini-nano-prompt"]',
@@ -164,5 +167,82 @@ describe('ModelsPageComponent', () => {
     expect(el.querySelector('[data-testid="model-card-litert-gemma-4-e4b-it"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="model-card-litert-gemma-4-e2b-it"]')).toBeTruthy();
     expect(el.querySelector('[data-testid="model-card-litert-embeddinggemma-2-740m"]')).toBeTruthy();
+  });
+
+  it('toggles Experimental Gemma 4 mode, displays Chrome flag docs, and shows a single Built-in AI card', async () => {
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn(async () => 'downloadable' as const),
+      create: vi.fn(async () => ({ destroy: vi.fn() })),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [ModelsPageComponent],
+      providers: [LkSidebarService, provideRouter(routes)],
+    }).compileComponents();
+
+    const modelService = TestBed.inject(ModelManagementService);
+    const fixture = TestBed.createComponent(ModelsPageComponent);
+    fixture.detectChanges();
+    await modelService.refreshStatus();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="gemma4-flags-alert"]')).toBeFalsy();
+    expect(el.querySelector('[data-testid="model-card-gemini-nano-summarizer"]')).toBeTruthy();
+
+    const gemma4Switch = el.querySelector(
+      '[data-testid="experimental-gemma4-switch"]',
+    ) as HTMLButtonElement;
+    expect(gemma4Switch.getAttribute('aria-checked')).toBe('false');
+
+    gemma4Switch.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const settings = TestBed.inject(SettingsService);
+    expect(settings.experimentalGemma4BuiltIn()).toBe(true);
+    expect(gemma4Switch.getAttribute('aria-checked')).toBe('true');
+
+    const flagsAlert = el.querySelector('[data-testid="gemma4-flags-alert"]');
+    expect(flagsAlert).toBeTruthy();
+    expect(flagsAlert?.textContent).toContain('chrome://flags/#gemma4-for-built-in-ai');
+    expect(flagsAlert?.textContent).toContain('chrome://flags/#built-in-ai-mtp');
+
+    expect(el.querySelector('[data-testid="model-card-gemini-nano-summarizer"]')).toBeFalsy();
+    const promptCard = el.querySelector('[data-testid="model-card-gemini-nano-prompt"]');
+    expect(promptCard?.textContent).toContain('Chrome Built-in AI (Gemma 4 Experimental)');
+  });
+
+  it('shows status chip instead of progress bar when syncing an active background download', async () => {
+    let resolveCreate!: (val: LanguageModelSessionLike) => void;
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn(async () => 'downloading' as const),
+      create: vi.fn(
+        () =>
+          new Promise<LanguageModelSessionLike>((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [ModelsPageComponent],
+      providers: [LkSidebarService, provideRouter(routes)],
+    }).compileComponents();
+
+    const modelService = TestBed.inject(ModelManagementService);
+    const fixture = TestBed.createComponent(ModelsPageComponent);
+    fixture.detectChanges();
+    await modelService.refreshStatus();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="bg-sync-chip-gemini-nano-prompt"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="progress-container-gemini-nano-prompt"]')).toBeFalsy();
+
+    resolveCreate({ destroy: vi.fn() });
+    await fixture.whenStable();
   });
 });

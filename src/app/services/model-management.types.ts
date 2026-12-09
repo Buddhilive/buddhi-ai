@@ -31,6 +31,7 @@ export interface ModelDownloadState {
   readonly totalBytes: number;
   readonly percentage: number;
   readonly indeterminate: boolean;
+  readonly isBackgroundSync?: boolean;
   readonly errorMessage?: string;
   readonly startedAt?: number;
 }
@@ -88,6 +89,7 @@ export interface LanguageModelSessionLike {
 export interface LanguageModelCreateOptions {
   readonly expectedInputs?: readonly { type: string; languages?: readonly string[] }[];
   readonly expectedOutputs?: readonly { type: string; languages?: readonly string[] }[];
+  readonly samplingMode?: 'most-predictable' | 'default';
   readonly signal?: AbortSignal;
   readonly monitor?: (monitor: LanguageModelMonitor) => void;
 }

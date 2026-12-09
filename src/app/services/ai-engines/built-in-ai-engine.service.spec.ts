@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import type { EngineErrorEvent } from './ai-engine.types';
 import { BuiltInAiEngineService } from './built-in-ai-engine.service';
+import { SettingsService } from '../settings.service';
 
 describe('BuiltInAiEngineService', () => {
   const originalLanguageModel = (globalThis as Record<string, unknown>)['LanguageModel'];
@@ -314,5 +315,42 @@ describe('BuiltInAiEngineService', () => {
     );
     expect(response.choices[0].message.reasoning).toBe('Analyzing constraints...');
     expect(response.choices[0].message.content).toBe('Done.');
+  });
+
+  it('passes samplingMode: most-predictable when Experimental Gemma 4 is enabled and falls back if unsupported', async () => {
+    const createMock = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('Unsupported samplingMode', 'NotSupportedError'))
+      .mockResolvedValue({
+        promptStreaming: () =>
+          new ReadableStream<string>({
+            start(controller) {
+              controller.enqueue('Gemma 4 response');
+              controller.close();
+            },
+          }),
+        destroy: vi.fn(),
+      });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: createMock,
+    };
+
+    const service = setupService();
+    const settings = TestBed.inject(SettingsService);
+    await settings.setExperimentalGemma4BuiltIn(true);
+
+    await service.initialize('gemini-nano-prompt');
+
+    expect(createMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ samplingMode: 'most-predictable' }),
+    );
+    expect(createMock).toHaveBeenNthCalledWith(
+      2,
+      expect.not.objectContaining({ samplingMode: 'most-predictable' }),
+    );
+    expect(service.status()).toBe('ready');
   });
 });
