@@ -229,8 +229,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                   size="icon-sm"
                   data-testid="reasoning-toggle-button"
                   [disabled]="isInputLocked()"
-                  [variant]="reasoningEnabled() ? 'default' : 'ghost'"
-                  [attr.aria-pressed]="reasoningEnabled()"
+                  [pressed]="reasoningEnabled()"
                   [attr.aria-label]="
                     reasoningEnabled() ? 'Disable reasoning mode' : 'Enable reasoning mode'
                   "
@@ -254,12 +253,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                     size="icon-sm"
                     data-testid="rag-toggle-button"
                     [disabled]="isInputLocked() || !hasActiveEmbeddingModel() || !hasKnowledgeDocs()"
-                    [variant]="
-                      ragEnabled() && hasActiveEmbeddingModel() && hasKnowledgeDocs()
-                        ? 'default'
-                        : 'ghost'
-                    "
-                    [attr.aria-pressed]="
+                    [pressed]="
                       ragEnabled() && hasActiveEmbeddingModel() && hasKnowledgeDocs()
                     "
                     [attr.aria-label]="ragTooltipText()"
