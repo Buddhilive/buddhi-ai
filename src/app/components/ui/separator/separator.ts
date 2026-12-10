@@ -25,7 +25,8 @@ export class LkSeparator {
 
   protected readonly hostClasses = computed(() =>
     cn(
-      'block shrink-0 bg-border data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-px',
+      'block shrink-0 bg-border',
+      this.orientation() === 'horizontal' ? 'h-px w-full' : 'h-full w-px',
       this.class(),
     ),
   );

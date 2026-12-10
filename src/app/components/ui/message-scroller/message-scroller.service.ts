@@ -87,7 +87,6 @@ export class LkMessageScrollerController {
   private itemCount = 0;
   private lastScrollTop = 0;
   private streamingTurnEl: HTMLElement | null = null;
-  private anchorTargetTop: number | null = null;
   private pendingScrollToMessage: {
     id: string;
     options?: MessageScrollerScrollOptions;
@@ -177,7 +176,6 @@ export class LkMessageScrollerController {
     if (!this.isBrowser || !this.viewportEl) return;
 
     const behavior = this.resolveBehavior(options.behavior);
-    this.anchorTargetTop = null;
     this.mode = behavior === 'smooth' ? 'settling-jump' : this.autoScroll() ? 'following-bottom' : 'free-scrolling';
     this.setTailSpacerHeight(0);
     const maxTop = getMaxScrollTop(this.viewportEl);
@@ -188,7 +186,6 @@ export class LkMessageScrollerController {
     if (!this.isBrowser || !this.viewportEl) return;
 
     const behavior = this.resolveBehavior(options.behavior);
-    this.anchorTargetTop = null;
     this.mode = behavior === 'smooth' ? 'settling-jump' : 'free-scrolling';
     this.scrollToPosition(0, { behavior, autoscrolling: behavior === 'smooth' });
   }
@@ -215,7 +212,6 @@ export class LkMessageScrollerController {
       viewport: this.viewportEl,
     });
 
-    this.anchorTargetTop = null;
     this.mode = behavior === 'smooth' ? 'settling-jump' : 'free-scrolling';
     this.scrollToPosition(targetTop, { behavior, autoscrolling: behavior === 'smooth' });
   }
@@ -302,11 +298,6 @@ export class LkMessageScrollerController {
     }
 
     this.defaultScrollApplied = true;
-    for (const item of items) {
-      if (item.dataset['scrollAnchor'] === 'true') {
-        this.handledScrollAnchors.add(item);
-      }
-    }
     const pos = this.defaultScrollPosition();
 
     if (pos === 'start') {
@@ -382,12 +373,6 @@ export class LkMessageScrollerController {
         this.reanchorToMessage(newAnchor);
         return;
       }
-    } else {
-      for (const item of items) {
-        if (item.dataset['scrollAnchor'] === 'true') {
-          this.handledScrollAnchors.add(item);
-        }
-      }
     }
 
     this.handleContentOrViewportChange();
@@ -437,46 +422,23 @@ export class LkMessageScrollerController {
       viewport: this.viewportEl,
     });
 
-    this.anchorTargetTop = targetTop;
     this.setTailSpacerHeight(neededSpacer);
     this.scrollToPosition(targetTop, { behavior: 'smooth', autoscrolling: true });
   }
 
   private drainReleasedSpacer(): void {
-    if (!this.viewportEl || !this.contentEl) return;
-
-    if (
-      this.anchorTargetTop !== null &&
-      this.viewportEl.scrollTop >= this.anchorTargetTop - SCROLL_POSITION_EPSILON
-    ) {
-      this.anchorTargetTop = null;
-    }
-
-    if (this.spacerHeight <= 0) {
-      if (this.autoScroll() && this.anchorTargetTop === null) {
-        this.mode = 'following-bottom';
-        this.scrollToPosition(getMaxScrollTop(this.viewportEl), { behavior: 'auto' });
-      }
-      return;
-    }
-
-    const effectiveScrollTop = Math.max(
-      this.viewportEl.scrollTop,
-      this.anchorTargetTop ?? 0,
-    );
+    if (!this.viewportEl || !this.contentEl || this.spacerHeight <= 0) return;
 
     const needed = getTailSpacerHeight({
       content: this.contentEl,
-      scrollTop: effectiveScrollTop,
+      scrollTop: this.viewportEl.scrollTop,
       spacer: this.spacerEl,
       viewport: this.viewportEl,
     });
 
     this.setTailSpacerHeight(needed);
     if (needed <= 0 && this.autoScroll()) {
-      this.anchorTargetTop = null;
       this.mode = 'following-bottom';
-      this.scrollToPosition(getMaxScrollTop(this.viewportEl), { behavior: 'auto' });
     }
   }
 
@@ -509,7 +471,6 @@ export class LkMessageScrollerController {
   }
 
   private releaseAutoFollowOnUserIntent(): void {
-    this.anchorTargetTop = null;
     if (this.mode === 'following-bottom' || this.mode === 'anchored-to-message' || this.mode === 'settling-jump') {
       this.mode = 'free-scrolling';
       this.setAutoScrollingState(false);

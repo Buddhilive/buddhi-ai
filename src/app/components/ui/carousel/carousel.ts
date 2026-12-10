@@ -14,7 +14,7 @@ import {
   PLATFORM_ID,
   signal,
 } from '@angular/core';
-import { ArrowLeft, ArrowRight, LucideAngularModule } from 'lucide-angular';
+import { LucideArrowLeft, LucideArrowRight } from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 
 export type CarouselOrientation = 'horizontal' | 'vertical';
@@ -128,7 +128,7 @@ export class LkCarouselContent {
 
 @Component({
   selector: 'button[lkCarouselPrevious]',
-  imports: [LucideAngularModule],
+  imports: [LucideArrowLeft],
   host: {
     'data-slot': 'carousel-previous',
     type: 'button',
@@ -138,14 +138,13 @@ export class LkCarouselContent {
     '(click)': 'ctx.scrollPrev()',
   },
   template: `
-    <lucide-icon [img]="arrowLeftIcon" class="size-4" aria-hidden="true" />
+    <svg lucideArrowLeft class="size-4" aria-hidden="true" />
     <span class="sr-only">Previous slide</span>
   `,
 })
 export class LkCarouselPrevious {
   protected readonly ctx = inject(LK_CAROUSEL_CONTEXT);
   readonly class = input<string>('');
-  protected readonly arrowLeftIcon = ArrowLeft;
 
   protected readonly hostClass = computed(() =>
     cn(
@@ -160,7 +159,7 @@ export class LkCarouselPrevious {
 
 @Component({
   selector: 'button[lkCarouselNext]',
-  imports: [LucideAngularModule],
+  imports: [LucideArrowRight],
   host: {
     'data-slot': 'carousel-next',
     type: 'button',
@@ -170,14 +169,13 @@ export class LkCarouselPrevious {
     '(click)': 'ctx.scrollNext()',
   },
   template: `
-    <lucide-icon [img]="arrowRightIcon" class="size-4" aria-hidden="true" />
+    <svg lucideArrowRight class="size-4" aria-hidden="true" />
     <span class="sr-only">Next slide</span>
   `,
 })
 export class LkCarouselNext {
   protected readonly ctx = inject(LK_CAROUSEL_CONTEXT);
   readonly class = input<string>('');
-  protected readonly arrowRightIcon = ArrowRight;
 
   protected readonly hostClass = computed(() =>
     cn(

@@ -1,14 +1,14 @@
 import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import {
-  AlertCircle,
-  CheckCircle2,
-  Database,
-  FileText,
-  Loader2,
-  Search,
-  Trash2,
-  UploadCloud,
-} from 'lucide-angular';
+  LucideAlertCircle,
+  LucideCheckCircle2,
+  LucideDatabase,
+  LucideFileText,
+  LucideLoader2,
+  LucideSearch,
+  LucideTrash2,
+  LucideUploadCloud,
+} from '@lucide/angular';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../components/ui/alert';
 import {
   LkAlertDialog,
@@ -474,14 +474,14 @@ export class KnowledgeBasePageComponent implements OnInit {
       : `Ingestion finished: ${job.overallProgress}% complete.`;
   });
 
-  protected readonly AlertCircleIcon = AlertCircle;
-  protected readonly CheckCircle2Icon = CheckCircle2;
-  protected readonly DatabaseIcon = Database;
-  protected readonly FileTextIcon = FileText;
-  protected readonly Loader2Icon = Loader2;
-  protected readonly SearchIcon = Search;
-  protected readonly Trash2Icon = Trash2;
-  protected readonly UploadCloudIcon = UploadCloud;
+  protected readonly AlertCircleIcon = LucideAlertCircle;
+  protected readonly CheckCircle2Icon = LucideCheckCircle2;
+  protected readonly DatabaseIcon = LucideDatabase;
+  protected readonly FileTextIcon = LucideFileText;
+  protected readonly Loader2Icon = LucideLoader2;
+  protected readonly SearchIcon = LucideSearch;
+  protected readonly Trash2Icon = LucideTrash2;
+  protected readonly UploadCloudIcon = LucideUploadCloud;
 
   constructor() {
     this.destroyRef.onDestroy(() => {

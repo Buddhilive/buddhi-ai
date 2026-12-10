@@ -1,12 +1,12 @@
 import { Component, computed, input, output } from '@angular/core';
 import {
-  AlertCircleIcon,
-  CheckIcon,
-  CopyIcon,
-  FileTextIcon,
-  LucideAngularModule,
-  RefreshCwIcon,
-} from 'lucide-angular';
+  LucideAlertCircle,
+  LucideCheck,
+  LucideCopy,
+  LucideDynamicIcon,
+  LucideFileText,
+  LucideRefreshCw,
+} from '@lucide/angular';
 import {
   LkAttachment,
   LkAttachmentContent,
@@ -65,7 +65,9 @@ import type {
 @Component({
   selector: 'app-chat-message-thread',
   imports: [
-    LucideAngularModule,
+    LucideAlertCircle,
+    LucideDynamicIcon,
+    LucideRefreshCw,
     LkAttachment,
     LkAttachmentContent,
     LkAttachmentDescription,
@@ -186,8 +188,8 @@ import type {
                       data-testid="engine-error-bubble"
                     >
                       <lk-bubble-content class="flex items-start gap-2 px-3.5 py-2">
-                        <lucide-icon
-                          [img]="AlertCircleIcon"
+                        <svg
+                          lucideAlertCircle
                           class="mt-0.5 size-4 shrink-0"
                           aria-hidden="true"
                         />
@@ -205,8 +207,8 @@ import type {
                             [disabled]="isStreaming() || isSwitching()"
                             (click)="regenerate.emit(msg.id)"
                           >
-                            <lucide-icon
-                              [img]="RefreshCwIcon"
+                            <svg
+                              lucideRefreshCw
                               class="size-3.5"
                               aria-hidden="true"
                             />
@@ -351,7 +353,6 @@ import type {
 
                             <lk-message-response
                               [content]="branch.content"
-                              [sources]="branch.sources"
                               [streaming]="!!branch.isStreaming"
                             />
                           </lk-message-branch-item>
@@ -372,8 +373,8 @@ import type {
                             [label]="'Copy response ' + (idx + 1)"
                             (click)="onCopyActiveBranch(msg)"
                           >
-                            <lucide-icon
-                              [img]="copiedMessageId() === msg.id ? CheckIcon : CopyIcon"
+                            <svg
+                              [lucideIcon]="copiedMessageId() === msg.id ? CheckIcon : CopyIcon"
                               class="size-3.5"
                               aria-hidden="true"
                             />
@@ -387,8 +388,8 @@ import type {
                               [disabled]="isStreaming() || isSwitching()"
                               (click)="regenerate.emit(msg.id)"
                             >
-                              <lucide-icon
-                                [img]="RefreshCwIcon"
+                              <svg
+                                lucideRefreshCw
                                 class="size-3.5"
                                 aria-hidden="true"
                               />
@@ -420,11 +421,9 @@ export class ChatMessageThreadComponent {
   readonly copyBranch = output<{ messageId: string; content: string }>();
   readonly regenerate = output<string>();
 
-  protected readonly AlertCircleIcon = AlertCircleIcon;
-  protected readonly CheckIcon = CheckIcon;
-  protected readonly CopyIcon = CopyIcon;
-  protected readonly FileTextIcon = FileTextIcon;
-  protected readonly RefreshCwIcon = RefreshCwIcon;
+  protected readonly CheckIcon = LucideCheck;
+  protected readonly CopyIcon = LucideCopy;
+  protected readonly FileTextIcon = LucideFileText;
 
   protected readonly streamAnnouncement = computed(() => {
     if (this.isStreaming()) return 'Generating response';
@@ -443,12 +442,12 @@ export class ChatMessageThreadComponent {
     if (!branch) return false;
     return Boolean(
       branch.content ||
-        branch.reasoning ||
-        branch.isPending ||
-        (branch.steps && branch.steps.length > 0) ||
-        branch.isStreaming ||
-        branch.isReasoningStreaming ||
-        branch.tokensGenerated != null,
+      branch.reasoning ||
+      branch.isPending ||
+      (branch.steps && branch.steps.length > 0) ||
+      branch.isStreaming ||
+      branch.isReasoningStreaming ||
+      branch.tokensGenerated != null,
     );
   }
 

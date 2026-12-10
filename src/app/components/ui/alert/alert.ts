@@ -2,13 +2,13 @@ import { Component, computed, input } from '@angular/core';
 import { cn, cva, type VariantProps } from '../../../lib/utils/cn';
 
 export const alertVariants = cva(
-  'relative grid w-full grid-cols-[0_1fr] items-start gap-y-0.5 rounded-lg border px-4 py-3 text-sm has-[>svg]:grid-cols-[calc(var(--spacing)*4)_1fr] has-[>svg]:gap-x-3 [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current',
+  'relative grid w-full grid-cols-[0_1fr] items-start gap-y-0.5 rounded-lg border px-4 py-3 text-sm has-[>svg,>lk-icon,>lucide-icon]:grid-cols-[calc(var(--spacing)*4)_1fr] has-[>svg,>lk-icon,>lucide-icon]:gap-x-3 [&>svg]:size-4 [&>svg]:translate-y-0.5 [&>svg]:text-current [&>lk-icon]:translate-y-0.5 [&>lk-icon]:text-current [&>lucide-icon]:inline-flex [&>lucide-icon]:size-4 [&>lucide-icon]:translate-y-0.5 [&>lucide-icon]:text-current [&>lucide-icon>svg]:size-4',
   {
     variants: {
       variant: {
         default: 'bg-card text-card-foreground',
         destructive:
-          'bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 [&>svg]:text-current',
+          'bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 [&>svg]:text-current [&>lk-icon]:text-current [&>lucide-icon]:text-current',
       },
     },
     defaultVariants: {

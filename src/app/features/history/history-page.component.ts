@@ -1,14 +1,14 @@
 import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
-  MessageCircle,
-  MessageSquare,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-} from 'lucide-angular';
+  LucideMessageCircle,
+  LucideMessageSquare,
+  LucideMoreHorizontal,
+  LucidePencil,
+  LucidePlus,
+  LucideSearch,
+  LucideTrash2,
+} from '@lucide/angular';
 import { LkButton } from '../../components/ui/button';
 import {
   LkDropdownMenuContent,
@@ -256,13 +256,13 @@ export class HistoryPageComponent implements OnInit {
     return Array.from({ length: total }, (_, idx) => idx + 1);
   });
 
-  protected readonly SearchIcon = Search;
-  protected readonly PlusIcon = Plus;
-  protected readonly MessageCircleIcon = MessageCircle;
-  protected readonly MessageSquareIcon = MessageSquare;
-  protected readonly MoreIcon = MoreHorizontal;
-  protected readonly PencilIcon = Pencil;
-  protected readonly Trash2Icon = Trash2;
+  protected readonly SearchIcon = LucideSearch;
+  protected readonly PlusIcon = LucidePlus;
+  protected readonly MessageCircleIcon = LucideMessageCircle;
+  protected readonly MessageSquareIcon = LucideMessageSquare;
+  protected readonly MoreIcon = LucideMoreHorizontal;
+  protected readonly PencilIcon = LucidePencil;
+  protected readonly Trash2Icon = LucideTrash2;
 
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
 

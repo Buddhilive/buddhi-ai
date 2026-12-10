@@ -11,7 +11,7 @@ import {
   type OnInit,
   signal,
 } from '@angular/core';
-import { BrainIcon, ChevronDownIcon, LucideAngularModule } from 'lucide-angular';
+import { LucideBrain, LucideChevronDown } from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 import {
   LK_COLLAPSIBLE,
@@ -24,10 +24,7 @@ export interface LkReasoningContext {
   readonly isStreaming: () => boolean;
   readonly open: () => boolean;
   readonly duration: () => number | undefined;
-  readonly panelId: string;
 }
-
-let nextReasoningPanelId = 0;
 
 export const LK_REASONING_CONTEXT = new InjectionToken<LkReasoningContext>('LK_REASONING_CONTEXT');
 
@@ -76,7 +73,6 @@ export class LkReasoning implements OnInit {
     isStreaming: () => this.isStreaming(),
     open: () => this.open(),
     duration: () => this.resolvedDuration(),
-    panelId: `lk-reasoning-panel-${++nextReasoningPanelId}`,
   };
 
   constructor() {
@@ -129,18 +125,17 @@ export class LkReasoning implements OnInit {
  */
 @Component({
   selector: 'lk-reasoning-trigger',
-  imports: [LucideAngularModule, LkShimmer],
+  imports: [LucideBrain, LucideChevronDown, LkShimmer],
   template: `
     <button
       type="button"
       data-slot="reasoning-trigger"
       [class]="triggerClass()"
       [attr.aria-expanded]="collapsible.open()"
-      [attr.aria-controls]="ctx.panelId"
       [attr.data-state]="collapsible.open() ? 'open' : 'closed'"
       (click)="collapsible.toggle()"
     >
-      <lucide-icon [img]="BrainIcon" class="size-4 shrink-0" aria-hidden="true" />
+      <svg lucideBrain class="size-4 shrink-0" aria-hidden="true" />
       <span class="min-w-0 flex-1 text-left">
         <ng-content>
           @if (ctx.isStreaming()) {
@@ -152,8 +147,8 @@ export class LkReasoning implements OnInit {
           }
         </ng-content>
       </span>
-      <lucide-icon
-        [img]="ChevronDownIcon"
+      <svg lucideChevronDown
+       
         class="size-4 shrink-0 transition-transform duration-200"
         [class.rotate-180]="ctx.open()"
         aria-hidden="true"
@@ -164,13 +159,11 @@ export class LkReasoning implements OnInit {
 export class LkReasoningTrigger {
   protected readonly ctx = inject(LK_REASONING_CONTEXT);
   protected readonly collapsible = inject(LK_COLLAPSIBLE);
-  protected readonly BrainIcon = BrainIcon;
-  protected readonly ChevronDownIcon = ChevronDownIcon;
 
   readonly class = input<string>('');
   protected readonly triggerClass = computed(() =>
     cn(
-      'flex w-full items-center gap-2 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2',
+      'flex w-full items-center gap-2 rounded-md py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground',
       this.class(),
     ),
   );
@@ -183,7 +176,7 @@ export class LkReasoningTrigger {
   selector: 'lk-reasoning-content',
   imports: [LkCollapsibleContent, LkMessageResponse],
   template: `
-    <lk-collapsible-content [id]="ctx.panelId" [class]="contentClass()">
+    <lk-collapsible-content [class]="contentClass()">
       <div class="mt-2 border-l border-border pl-4 text-xs text-muted-foreground">
         @if (content()) {
           <lk-message-response [content]="content()" [streaming]="ctx.isStreaming()" />

@@ -4,7 +4,7 @@ import {
   computed,
   Directive,
   effect,
-  type ElementRef,
+  ElementRef,
   inject,
   InjectionToken,
   input,
@@ -13,7 +13,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { LucideAngularModule, X } from 'lucide-angular';
+import { LucideX } from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 import {
   isDialogBackdropClick,
@@ -78,11 +78,15 @@ export class LkDialog {
     'data-slot': 'dialog-trigger',
     'aria-haspopup': 'dialog',
     '[attr.aria-expanded]': 'ctx.open()',
+    '[attr.type]': 'isNativeButton ? (type() ?? "button") : null',
     '(click)': 'onClick($event)',
   },
 })
 export class LkDialogTrigger {
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly ctx = inject(LK_DIALOG_CONTEXT);
+  protected readonly isNativeButton = this.el.nativeElement.tagName === 'BUTTON';
+  readonly type = input<'button' | 'submit' | 'reset' | undefined>(undefined);
 
   protected onClick(event: MouseEvent): void {
     this.ctx.registerTrigger(event.currentTarget as HTMLElement);
@@ -97,11 +101,15 @@ export class LkDialogTrigger {
   selector: '[lkDialogClose]',
   host: {
     'data-slot': 'dialog-close',
+    '[attr.type]': 'isNativeButton ? (type() ?? "button") : null',
     '(click)': 'ctx.setOpen(false)',
   },
 })
 export class LkDialogClose {
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly ctx = inject(LK_DIALOG_CONTEXT);
+  protected readonly isNativeButton = this.el.nativeElement.tagName === 'BUTTON';
+  readonly type = input<'button' | 'submit' | 'reset' | undefined>(undefined);
 }
 
 /**
@@ -109,7 +117,7 @@ export class LkDialogClose {
  */
 @Component({
   selector: 'lk-dialog-content',
-  imports: [LucideAngularModule],
+  imports: [LucideX],
   template: `
     <dialog
       #dialogEl
@@ -131,7 +139,7 @@ export class LkDialogClose {
             (click)="ctx.setOpen(false)"
             class="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
           >
-            <lucide-icon [img]="XIcon" class="size-4" aria-hidden="true" />
+            <svg lucideX class="size-4" aria-hidden="true" />
             <span class="sr-only">Close</span>
           </button>
         }
@@ -144,7 +152,6 @@ export class LkDialogClose {
 })
 export class LkDialogContent implements OnDestroy {
   protected readonly ctx = inject(LK_DIALOG_CONTEXT);
-  protected readonly XIcon = X;
 
   readonly showCloseButton = input(true, { transform: booleanAttribute });
   readonly closeOnBackdrop = input(true, { transform: booleanAttribute });

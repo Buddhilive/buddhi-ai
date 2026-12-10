@@ -1,6 +1,6 @@
 import { Component, effect, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { Check, Eye, EyeOff, KeyRound, Trash2 } from 'lucide-angular';
+import { LucideCheck, LucideEye, LucideEyeOff, LucideKeyRound, LucideTrash2 } from '@lucide/angular';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../components/ui/alert';
 import { LkBadge } from '../../components/ui/badge';
 import { LkButton } from '../../components/ui/button';
@@ -192,11 +192,11 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
 export class SettingsPageComponent {
   protected readonly settings = inject(SettingsService);
 
-  protected readonly KeyIcon = KeyRound;
-  protected readonly EyeIcon = Eye;
-  protected readonly EyeOffIcon = EyeOff;
-  protected readonly CheckIcon = Check;
-  protected readonly TrashIcon = Trash2;
+  protected readonly KeyIcon = LucideKeyRound;
+  protected readonly EyeIcon = LucideEye;
+  protected readonly EyeOffIcon = LucideEyeOff;
+  protected readonly CheckIcon = LucideCheck;
+  protected readonly TrashIcon = LucideTrash2;
 
   protected readonly tokenDraft = signal<string>('');
   protected readonly showToken = signal<boolean>(false);

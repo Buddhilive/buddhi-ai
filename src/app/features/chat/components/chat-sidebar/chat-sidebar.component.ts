@@ -1,20 +1,20 @@
 import { Component, computed, input, output } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
-  ChevronsUpDown,
-  Cpu,
-  Database,
-  Download,
-  History,
-  MessageCircle,
-  MessageSquare,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  PlusCircle,
-  Settings,
-  Trash2,
-} from 'lucide-angular';
+  LucideChevronsUpDown,
+  LucideCpu,
+  LucideDatabase,
+  LucideDownload,
+  LucideHistory,
+  LucideMessageCircle,
+  LucideMessageSquare,
+  LucideMoreHorizontal,
+  LucidePencil,
+  LucidePlus,
+  LucidePlusCircle,
+  LucideSettings,
+  LucideTrash2,
+} from '@lucide/angular';
 import { LkAvatar, LkAvatarFallback } from '../../../../components/ui/avatar';
 import {
   LkDropdownMenuContent,
@@ -358,19 +358,19 @@ export class ChatSidebarComponent {
   readonly exportThread = output<string>();
   readonly navigateHome = output<void>();
 
-  protected readonly ChevronsIcon = ChevronsUpDown;
-  protected readonly CpuIcon = Cpu;
-  protected readonly DatabaseIcon = Database;
-  protected readonly HistoryIcon = History;
-  protected readonly PencilIcon = Pencil;
-  protected readonly PlusIcon = Plus;
-  protected readonly PlusCircleIcon = PlusCircle;
-  protected readonly SettingsIcon = Settings;
-  protected readonly MoreIcon = MoreHorizontal;
-  protected readonly MessageSquareIcon = MessageSquare;
-  protected readonly MessageCircleIcon = MessageCircle;
-  protected readonly Trash2Icon = Trash2;
-  protected readonly DownloadIcon = Download;
+  protected readonly ChevronsIcon = LucideChevronsUpDown;
+  protected readonly CpuIcon = LucideCpu;
+  protected readonly DatabaseIcon = LucideDatabase;
+  protected readonly HistoryIcon = LucideHistory;
+  protected readonly PencilIcon = LucidePencil;
+  protected readonly PlusIcon = LucidePlus;
+  protected readonly PlusCircleIcon = LucidePlusCircle;
+  protected readonly SettingsIcon = LucideSettings;
+  protected readonly MoreIcon = LucideMoreHorizontal;
+  protected readonly MessageSquareIcon = LucideMessageSquare;
+  protected readonly MessageCircleIcon = LucideMessageCircle;
+  protected readonly Trash2Icon = LucideTrash2;
+  protected readonly DownloadIcon = LucideDownload;
 
   protected onRenameClick(event: Event, thread: ChatThread): void {
     event.stopPropagation();

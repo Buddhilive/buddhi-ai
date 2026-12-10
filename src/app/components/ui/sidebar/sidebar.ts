@@ -6,12 +6,15 @@ import {
   DestroyRef,
   Directive,
   effect,
+  ElementRef,
   inject,
   input,
   model,
+  type OnInit,
   PLATFORM_ID,
+  viewChild,
 } from '@angular/core';
-import { LucideAngularModule, PanelLeft } from 'lucide-angular';
+import { LucidePanelLeft } from '@lucide/angular';
 import {
   LkSidebarService,
   SIDEBAR_COOKIE_NAME,
@@ -35,7 +38,6 @@ import {
   LkTooltip,
   LkTooltipContent,
   LkTooltipProvider,
-  LkTooltipTrigger,
 } from '../tooltip/tooltip';
 
 export type SidebarSide = 'left' | 'right';
@@ -47,7 +49,7 @@ export const SIDEBAR_WIDTH_MOBILE = '18rem';
 export const SIDEBAR_WIDTH_ICON = '3rem';
 
 export const sidebarMenuButtonVariants = cva(
-  'peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[width,height,padding] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-accent-foreground data-[state=open]:hover:bg-sidebar-accent data-[state=open]:hover:text-sidebar-accent-foreground group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0',
+  'peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[width,height,padding] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-accent-foreground data-[state=open]:hover:bg-sidebar-accent data-[state=open]:hover:text-sidebar-accent-foreground group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! [&>span:last-child]:truncate [&>lk-icon]:size-4 [&>lk-icon]:shrink-0 [&>svg]:size-4 [&>svg]:shrink-0',
   {
     variants: {
       variant: {
@@ -99,7 +101,7 @@ export type SidebarMenuButtonSize = NonNullable<
     class: 'block',
   },
 })
-export class LkSidebarProvider {
+export class LkSidebarProvider implements OnInit {
   readonly sidebar = inject(LkSidebarService);
   private readonly platformId = inject(PLATFORM_ID);
   private readonly document = inject(DOCUMENT);
@@ -122,20 +124,6 @@ export class LkSidebarProvider {
   );
 
   constructor() {
-    this.sidebar.configure(
-      {
-        defaultOpen: this.defaultOpen(),
-        persistence: this.persistence(),
-        cookieName: this.cookieName(),
-        storageKey: this.storageKey(),
-      },
-      (next) => {
-        if (this.open() !== undefined) {
-          this.open.set(next);
-        }
-      },
-    );
-
     effect(() => {
       const controlled = this.open();
       if (controlled !== undefined) {
@@ -157,6 +145,22 @@ export class LkSidebarProvider {
       win?.addEventListener('keydown', onKeydown);
       this.destroyRef.onDestroy(() => win?.removeEventListener('keydown', onKeydown));
     }
+  }
+
+  ngOnInit(): void {
+    this.sidebar.configure(
+      {
+        defaultOpen: this.defaultOpen(),
+        persistence: this.persistence(),
+        cookieName: this.cookieName(),
+        storageKey: this.storageKey(),
+      },
+      (next) => {
+        if (this.open() !== undefined) {
+          this.open.set(next);
+        }
+      },
+    );
   }
 }
 
@@ -274,7 +278,7 @@ export class LkSidebar {
  */
 @Component({
   selector: 'lk-sidebar-trigger',
-  imports: [LkButton, LucideAngularModule],
+  imports: [LkButton, LucidePanelLeft],
   template: `
     <button
       lkButton
@@ -288,7 +292,7 @@ export class LkSidebar {
       [class]="buttonClasses()"
       (click)="sidebar.toggleSidebar()"
     >
-      <lucide-icon [img]="PanelLeft" aria-hidden="true" class="size-4" />
+      <svg lucidePanelLeft aria-hidden="true" class="size-4" />
       <span class="sr-only">Toggle Sidebar</span>
     </button>
   `,
@@ -298,7 +302,6 @@ export class LkSidebar {
 })
 export class LkSidebarTrigger {
   protected readonly sidebar = inject(LkSidebarService);
-  protected readonly PanelLeft = PanelLeft;
   readonly class = input<string>('');
   protected readonly buttonClasses = computed(() => cn('size-7', this.class()));
 }
@@ -530,18 +533,16 @@ export class LkSidebarMenuItem {
  */
 @Component({
   selector: 'button[lkSidebarMenuButton], a[lkSidebarMenuButton]',
-  imports: [LkTooltip, LkTooltipTrigger, LkTooltipContent],
+  imports: [LkTooltip, LkTooltipContent],
   template: `
-    <lk-tooltip class="contents">
-      <span lkTooltipTrigger class="contents">
-        <ng-content />
-      </span>
-      @if (tooltip() && sidebar.state() === 'collapsed' && !sidebar.isMobile()) {
+    <ng-content />
+    @if (showTooltip()) {
+      <lk-tooltip [trigger]="hostElement" class="hidden" aria-hidden="true">
         <lk-tooltip-content side="right" align="center">
           {{ tooltip() }}
         </lk-tooltip-content>
-      }
-    </lk-tooltip>
+      </lk-tooltip>
+    }
   `,
   host: {
     'data-slot': 'sidebar-menu-button',
@@ -549,11 +550,19 @@ export class LkSidebarMenuItem {
     '[attr.data-size]': 'size()',
     '[attr.data-active]': 'isActive() ? "true" : null',
     '[attr.aria-current]': 'isActive() ? "page" : null',
+    '[attr.aria-describedby]': 'tooltipDescribedBy()',
     '[class]': 'hostClasses()',
+    '(mouseenter)': 'onTooltipMouseEnter()',
+    '(mouseleave)': 'onTooltipMouseLeave()',
+    '(focus)': 'onTooltipFocus()',
+    '(blur)': 'onTooltipBlur()',
+    '(keydown.escape)': 'onTooltipEscape($event)',
   },
 })
 export class LkSidebarMenuButton {
   protected readonly sidebar = inject(LkSidebarService);
+  protected readonly hostElement = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  private readonly tooltipRef = viewChild(LkTooltip);
 
   readonly isActive = input(false, { transform: booleanAttribute });
   readonly variant = input<SidebarMenuButtonVariant>('default');
@@ -561,12 +570,52 @@ export class LkSidebarMenuButton {
   readonly tooltip = input<string | undefined>(undefined);
   readonly class = input<string>('');
 
+  protected readonly showTooltip = computed(
+    () => Boolean(this.tooltip()) && this.sidebar.state() === 'collapsed' && !this.sidebar.isMobile(),
+  );
+
+  protected readonly tooltipDescribedBy = computed(() => {
+    if (!this.showTooltip()) return null;
+    const ctx = this.tooltipRef()?.context;
+    return ctx?.open() ? ctx.tooltipId() : null;
+  });
+
   protected readonly hostClasses = computed(() =>
     cn(
       sidebarMenuButtonVariants({ variant: this.variant(), size: this.size() }),
       this.class(),
     ),
   );
+
+  protected onTooltipMouseEnter(): void {
+    if (this.showTooltip()) {
+      this.tooltipRef()?.context.scheduleOpen();
+    }
+  }
+
+  protected onTooltipMouseLeave(): void {
+    if (this.showTooltip()) {
+      this.tooltipRef()?.context.scheduleClose();
+    }
+  }
+
+  protected onTooltipFocus(): void {
+    if (this.showTooltip()) {
+      this.tooltipRef()?.context.scheduleOpen();
+    }
+  }
+
+  protected onTooltipBlur(): void {
+    this.tooltipRef()?.context.closeImmediate();
+  }
+
+  protected onTooltipEscape(event: Event): void {
+    const ctx = this.tooltipRef()?.context;
+    if (this.showTooltip() && ctx?.open()) {
+      event.stopPropagation();
+      ctx.closeImmediate();
+    }
+  }
 }
 
 @Directive({
@@ -690,7 +739,7 @@ export class LkSidebarMenuSubButton {
 
   protected readonly hostClasses = computed(() =>
     cn(
-      'text-sidebar-foreground ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground [&>svg]:text-sidebar-accent-foreground flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 outline-hidden focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0',
+      'text-sidebar-foreground ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground [&>lk-icon]:text-sidebar-accent-foreground [&>svg]:text-sidebar-accent-foreground flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 outline-hidden focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&>span:last-child]:truncate [&>lk-icon]:size-4 [&>lk-icon]:shrink-0 [&>svg]:size-4 [&>svg]:shrink-0',
       'data-[active=true]:bg-sidebar-accent data-[active=true]:text-sidebar-accent-foreground',
       this.size() === 'sm' ? 'text-xs' : 'text-sm',
       'group-data-[collapsible=icon]:hidden',

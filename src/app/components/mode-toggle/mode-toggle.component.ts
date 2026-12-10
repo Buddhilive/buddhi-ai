@@ -1,5 +1,5 @@
 import { Component, inject } from '@angular/core';
-import { LucideAngularModule, MoonIcon, SunIcon } from 'lucide-angular';
+import { LucideMoon, LucideSun } from '@lucide/angular';
 import { type ColorMode, ThemeService } from '../../services/theme.service';
 import { LkButton } from '../ui/button';
 import {
@@ -15,7 +15,8 @@ import {
 @Component({
   selector: 'app-mode-toggle',
   imports: [
-    LucideAngularModule,
+    LucideMoon,
+    LucideSun,
     LkButton,
     LkDropdownMenuTrigger,
     LkDropdownMenuContent,
@@ -32,13 +33,13 @@ import {
       [lkDropdownMenuTrigger]="modeMenu"
       aria-label="Toggle theme"
     >
-      <lucide-icon
-        [img]="SunIcon"
+      <svg
+        lucideSun
         class="size-4 scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90"
         aria-hidden="true"
       />
-      <lucide-icon
-        [img]="MoonIcon"
+      <svg
+        lucideMoon
         class="absolute size-4 scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0"
         aria-hidden="true"
       />
@@ -67,8 +68,6 @@ import {
 })
 export class ModeToggleComponent {
   protected readonly theme = inject(ThemeService);
-  protected readonly SunIcon = SunIcon;
-  protected readonly MoonIcon = MoonIcon;
   protected readonly itemClasses =
     'focus:bg-transparent focus:text-foreground hover:bg-accent/50 hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:bg-accent data-[state=checked]:text-accent-foreground data-[state=checked]:font-medium data-[state=checked]:focus:bg-accent data-[state=checked]:focus:text-accent-foreground';
 

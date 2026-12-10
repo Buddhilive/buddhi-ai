@@ -1,12 +1,11 @@
 import { booleanAttribute, Component, computed, Directive, inject, input, model } from '@angular/core';
 import {
-  BrainIcon,
-  CheckCircle2Icon,
-  ChevronDownIcon,
-  CircleIcon,
-  Loader2Icon,
-  LucideAngularModule,
-} from 'lucide-angular';
+  LucideBrain,
+  LucideChevronDown,
+  LucideCircle,
+  LucideCircleCheckBig,
+  LucideLoaderCircle,
+} from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 import { LK_COLLAPSIBLE, LkCollapsibleContent } from '../collapsible';
 
@@ -45,7 +44,7 @@ export class LkChainOfThought {
  */
 @Component({
   selector: 'lk-chain-of-thought-header',
-  imports: [LucideAngularModule],
+  imports: [LucideBrain, LucideChevronDown],
   template: `
     <button
       type="button"
@@ -55,12 +54,12 @@ export class LkChainOfThought {
       [attr.data-state]="collapsible.open() ? 'open' : 'closed'"
       (click)="collapsible.toggle()"
     >
-      <lucide-icon [img]="BrainIcon" class="size-4 shrink-0" aria-hidden="true" />
+      <svg lucideBrain class="size-4 shrink-0" aria-hidden="true" />
       <span class="flex-1 text-left font-medium">
         <ng-content>Chain of Thought</ng-content>
       </span>
-      <lucide-icon
-        [img]="ChevronDownIcon"
+      <svg lucideChevronDown
+       
         class="size-4 shrink-0 transition-transform duration-200"
         [class.rotate-180]="collapsible.open()"
         aria-hidden="true"
@@ -70,8 +69,6 @@ export class LkChainOfThought {
 })
 export class LkChainOfThoughtHeader {
   protected readonly collapsible = inject(LK_COLLAPSIBLE);
-  protected readonly BrainIcon = BrainIcon;
-  protected readonly ChevronDownIcon = ChevronDownIcon;
 
   readonly class = input<string>('');
   protected readonly triggerClass = computed(() =>
@@ -106,7 +103,7 @@ export class LkChainOfThoughtContent {
  */
 @Component({
   selector: 'lk-chain-of-thought-step',
-  imports: [LucideAngularModule],
+  imports: [LucideCircle, LucideCircleCheckBig, LucideLoaderCircle],
   host: {
     'data-slot': 'chain-of-thought-step',
     '[attr.data-status]': 'status()',
@@ -117,13 +114,13 @@ export class LkChainOfThoughtContent {
       <span class="flex size-5 shrink-0 items-center justify-center rounded-full bg-background">
         @switch (status()) {
           @case ('active') {
-            <lucide-icon [img]="Loader2Icon" class="size-3.5 animate-spin text-foreground" aria-hidden="true" />
+            <svg lucideLoaderCircle class="size-3.5 animate-spin text-foreground" aria-hidden="true" />
           }
           @case ('pending') {
-            <lucide-icon [img]="CircleIcon" class="size-3 text-muted-foreground/50" aria-hidden="true" />
+            <svg lucideCircle class="size-3 text-muted-foreground/50" aria-hidden="true" />
           }
           @default {
-            <lucide-icon [img]="CheckCircle2Icon" class="size-3.5 text-muted-foreground" aria-hidden="true" />
+            <svg lucideCircleCheckBig class="size-3.5 text-muted-foreground" aria-hidden="true" />
           }
         }
       </span>
@@ -139,9 +136,6 @@ export class LkChainOfThoughtContent {
   `,
 })
 export class LkChainOfThoughtStep {
-  protected readonly Loader2Icon = Loader2Icon;
-  protected readonly CircleIcon = CircleIcon;
-  protected readonly CheckCircle2Icon = CheckCircle2Icon;
 
   readonly label = input.required<string>();
   readonly description = input<string | undefined>(undefined);

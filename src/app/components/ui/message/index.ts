@@ -15,11 +15,9 @@ export {
   LkMessageFooter,
   LkMessageGroup,
   LkMessageHeader,
-  LkMessageInlineCitation,
   LkMessageResponse,
   LkMessageToolbar,
   type LkMessageBranchContext,
   type MessageAlign,
-  type MessageCitationSource,
 } from './message';
 

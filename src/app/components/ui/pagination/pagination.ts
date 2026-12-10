@@ -1,10 +1,9 @@
 import { booleanAttribute, Component, computed, Directive, input } from '@angular/core';
 import {
-  ChevronLeft,
-  ChevronRight,
-  LucideAngularModule,
-  MoreHorizontal,
-} from 'lucide-angular';
+  LucideChevronLeft,
+  LucideChevronRight,
+  LucideEllipsis,
+} from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 import { buttonVariants, type ButtonSize } from '../button/button';
 
@@ -95,9 +94,9 @@ export class LkPaginationLink {
  */
 @Component({
   selector: 'a[lkPaginationPrevious], button[lkPaginationPrevious]',
-  imports: [LucideAngularModule],
+  imports: [LucideChevronLeft],
   template: `
-    <lucide-icon [img]="ChevronLeft" aria-hidden="true" class="size-4" />
+    <svg lucideChevronLeft aria-hidden="true" class="size-4" />
     <span class="hidden sm:block"><ng-content>Previous</ng-content></span>
   `,
   host: {
@@ -107,7 +106,6 @@ export class LkPaginationLink {
   },
 })
 export class LkPaginationPrevious {
-  protected readonly ChevronLeft = ChevronLeft;
   readonly class = input<string>('');
 
   protected readonly hostClasses = computed(() =>
@@ -124,10 +122,10 @@ export class LkPaginationPrevious {
  */
 @Component({
   selector: 'a[lkPaginationNext], button[lkPaginationNext]',
-  imports: [LucideAngularModule],
+  imports: [LucideChevronRight],
   template: `
     <span class="hidden sm:block"><ng-content>Next</ng-content></span>
-    <lucide-icon [img]="ChevronRight" aria-hidden="true" class="size-4" />
+    <svg lucideChevronRight aria-hidden="true" class="size-4" />
   `,
   host: {
     'aria-label': 'Go to next page',
@@ -136,7 +134,6 @@ export class LkPaginationPrevious {
   },
 })
 export class LkPaginationNext {
-  protected readonly ChevronRight = ChevronRight;
   readonly class = input<string>('');
 
   protected readonly hostClasses = computed(() =>
@@ -153,9 +150,9 @@ export class LkPaginationNext {
  */
 @Component({
   selector: 'span[lkPaginationEllipsis], lk-pagination-ellipsis',
-  imports: [LucideAngularModule],
+  imports: [LucideEllipsis],
   template: `
-    <lucide-icon [img]="MoreHorizontal" aria-hidden="true" class="size-4" />
+    <svg lucideEllipsis aria-hidden="true" class="size-4" />
     <span class="sr-only">More pages</span>
   `,
   host: {
@@ -165,7 +162,6 @@ export class LkPaginationNext {
   },
 })
 export class LkPaginationEllipsis {
-  protected readonly MoreHorizontal = MoreHorizontal;
   readonly class = input<string>('');
 
   protected readonly hostClasses = computed(() =>

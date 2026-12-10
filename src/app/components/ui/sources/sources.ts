@@ -1,5 +1,5 @@
 import { booleanAttribute, Component, computed, inject, input, model } from '@angular/core';
-import { BookIcon, ChevronDownIcon, ExternalLinkIcon, LucideAngularModule } from 'lucide-angular';
+import { LucideBook, LucideChevronDown, LucideExternalLink } from '@lucide/angular';
 import { isSafeUrl } from '../../../services/ai-markdown.service';
 import { cn } from '../../../lib/utils/cn';
 import { LK_COLLAPSIBLE, LkCollapsibleContent } from '../collapsible';
@@ -33,7 +33,7 @@ export class LkSources {
 
 @Component({
   selector: 'lk-sources-trigger',
-  imports: [LucideAngularModule],
+  imports: [LucideChevronDown],
   template: `
     <button
       type="button"
@@ -45,14 +45,13 @@ export class LkSources {
     >
       <ng-content>
         <span class="font-medium">Used {{ count() }} {{ count() === 1 ? 'source' : 'sources' }}</span>
-        <lucide-icon [img]="ChevronDownIcon" class="size-4" aria-hidden="true" />
+        <svg lucideChevronDown class="size-4" aria-hidden="true" />
       </ng-content>
     </button>
   `,
 })
 export class LkSourcesTrigger {
   protected readonly collapsible = inject(LK_COLLAPSIBLE);
-  protected readonly ChevronDownIcon = ChevronDownIcon;
   readonly count = input<number>(0);
   readonly class = input<string>('');
   protected readonly triggerClass = computed(() =>
@@ -80,7 +79,7 @@ export class LkSourcesContent {
 
 @Component({
   selector: 'lk-source',
-  imports: [LucideAngularModule],
+  imports: [LucideBook, LucideExternalLink],
   host: {
     'data-slot': 'source',
     class: 'block',
@@ -94,15 +93,15 @@ export class LkSourcesContent {
         [class]="linkClass()"
       >
         <ng-content>
-          <lucide-icon [img]="BookIcon" class="size-4 shrink-0" aria-hidden="true" />
+          <svg lucideBook class="size-4 shrink-0" aria-hidden="true" />
           <span class="font-medium">{{ title() || url }}</span>
-          <lucide-icon [img]="ExternalLinkIcon" class="size-3 opacity-70" aria-hidden="true" />
+          <svg lucideExternalLink class="size-3 opacity-70" aria-hidden="true" />
         </ng-content>
       </a>
     } @else {
       <span [class]="linkClass()">
         <ng-content>
-          <lucide-icon [img]="BookIcon" class="size-4 shrink-0" aria-hidden="true" />
+          <svg lucideBook class="size-4 shrink-0" aria-hidden="true" />
           <span class="font-medium">{{ title() }}</span>
         </ng-content>
       </span>
@@ -110,8 +109,6 @@ export class LkSourcesContent {
   `,
 })
 export class LkSource {
-  protected readonly BookIcon = BookIcon;
-  protected readonly ExternalLinkIcon = ExternalLinkIcon;
 
   readonly href = input<string>('');
   readonly title = input<string>('');

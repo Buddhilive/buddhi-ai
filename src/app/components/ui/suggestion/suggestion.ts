@@ -12,17 +12,28 @@ import { buttonVariants, type ButtonSize, type ButtonVariant } from '../button';
     role: 'group',
     'aria-label': 'Suggested prompts',
     '[class]': 'hostClass()',
+    '(wheel)': 'onWheel($event)',
   },
 })
 export class LkSuggestions {
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly class = input<string>('');
 
   protected readonly hostClass = computed(() =>
     cn(
-      'flex w-full min-w-0 items-center gap-2 overflow-x-auto py-1 scrollbar-none',
+      'flex w-full min-w-0 items-center gap-2 overflow-x-auto overscroll-x-contain py-1 scroll-fade-x scrollbar-none',
       this.class(),
     ),
   );
+
+  protected onWheel(event: WheelEvent): void {
+    const node = this.el.nativeElement;
+    if (node.scrollWidth <= node.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+      node.scrollLeft += event.deltaY;
+      event.preventDefault();
+    }
+  }
 }
 
 /**

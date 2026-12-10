@@ -4,7 +4,7 @@ import { cva, type VariantProps } from '../../../lib/utils/cn';
  * Shared overlay panel classes for CDK-backed menus (DropdownMenu, ContextMenu, Menubar).
  */
 export const menuContentVariants = cva(
-  'block bg-popover text-popover-foreground z-50 min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-md border p-1 shadow-md outline-none animate-in fade-in-0 zoom-in-95',
+  'bg-popover text-popover-foreground z-50 min-w-[8rem] overflow-x-hidden overflow-y-auto rounded-md border p-1 shadow-md outline-none animate-in fade-in-0 zoom-in-95',
 );
 
 /**

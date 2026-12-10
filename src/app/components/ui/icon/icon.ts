@@ -1,5 +1,5 @@
 import { Component, computed, input } from '@angular/core';
-import { LucideAngularModule, type LucideIconData } from 'lucide-angular';
+import { LucideDynamicIcon, type LucideIconInput } from '@lucide/angular';
 import { cn, cva, type VariantProps } from '../../../lib/utils/cn';
 
 export const iconVariants = cva('inline-flex shrink-0 items-center justify-center', {
@@ -28,12 +28,12 @@ const ICON_PIXEL_SIZE: Record<IconSize, number> = {
 };
 
 /**
- * Accessible wrapper around `lucide-angular` icons.
+ * Accessible wrapper around `@lucide/angular` icons.
  * Defaults to decorative (`aria-hidden="true"`) unless a non-empty `label` is provided.
  */
 @Component({
   selector: 'lk-icon',
-  imports: [LucideAngularModule],
+  imports: [LucideDynamicIcon],
   host: {
     '[class]': 'hostClasses()',
     '[attr.role]': 'hasLabel() ? "img" : null',
@@ -41,18 +41,18 @@ const ICON_PIXEL_SIZE: Record<IconSize, number> = {
     '[attr.aria-hidden]': 'hasLabel() ? null : "true"',
   },
   template: `
-    <lucide-icon
-      [img]="icon()"
+    <svg
+      [lucideIcon]="icon()"
       [size]="pixelSize()"
       [strokeWidth]="strokeWidth()"
-      [absoluteStrokeWidth]="absoluteStrokeWidth()"
+      [nonScalingStroke]="absoluteStrokeWidth()"
       aria-hidden="true"
       focusable="false"
     />
   `,
 })
 export class LkIcon {
-  readonly icon = input.required<LucideIconData>();
+  readonly icon = input.required<LucideIconInput>();
   readonly size = input<IconSize>('sm');
   readonly strokeWidth = input<number>(2);
   readonly absoluteStrokeWidth = input<boolean>(false);

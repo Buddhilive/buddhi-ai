@@ -11,7 +11,7 @@ import {
   input,
   numberAttribute,
 } from '@angular/core';
-import { ArrowDownIcon, LucideAngularModule } from 'lucide-angular';
+import { LucideArrowDown } from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 import { type ButtonSize, type ButtonVariant, buttonVariants } from '../button';
 import { LkMessageScrollerController } from './message-scroller.service';
@@ -248,7 +248,7 @@ export class LkMessageScrollerItem {
  */
 @Component({
   selector: 'button[lkMessageScrollerButton], lk-message-scroller-button',
-  imports: [LucideAngularModule],
+  imports: [LucideArrowDown],
   host: {
     'data-slot': 'message-scroller-button',
     '[attr.type]': 'isNativeButton ? "button" : null',
@@ -263,7 +263,7 @@ export class LkMessageScrollerItem {
   },
   template: `
     <ng-content>
-      <lucide-icon [img]="ArrowDownIcon" class="size-4" aria-hidden="true" />
+      <svg lucideArrowDown class="size-4" aria-hidden="true" />
       <span class="sr-only">
         {{ direction() === 'end' ? 'Scroll to end' : 'Scroll to start' }}
       </span>
@@ -274,7 +274,6 @@ export class LkMessageScrollerButton {
   private readonly controller = inject(LkMessageScrollerController);
   private readonly elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly isNativeButton = this.elementRef.nativeElement.tagName === 'BUTTON';
-  protected readonly ArrowDownIcon = ArrowDownIcon;
 
   readonly direction = input<MessageScrollerButtonDirection>('end');
   readonly variant = input<ButtonVariant>('secondary');

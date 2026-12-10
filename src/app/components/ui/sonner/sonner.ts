@@ -13,14 +13,13 @@ import {
   viewChild,
 } from '@angular/core';
 import {
-  CircleCheck,
-  Info,
-  Loader2,
-  LucideAngularModule,
-  OctagonX,
-  TriangleAlert,
-  X,
-} from 'lucide-angular';
+  LucideCircleCheck,
+  LucideInfo,
+  LucideLoaderCircle,
+  LucideOctagonX,
+  LucideTriangleExclamationPoint,
+  LucideX,
+} from '@lucide/angular';
 import {
   LkToastService,
   type ToastItem,
@@ -53,7 +52,7 @@ export const toasterPositionVariants = cva(
  */
 @Component({
   selector: 'lk-toaster',
-  imports: [LucideAngularModule, LkButton],
+  imports: [LucideCircleCheck, LucideInfo, LucideLoaderCircle, LucideOctagonX, LucideTriangleExclamationPoint, LucideX, LkButton],
   template: `
     <div class="sr-only" role="status" data-slot="toaster-live-status">
       {{ latestStatusMessage() }}
@@ -94,24 +93,24 @@ export const toasterPositionVariants = cva(
         >
           @switch (toast.type) {
             @case ('success') {
-              <lucide-icon [img]="SuccessIcon" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <svg lucideCircleCheck class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             }
             @case ('info') {
-              <lucide-icon [img]="InfoIcon" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <svg lucideInfo class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             }
             @case ('warning') {
-              <lucide-icon [img]="WarningIcon" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <svg lucideTriangleExclamationPoint class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             }
             @case ('error') {
-              <lucide-icon
-                [img]="ErrorIcon"
+              <svg lucideOctagonX
+               
                 class="mt-0.5 size-4 shrink-0 text-destructive"
                 aria-hidden="true"
               />
             }
             @case ('loading') {
-              <lucide-icon
-                [img]="LoadingIcon"
+              <svg lucideLoaderCircle
+               
                 class="mt-0.5 size-4 shrink-0 animate-spin"
                 aria-hidden="true"
               />
@@ -160,7 +159,7 @@ export const toasterPositionVariants = cva(
               (click)="dismissToast(toast.id)"
               class="rounded-xs opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
             >
-              <lucide-icon [img]="CloseIcon" class="size-3.5" aria-hidden="true" />
+              <svg lucideX class="size-3.5" aria-hidden="true" />
               <span class="sr-only">Close toast</span>
             </button>
           }
@@ -173,12 +172,6 @@ export class LkToaster implements OnDestroy {
   private readonly toastService = inject(LkToastService);
   private readonly platformId = inject(PLATFORM_ID);
 
-  protected readonly SuccessIcon = CircleCheck;
-  protected readonly InfoIcon = Info;
-  protected readonly WarningIcon = TriangleAlert;
-  protected readonly ErrorIcon = OctagonX;
-  protected readonly LoadingIcon = Loader2;
-  protected readonly CloseIcon = X;
 
   readonly position = input<ToastPosition>('bottom-right');
   readonly visibleToasts = input<number>(3);

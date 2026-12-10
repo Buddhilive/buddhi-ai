@@ -1,5 +1,5 @@
 import { Component, computed, input } from '@angular/core';
-import { LoaderCircle, LucideAngularModule } from 'lucide-angular';
+import { LucideLoaderCircle } from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 
 /**
@@ -7,15 +7,15 @@ import { cn } from '../../../lib/utils/cn';
  */
 @Component({
   selector: 'lk-spinner',
-  imports: [LucideAngularModule],
+  imports: [LucideLoaderCircle],
   host: {
     '[class]': 'hostClasses()',
     role: 'status',
     '[attr.aria-label]': 'ariaLabel()',
   },
   template: `
-    <lucide-icon
-      [img]="loaderIcon"
+    <svg lucideLoaderCircle
+     
       class="size-full"
       aria-hidden="true"
       focusable="false"
@@ -23,7 +23,6 @@ import { cn } from '../../../lib/utils/cn';
   `,
 })
 export class LkSpinner {
-  protected readonly loaderIcon = LoaderCircle;
 
   readonly ariaLabel = input<string>('Loading');
   readonly class = input<string>('');

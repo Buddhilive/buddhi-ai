@@ -234,9 +234,11 @@ export class LkAttachmentTrigger {
   host: {
     'data-slot': 'attachment-group',
     '[class]': 'hostClass()',
+    '(wheel)': 'onWheel($event)',
   },
 })
 export class LkAttachmentGroup {
+  private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly class = input<string>('');
 
   protected readonly hostClass = computed(() =>
@@ -245,4 +247,13 @@ export class LkAttachmentGroup {
       this.class(),
     ),
   );
+
+  protected onWheel(event: WheelEvent): void {
+    const node = this.el.nativeElement;
+    if (node.scrollWidth <= node.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+      event.preventDefault();
+      node.scrollLeft += event.deltaY;
+    }
+  }
 }

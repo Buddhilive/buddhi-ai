@@ -2,19 +2,19 @@ import { DOCUMENT, isPlatformBrowser, NgTemplateOutlet } from '@angular/common';
 import { Component, computed, inject, OnInit, PLATFORM_ID, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
-  AlertTriangle,
-  Check,
-  Copy,
-  Cpu,
-  Download,
-  HardDrive,
-  KeyRound,
-  RefreshCw,
-  RotateCcw,
-  Sparkles,
-  Trash2,
-  X,
-} from 'lucide-angular';
+  LucideAlertTriangle,
+  LucideCheck,
+  LucideCopy,
+  LucideCpu,
+  LucideDownload,
+  LucideHardDrive,
+  LucideKeyRound,
+  LucideRefreshCw,
+  LucideRotateCcw,
+  LucideSparkles,
+  LucideTrash2,
+  LucideX,
+} from '@lucide/angular';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../components/ui/alert';
 import { LkBadge, type BadgeVariant } from '../../components/ui/badge';
 import { LkButton } from '../../components/ui/button';
@@ -261,7 +261,7 @@ function formatBytes(bytes: number | null | undefined): string {
                 </lk-alert>
               }
 
-              <div
+              <!-- <div
                 class="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-card p-4"
                 data-testid="experimental-gemma4-card"
               >
@@ -299,7 +299,7 @@ function formatBytes(bytes: number | null | undefined): string {
                   ></span>
                   <span>{{ settings.experimentalGemma4BuiltIn() ? 'On' : 'Off' }}</span>
                 </button>
-              </div>
+              </div> -->
 
               @if (settings.experimentalGemma4BuiltIn()) {
                 <lk-alert variant="default" data-testid="gemma4-flags-alert">
@@ -617,18 +617,18 @@ export class ModelsPageComponent implements OnInit {
     return model ? this.displayModelName(model) : null;
   });
 
-  protected readonly AlertIcon = AlertTriangle;
-  protected readonly CheckIcon = Check;
-  protected readonly CopyIcon = Copy;
-  protected readonly CpuIcon = Cpu;
-  protected readonly DownloadIcon = Download;
-  protected readonly HardDriveIcon = HardDrive;
-  protected readonly KeyIcon = KeyRound;
-  protected readonly RefreshIcon = RefreshCw;
-  protected readonly ResetIcon = RotateCcw;
-  protected readonly SparklesIcon = Sparkles;
-  protected readonly TrashIcon = Trash2;
-  protected readonly XIcon = X;
+  protected readonly AlertIcon = LucideAlertTriangle;
+  protected readonly CheckIcon = LucideCheck;
+  protected readonly CopyIcon = LucideCopy;
+  protected readonly CpuIcon = LucideCpu;
+  protected readonly DownloadIcon = LucideDownload;
+  protected readonly HardDriveIcon = LucideHardDrive;
+  protected readonly KeyIcon = LucideKeyRound;
+  protected readonly RefreshIcon = LucideRefreshCw;
+  protected readonly ResetIcon = LucideRotateCcw;
+  protected readonly SparklesIcon = LucideSparkles;
+  protected readonly TrashIcon = LucideTrash2;
+  protected readonly XIcon = LucideX;
 
   protected readonly formatBytes = formatBytes;
 

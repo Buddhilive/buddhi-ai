@@ -15,12 +15,11 @@ import { cn } from '../../../lib/utils/cn';
 import { type LkModalContext } from '../../../lib/utils/dialog-controller';
 import { buttonVariants, type ButtonSize, type ButtonVariant } from '../button';
 import {
-  createCommandGroupContext,
   createCommandState,
   LK_COMMAND_CONTEXT,
   LK_COMMAND_GROUP_CONTEXT,
+  type LkCommandGroupContext,
   LkCommandEmpty,
-  LkCommandGroup,
   LkCommandInput,
   LkCommandItem,
   LkCommandList,
@@ -86,7 +85,12 @@ export class LkModelSelector {
  */
 @Directive({
   selector: '[lkModelSelectorTrigger], button[lkModelSelectorTrigger]',
-  hostDirectives: [LkDialogTrigger],
+  hostDirectives: [
+    {
+      directive: LkDialogTrigger,
+      inputs: ['type'],
+    },
+  ],
   host: {
     'data-slot': 'model-selector-trigger',
     '[class]': 'hostClass()',
@@ -120,7 +124,7 @@ export class LkModelSelectorTrigger {
     },
   ],
   template: `
-    <lk-dialog-content [class]="dialogClass()">
+    <lk-dialog-content [class]="dialogClass()" [showCloseButton]="showCloseButton()">
       <lk-dialog-header class="sr-only">
         <lk-dialog-title>{{ title() }}</lk-dialog-title>
         <lk-dialog-description>{{ description() }}</lk-dialog-description>
@@ -139,21 +143,26 @@ export class LkModelSelectorContent {
   readonly dialogCtx = inject(LK_DIALOG_CONTEXT, { optional: true });
   readonly title = input<string>('Select model');
   readonly description = input<string>('Search and choose an AI model');
+  readonly showCloseButton = input(false, { transform: booleanAttribute });
   readonly class = input<string>('');
 
   readonly commandContext = createCommandState('lk-model-cmd');
 
-  protected readonly dialogClass = computed(() => cn('overflow-hidden p-0 sm:max-w-md', this.class()));
+  protected readonly dialogClass = computed(() =>
+    cn('gap-0 overflow-hidden p-0 sm:max-w-md', this.class()),
+  );
 
   constructor() {
     effect(() => {
       if (this.dialogCtx?.open()) {
-        queueMicrotask(() => {
+        this.commandContext.query.set('');
+        setTimeout(() => {
+          this.commandContext.moveActive('first');
           const input = this.el.nativeElement.querySelector<HTMLInputElement>(
             'input[data-slot="command-input"]',
           );
           input?.focus();
-        });
+        }, 0);
       }
     });
   }
@@ -190,18 +199,46 @@ export class LkModelSelectorEmpty {}
 
 @Component({
   selector: 'lk-model-selector-group',
-  imports: [LkCommandGroup],
   providers: [
     {
       provide: LK_COMMAND_GROUP_CONTEXT,
       useFactory: () => inject(LkModelSelectorGroup).groupContext,
     },
   ],
-  template: `<lk-command-group [heading]="heading()"><ng-content /></lk-command-group>`,
+  host: {
+    'data-slot': 'model-selector-group',
+    role: 'group',
+    '[hidden]': '!hasVisibleItems()',
+    '[class]': 'hostClass()',
+  },
+  template: `
+    @if (heading()) {
+      <div class="px-2 py-1.5 text-xs font-medium text-muted-foreground">{{ heading() }}</div>
+    }
+    <ng-content />
+  `,
 })
 export class LkModelSelectorGroup {
   readonly heading = input<string>('');
-  readonly groupContext = createCommandGroupContext();
+  readonly class = input<string>('');
+  private readonly registeredItems = signal<readonly LkCommandItem[]>([]);
+
+  readonly groupContext: LkCommandGroupContext = {
+    registerItem: (item) => {
+      this.registeredItems.update((list) => (list.includes(item) ? list : [...list, item]));
+    },
+    unregisterItem: (item) => {
+      this.registeredItems.update((list) => list.filter((x) => x !== item));
+    },
+  };
+
+  protected readonly hasVisibleItems = computed(() =>
+    this.registeredItems().some((item) => item.matchesQuery()),
+  );
+
+  protected readonly hostClass = computed(() =>
+    cn('block overflow-hidden p-1 text-foreground', !this.hasVisibleItems() && 'hidden', this.class()),
+  );
 }
 
 @Component({
@@ -209,12 +246,14 @@ export class LkModelSelectorGroup {
   imports: [LkCommandItem],
   host: {
     'data-slot': 'model-selector-item',
+    class: 'block',
   },
   template: `
     <lk-command-item
       [value]="value()"
       [keywords]="keywords()"
       [disabled]="disabled()"
+      [class]="itemClass()"
       (select)="onSelect($event)"
     >
       <ng-content />
@@ -226,7 +265,10 @@ export class LkModelSelectorItem {
   readonly value = input<string | undefined>(undefined);
   readonly keywords = input<string[]>([]);
   readonly disabled = input(false, { transform: booleanAttribute });
+  readonly class = input<string>('');
   readonly select = output<string>();
+
+  protected readonly itemClass = computed(() => cn('cursor-pointer', this.class()));
 
   protected onSelect(val: string): void {
     this.select.emit(val);

@@ -9,7 +9,7 @@ import {
   output,
   PLATFORM_ID,
 } from '@angular/core';
-import { ArrowDownIcon, DownloadIcon, LucideAngularModule, MessageSquareIcon } from 'lucide-angular';
+import { LucideArrowDown, LucideDownload, LucideMessageSquare } from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 import { buttonVariants, type ButtonSize, type ButtonVariant } from '../button';
 import {
@@ -101,7 +101,7 @@ export class LkConversationContent {
  */
 @Component({
   selector: 'lk-conversation-empty-state',
-  imports: [LucideAngularModule],
+  imports: [LucideMessageSquare],
   host: {
     'data-slot': 'conversation-empty-state',
     '[class]': 'hostClass()',
@@ -112,7 +112,7 @@ export class LkConversationContent {
       aria-hidden="true"
     >
       <ng-content select="[lkConversationEmptyIcon]">
-        <lucide-icon [img]="MessageSquareIcon" class="size-5" />
+        <svg lucideMessageSquare class="size-5" />
       </ng-content>
     </div>
     <div class="space-y-1">
@@ -127,7 +127,6 @@ export class LkConversationContent {
   `,
 })
 export class LkConversationEmptyState {
-  protected readonly MessageSquareIcon = MessageSquareIcon;
   readonly title = input<string>('No messages yet');
   readonly description = input<string>('Start a conversation to see messages appear here.');
   readonly class = input<string>('');
@@ -145,7 +144,7 @@ export class LkConversationEmptyState {
  */
 @Component({
   selector: 'lk-conversation-scroll-button, button[lkConversationScrollButton]',
-  imports: [LucideAngularModule],
+  imports: [LucideArrowDown],
   host: {
     'data-slot': 'conversation-scroll-button',
     '[attr.type]': '"button"',
@@ -157,14 +156,13 @@ export class LkConversationEmptyState {
   },
   template: `
     <ng-content>
-      <lucide-icon [img]="ArrowDownIcon" class="size-4" aria-hidden="true" />
+      <svg lucideArrowDown class="size-4" aria-hidden="true" />
       <span class="sr-only">Scroll to bottom</span>
     </ng-content>
   `,
 })
 export class LkConversationScrollButton {
   private readonly controller = inject(LkMessageScrollerController, { optional: true });
-  protected readonly ArrowDownIcon = ArrowDownIcon;
 
   readonly variant = input<ButtonVariant>('outline');
   readonly size = input<ButtonSize>('icon-sm');
@@ -190,7 +188,7 @@ export class LkConversationScrollButton {
  */
 @Component({
   selector: 'lk-conversation-download, button[lkConversationDownload]',
-  imports: [LucideAngularModule],
+  imports: [LucideDownload],
   host: {
     'data-slot': 'conversation-download',
     type: 'button',
@@ -200,7 +198,7 @@ export class LkConversationScrollButton {
   },
   template: `
     <ng-content>
-      <lucide-icon [img]="DownloadIcon" class="size-4" aria-hidden="true" />
+      <svg lucideDownload class="size-4" aria-hidden="true" />
       <span class="sr-only">Download conversation</span>
     </ng-content>
   `,
@@ -208,7 +206,6 @@ export class LkConversationScrollButton {
 export class LkConversationDownload {
   private readonly doc = inject(DOCUMENT);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
-  protected readonly DownloadIcon = DownloadIcon;
 
   readonly messages = input<readonly ConversationMessageExport[]>([]);
   readonly filename = input<string>('conversation.md');

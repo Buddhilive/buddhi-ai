@@ -10,7 +10,7 @@ import {
   type OnDestroy,
   signal,
 } from '@angular/core';
-import { ArrowLeftIcon, ArrowRightIcon, LucideAngularModule } from 'lucide-angular';
+import { LucideArrowLeft, LucideArrowRight } from '@lucide/angular';
 import { isSafeUrl } from '../../../services/ai-markdown.service';
 import { cn } from '../../../lib/utils/cn';
 import { badgeVariants } from '../badge';
@@ -183,7 +183,9 @@ export class LkInlineCitationCardTrigger {
 })
 export class LkInlineCitationCardBody {
   readonly class = input<string>('');
-  protected readonly bodyClass = computed(() => cn('relative w-80 p-0', this.class()));
+  protected readonly bodyClass = computed(() =>
+    cn('relative w-80 overflow-hidden p-0', this.class()),
+  );
 }
 
 @Component({
@@ -311,46 +313,62 @@ export class LkInlineCitationCarouselHeader {
 
 @Component({
   selector: 'button[lkInlineCitationCarouselPrev], lk-inline-citation-carousel-prev',
-  imports: [LucideAngularModule],
+  imports: [LucideArrowLeft],
   host: {
     'data-slot': 'inline-citation-carousel-prev',
     type: 'button',
     'aria-label': 'Previous citation',
-    '[attr.disabled]': '!ctx.canScrollPrev() ? "" : null',
+    '[attr.aria-disabled]': '!ctx.canScrollPrev() ? "true" : null',
     '[class]': 'hostClass()',
-    '(click)': 'ctx.scrollPrev()',
+    '(click)': 'onPrev()',
   },
-  template: `<lucide-icon [img]="ArrowLeftIcon" class="size-4 text-muted-foreground" aria-hidden="true" />`,
+  template: `<svg lucideArrowLeft [size]="16" class="inline-flex size-4 items-center justify-center text-muted-foreground" aria-hidden="true" />`,
 })
 export class LkInlineCitationCarouselPrev {
   protected readonly ctx = inject(LK_CAROUSEL_CONTEXT);
-  protected readonly ArrowLeftIcon = ArrowLeftIcon;
   readonly class = input<string>('');
   protected readonly hostClass = computed(() =>
-    cn('inline-flex size-6 items-center justify-center rounded-sm hover:bg-accent disabled:opacity-40', this.class()),
+    cn(
+      'inline-flex size-6 items-center justify-center rounded-sm hover:bg-accent aria-disabled:pointer-events-none aria-disabled:opacity-40',
+      this.class(),
+    ),
   );
+
+  protected onPrev(): void {
+    if (this.ctx.canScrollPrev()) {
+      this.ctx.scrollPrev();
+    }
+  }
 }
 
 @Component({
   selector: 'button[lkInlineCitationCarouselNext], lk-inline-citation-carousel-next',
-  imports: [LucideAngularModule],
+  imports: [LucideArrowRight],
   host: {
     'data-slot': 'inline-citation-carousel-next',
     type: 'button',
     'aria-label': 'Next citation',
-    '[attr.disabled]': '!ctx.canScrollNext() ? "" : null',
+    '[attr.aria-disabled]': '!ctx.canScrollNext() ? "true" : null',
     '[class]': 'hostClass()',
-    '(click)': 'ctx.scrollNext()',
+    '(click)': 'onNext()',
   },
-  template: `<lucide-icon [img]="ArrowRightIcon" class="size-4 text-muted-foreground" aria-hidden="true" />`,
+  template: `<svg lucideArrowRight [size]="16" class="inline-flex size-4 items-center justify-center text-muted-foreground" aria-hidden="true" />`,
 })
 export class LkInlineCitationCarouselNext {
   protected readonly ctx = inject(LK_CAROUSEL_CONTEXT);
-  protected readonly ArrowRightIcon = ArrowRightIcon;
   readonly class = input<string>('');
   protected readonly hostClass = computed(() =>
-    cn('inline-flex size-6 items-center justify-center rounded-sm hover:bg-accent disabled:opacity-40', this.class()),
+    cn(
+      'inline-flex size-6 items-center justify-center rounded-sm hover:bg-accent aria-disabled:pointer-events-none aria-disabled:opacity-40',
+      this.class(),
+    ),
   );
+
+  protected onNext(): void {
+    if (this.ctx.canScrollNext()) {
+      this.ctx.scrollNext();
+    }
+  }
 }
 
 @Component({
@@ -377,8 +395,11 @@ export class LkInlineCitationCarouselIndex {
 @Component({
   selector: 'lk-inline-citation-carousel-content',
   imports: [LkCarouselContent],
+  host: {
+    class: 'block',
+  },
   template: `
-    <lk-carousel-content>
+    <lk-carousel-content class="ml-0">
       <ng-content />
     </lk-carousel-content>
   `,
@@ -395,7 +416,9 @@ export class LkInlineCitationCarouselContent {}
 })
 export class LkInlineCitationCarouselItem {
   readonly class = input<string>('');
-  protected readonly hostClass = computed(() => cn('block w-full space-y-2 p-4', this.class()));
+  protected readonly hostClass = computed(() =>
+    cn('block w-full min-w-0 shrink-0 grow-0 basis-full snap-start space-y-2 p-4', this.class()),
+  );
 }
 
 @Component({

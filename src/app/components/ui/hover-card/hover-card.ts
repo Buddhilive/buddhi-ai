@@ -168,10 +168,10 @@ export class LkHoverCardTrigger {
         [attr.data-state]="ctx.open() ? 'open' : 'closed'"
         [attr.data-side]="side()"
         [class]="contentClasses()"
-        (mouseenter)="ctx.cancelClose()"
-        (mouseleave)="ctx.scheduleClose()"
+        (mouseenter)="onPointerEnter()"
+        (mouseleave)="onPointerLeave()"
         (focusin)="ctx.cancelClose()"
-        (focusout)="ctx.scheduleClose()"
+        (focusout)="onFocusOut($event)"
       >
         <ng-content />
       </div>
@@ -192,6 +192,7 @@ export class LkHoverCardContent implements OnDestroy {
 
   private readonly portalTpl = viewChild.required<TemplateRef<unknown>>('portalTpl');
   private overlayRef: OverlayRef | null = null;
+  private isPointerInside = false;
 
   protected readonly contentClasses = computed(() =>
     cn(
@@ -253,13 +254,33 @@ export class LkHoverCardContent implements OnDestroy {
     }
   }
 
+  protected onPointerEnter(): void {
+    this.isPointerInside = true;
+    this.ctx.cancelClose();
+  }
+
+  protected onPointerLeave(): void {
+    this.isPointerInside = false;
+    this.ctx.scheduleClose();
+  }
+
+  protected onFocusOut(event: FocusEvent): void {
+    if (this.isPointerInside) return;
+    const container = event.currentTarget as HTMLElement | null;
+    const next = event.relatedTarget as Node | null;
+    if (container && next && container.contains(next)) return;
+    this.ctx.scheduleClose();
+  }
+
   private detachOverlay(): void {
+    this.isPointerInside = false;
     if (this.overlayRef?.hasAttached()) {
       this.overlayRef.detach();
     }
   }
 
   private disposeOverlay(): void {
+    this.isPointerInside = false;
     this.overlayRef?.dispose();
     this.overlayRef = null;
   }

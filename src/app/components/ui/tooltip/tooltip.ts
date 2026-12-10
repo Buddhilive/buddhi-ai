@@ -87,7 +87,6 @@ export class LkTooltipProvider {
   ],
   host: {
     'data-slot': 'tooltip',
-    class: 'contents',
   },
 })
 export class LkTooltip implements OnDestroy {
@@ -95,6 +94,7 @@ export class LkTooltip implements OnDestroy {
 
   readonly open = model<boolean>(false);
   readonly delayDuration = input<number | undefined>(undefined);
+  readonly trigger = input<HTMLElement | null>(null);
 
   private readonly uid = ++nextTooltipId;
   private readonly triggerEl = signal<HTMLElement | null>(null);
@@ -104,6 +104,15 @@ export class LkTooltip implements OnDestroy {
   private readonly effectiveDelay = computed(
     () => this.delayDuration() ?? this.providerConfig?.delayDuration() ?? 0,
   );
+
+  constructor() {
+    effect(() => {
+      const external = this.trigger();
+      if (external) {
+        this.triggerEl.set(external);
+      }
+    });
+  }
 
   readonly context: LkTooltipContext = {
     open: this.open.asReadonly(),

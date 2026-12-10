@@ -3,80 +3,57 @@ import {
   Component,
   computed,
   Directive,
+  ElementRef,
   inject,
   InjectionToken,
   input,
   model,
+  type Signal,
 } from '@angular/core';
 import { cn } from '../../../lib/utils/cn';
 
-export const LK_COLLAPSIBLE = new InjectionToken<LkCollapsible>('LK_COLLAPSIBLE');
+export interface LkCollapsibleContext {
+  readonly open: Signal<boolean>;
+  readonly disabled?: Signal<boolean>;
+  readonly contentId?: string;
+  toggle(): void;
+}
+
+export const LK_COLLAPSIBLE = new InjectionToken<LkCollapsibleContext>('LK_COLLAPSIBLE');
+
+let nextCollapsibleId = 0;
 
 /**
- * Interactive disclosure component wrapping native `<details>` / `<summary>`
- * with controlled `open` `model()` synchronization.
+ * Interactive disclosure container synchronizing `open` `model()` state,
+ * `data-state` attributes, and descendant `LkCollapsibleTrigger` / `LkCollapsibleContent`.
+ * Can be used as `<lk-collapsible>` or as an attribute directive (`[lkCollapsible]`).
  */
-@Component({
-  selector: 'lk-collapsible',
-  template: `
-    <details
-      [open]="open()"
-      [attr.data-state]="open() ? 'open' : 'closed'"
-      [attr.data-disabled]="disabled() ? '' : null"
-      (toggle)="onToggle($event)"
-    >
-      <summary
-        class="focus-visible:border-ring focus-visible:ring-ring/50 cursor-pointer list-none rounded-md outline-none focus-visible:ring-[3px] [&::-webkit-details-marker]:hidden"
-        (click)="onSummaryClick($event)"
-      >
-        <ng-content select="[lkCollapsibleTrigger], lk-collapsible-trigger" />
-      </summary>
-      <ng-content />
-    </details>
-  `,
+@Directive({
+  selector: 'lk-collapsible, [lkCollapsible]',
   providers: [{ provide: LK_COLLAPSIBLE, useExisting: LkCollapsible }],
   host: {
-    '[class]': 'hostClasses()',
     'data-slot': 'collapsible',
     '[attr.data-state]': 'open() ? "open" : "closed"',
     '[attr.data-disabled]': 'disabled() ? "" : null',
+    '[class.block]': 'isElement',
   },
 })
-export class LkCollapsible {
+export class LkCollapsible implements LkCollapsibleContext {
+  private readonly el = inject(ElementRef<HTMLElement>);
+  protected readonly isElement = this.el.nativeElement.tagName === 'LK-COLLAPSIBLE';
+
   readonly open = model(false);
   readonly disabled = input(false, { transform: booleanAttribute });
-  readonly class = input<string>('');
-
-  protected readonly hostClasses = computed(() => cn('block', this.class()));
+  readonly contentId = `lk-collapsible-content-${++nextCollapsibleId}`;
 
   toggle(): void {
     if (this.disabled()) return;
     this.open.update((prev) => !prev);
   }
-
-  protected onSummaryClick(event: MouseEvent): void {
-    if (this.disabled()) {
-      event.preventDefault();
-    }
-  }
-
-  protected onToggle(event: Event): void {
-    const details = event.target as HTMLDetailsElement | null;
-    if (!details) return;
-
-    if (this.disabled()) {
-      details.open = this.open();
-      return;
-    }
-
-    if (this.open() !== details.open) {
-      this.open.set(details.open);
-    }
-  }
 }
 
 /**
- * Trigger directive for `LkCollapsible`. Marks the element for projection into `<summary>`.
+ * Trigger directive for `LkCollapsible`. Toggles disclosure state on click and keyboard activation.
  */
 @Directive({
   selector: '[lkCollapsibleTrigger], lk-collapsible-trigger',
@@ -84,18 +61,39 @@ export class LkCollapsible {
     'data-slot': 'collapsible-trigger',
     '[attr.data-state]': 'collapsible.open() ? "open" : "closed"',
     '[attr.aria-expanded]': 'collapsible.open()',
-    '[attr.aria-disabled]': 'collapsible.disabled() ? "true" : null',
+    '[attr.aria-controls]': 'collapsible.contentId ?? null',
+    '[attr.aria-disabled]': 'isDisabled() ? "true" : null',
+    '[attr.data-disabled]': 'isDisabled() ? "" : null',
     '(click)': 'onClick($event)',
+    '(keydown.enter)': 'onKeydown($event)',
+    '(keydown.space)': 'onKeydown($event)',
   },
 })
 export class LkCollapsibleTrigger {
   protected readonly collapsible = inject(LK_COLLAPSIBLE);
+  private readonly el = inject(ElementRef<HTMLElement>);
+
+  protected readonly isDisabled = computed(() => this.collapsible.disabled?.() ?? false);
 
   protected onClick(event: MouseEvent): void {
-    const target = event.target as HTMLElement | null;
-    const interactive = target?.closest('button, a[href], input, select, textarea');
-    if (interactive && target?.closest('summary')?.contains(interactive)) {
+    if (this.isDisabled()) {
       event.preventDefault();
+      return;
+    }
+    this.collapsible.toggle();
+  }
+
+  protected onKeydown(event: Event): void {
+    const tag = this.el.nativeElement.tagName;
+    if (tag === 'BUTTON' || tag === 'A') {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target && target !== this.el.nativeElement && target.closest('button, a[href], input, select, textarea')) {
+      return;
+    }
+    event.preventDefault();
+    if (!this.isDisabled()) {
       this.collapsible.toggle();
     }
   }
@@ -107,7 +105,13 @@ export class LkCollapsibleTrigger {
 @Component({
   selector: 'lk-collapsible-content',
   template: `
-    <div class="lk-disclosure-panel" [attr.data-state]="collapsible.open() ? 'open' : 'closed'">
+    <div
+      class="lk-disclosure-panel"
+      [attr.id]="collapsible.contentId ?? null"
+      [attr.data-state]="collapsible.open() ? 'open' : 'closed'"
+      [attr.inert]="!collapsible.open() ? '' : null"
+      [attr.aria-hidden]="!collapsible.open() ? 'true' : null"
+    >
       <div class="lk-disclosure-inner">
         <ng-content />
       </div>

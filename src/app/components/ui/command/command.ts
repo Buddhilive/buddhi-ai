@@ -14,7 +14,7 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { LucideAngularModule, Search } from 'lucide-angular';
+import { LucideSearch } from '@lucide/angular';
 import { cn } from '../../../lib/utils/cn';
 import { nextLkId } from '../../../lib/utils/form-control';
 import {
@@ -176,6 +176,7 @@ export class LkCommandItem implements OnDestroy {
   protected readonly hostClass = computed(() =>
     cn(
       "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+      !this.matchesQuery() && 'hidden',
       this.class(),
     ),
   );
@@ -190,21 +191,6 @@ export class LkCommandItem implements OnDestroy {
     this.ctx.activeId.set(this.itemId);
     this.ctx.activeValue.set(this.resolvedValue());
   }
-}
-
-export function createCommandGroupContext(): LkCommandGroupContext & {
-  hasVisibleItems: () => boolean;
-} {
-  const registeredItems = signal<readonly LkCommandItem[]>([]);
-  return {
-    registerItem: (item) => {
-      registeredItems.update((list) => (list.includes(item) ? list : [...list, item]));
-    },
-    unregisterItem: (item) => {
-      registeredItems.update((list) => list.filter((x) => x !== item));
-    },
-    hasVisibleItems: computed(() => registeredItems().some((item) => item.matchesQuery())),
-  };
 }
 
 @Component({
@@ -231,20 +217,23 @@ export function createCommandGroupContext(): LkCommandGroupContext & {
 export class LkCommandGroup {
   readonly heading = input<string>('');
   readonly class = input<string>('');
-  private readonly parentGroupContext = inject(LK_COMMAND_GROUP_CONTEXT, {
-    optional: true,
-    skipSelf: true,
-  }) as (LkCommandGroupContext & { hasVisibleItems?: () => boolean }) | null;
-  private readonly ownGroupContext = createCommandGroupContext();
+  private readonly registeredItems = signal<readonly LkCommandItem[]>([]);
 
-  readonly groupContext = this.parentGroupContext ?? this.ownGroupContext;
+  readonly groupContext: LkCommandGroupContext = {
+    registerItem: (item) => {
+      this.registeredItems.update((list) => (list.includes(item) ? list : [...list, item]));
+    },
+    unregisterItem: (item) => {
+      this.registeredItems.update((list) => list.filter((x) => x !== item));
+    },
+  };
 
   protected readonly hasVisibleItems = computed(() =>
-    this.groupContext.hasVisibleItems ? this.groupContext.hasVisibleItems() : true,
+    this.registeredItems().some((item) => item.matchesQuery()),
   );
 
   protected readonly hostClass = computed(() =>
-    cn('block overflow-hidden p-1 text-foreground', this.class()),
+    cn('block overflow-hidden p-1 text-foreground', !this.hasVisibleItems() && 'hidden', this.class()),
   );
 }
 
@@ -261,7 +250,9 @@ export class LkCommandEmpty {
   protected readonly ctx = inject(LK_COMMAND_CONTEXT);
   readonly class = input<string>('');
 
-  protected readonly hostClass = computed(() => cn('block py-6 text-center text-sm', this.class()));
+  protected readonly hostClass = computed(() =>
+    cn('block py-6 text-center text-sm', this.ctx.visibleCount() > 0 && 'hidden', this.class()),
+  );
 }
 
 @Directive({
@@ -313,13 +304,13 @@ export class LkCommandShortcut {
 
 @Component({
   selector: 'lk-command-input',
-  imports: [LucideAngularModule],
+  imports: [LucideSearch],
   host: {
     'data-slot': 'command-input-wrapper',
     '[class]': 'wrapperClass()',
   },
   template: `
-    <lucide-icon [img]="searchIcon" class="size-4 shrink-0 opacity-50" aria-hidden="true" />
+    <svg lucideSearch class="size-4 shrink-0 opacity-50" aria-hidden="true" />
     <input
       type="text"
       data-slot="command-input"
@@ -332,7 +323,7 @@ export class LkCommandShortcut {
       [attr.aria-label]="ariaLabel()"
       [value]="ctx.query()"
       [disabled]="disabled()"
-      class="flex h-10 w-full rounded-md bg-transparent py-3 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+      class="flex h-9 w-full rounded-md bg-transparent py-2 text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
       (input)="onInput($event)"
       (keydown)="onKeydown($event)"
     />
@@ -345,13 +336,9 @@ export class LkCommandInput {
   readonly disabled = input<boolean>(false);
   readonly class = input<string>('');
 
-  protected readonly searchIcon = Search;
 
   protected readonly wrapperClass = computed(() =>
-    cn(
-      'flex h-9 items-center gap-2 border-b px-3 focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset',
-      this.class(),
-    ),
+    cn('flex h-11 items-center gap-2 border-b px-3', this.class()),
   );
 
   protected onInput(event: Event): void {

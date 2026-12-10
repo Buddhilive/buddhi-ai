@@ -1,13 +1,12 @@
 import { Component, computed, inject, input, OnInit, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
-  AlertTriangleIcon,
-  BookOpenIcon,
-  BrainIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  LucideAngularModule,
-} from 'lucide-angular';
+  LucideAlertTriangle,
+  LucideBookOpen,
+  LucideBrain,
+  LucideCheck,
+  LucideChevronDown,
+} from '@lucide/angular';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../../../components/ui/alert';
 import { LkBadge } from '../../../../components/ui/badge';
 import { LkButton } from '../../../../components/ui/button';
@@ -68,7 +67,11 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
   selector: 'app-chat-prompt-input',
   imports: [
     RouterLink,
-    LucideAngularModule,
+    LucideAlertTriangle,
+    LucideBookOpen,
+    LucideBrain,
+    LucideCheck,
+    LucideChevronDown,
     LkAlert,
     LkAlertTitle,
     LkAlertDescription,
@@ -117,7 +120,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-2.5">
         @if (!hasActiveModels()) {
           <lk-alert variant="default" role="alert" data-testid="no-active-models-alert">
-            <lucide-icon [img]="AlertTriangleIcon" class="size-4" aria-hidden="true" />
+            <svg lucideAlertTriangle class="size-4" aria-hidden="true" />
             <div lkAlertTitle>No active AI models</div>
             <div lkAlertDescription class="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span>
@@ -165,7 +168,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
             data-testid="prompt-input-error"
             class="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs text-red-800 dark:border-destructive/40 dark:bg-destructive/20 dark:text-red-200"
           >
-            <lucide-icon [img]="AlertTriangleIcon" class="size-3.5 shrink-0" aria-hidden="true" />
+            <svg lucideAlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
             <span class="min-w-0 flex-1">{{ errMessage }}</span>
           </div>
         }
@@ -233,7 +236,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                   "
                   (click)="toggleReasoning.emit()"
                 >
-                  <lucide-icon [img]="BrainIcon" class="size-3.5" aria-hidden="true" />
+                  <svg lucideBrain class="size-3.5" aria-hidden="true" />
                 </button>
                 <lk-tooltip-content>
                   {{ reasoningEnabled() ? 'Reasoning: On' : 'Reasoning: Off' }}
@@ -262,7 +265,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                     [attr.aria-label]="ragTooltipText()"
                     (click)="toggleRag.emit()"
                   >
-                    <lucide-icon [img]="BookOpenIcon" class="size-3.5" aria-hidden="true" />
+                    <svg lucideBookOpen class="size-3.5" aria-hidden="true" />
                   </button>
                 </span>
                 <lk-tooltip-content>
@@ -285,8 +288,8 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                   <span class="max-w-32 truncate">
                     {{ selectedModel()?.name ?? 'No active model' }}
                   </span>
-                  <lucide-icon
-                    [img]="ChevronDownIcon"
+                  <svg
+                    lucideChevronDown
                     class="size-3 opacity-60"
                     aria-hidden="true"
                   />
@@ -315,8 +318,8 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                               <lk-model-selector-shortcut>{{ m.shortcut }}</lk-model-selector-shortcut>
                             }
                             @if (selectedModel()?.id === m.id) {
-                              <lucide-icon
-                                [img]="CheckIcon"
+                              <svg
+                                lucideCheck
                                 class="size-3.5 text-primary"
                                 aria-hidden="true"
                               />
@@ -372,7 +375,6 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                 lkPromptInputSpeechButton
                 [disabled]="isInputLocked()"
                 [(listening)]="micListening"
-                (voiceError)="onVoiceError($event)"
               ></button>
               <button lkPromptInputSubmit></button>
             </div>
@@ -407,11 +409,6 @@ export class ChatPromptInputComponent implements OnInit {
   readonly toggleReasoning = output<void>();
   readonly toggleRag = output<void>();
 
-  protected readonly AlertTriangleIcon = AlertTriangleIcon;
-  protected readonly BookOpenIcon = BookOpenIcon;
-  protected readonly BrainIcon = BrainIcon;
-  protected readonly CheckIcon = CheckIcon;
-  protected readonly ChevronDownIcon = ChevronDownIcon;
 
   protected readonly modelSelectorOpen = signal(false);
   protected readonly micListening = signal(false);
@@ -488,9 +485,5 @@ export class ChatPromptInputComponent implements OnInit {
 
   protected onPromptError(err: PromptInputError): void {
     this.promptError.set(err.message);
-  }
-
-  protected onVoiceError(message: string): void {
-    this.promptError.set(message);
   }
 }
