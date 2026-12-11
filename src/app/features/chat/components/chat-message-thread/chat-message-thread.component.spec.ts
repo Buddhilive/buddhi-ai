@@ -260,4 +260,51 @@ describe('ChatMessageThreadComponent', () => {
     expect(directMessages[1].getAttribute('data-message-id')).toBe('a1');
     expect(directMessages[1].getAttribute('data-scroll-anchor')).toBeNull();
   });
+
+  it('renders image thumbnails and audio chips with inline play/pause above user sent messages', () => {
+    const messages: readonly ChatMessage[] = [
+      {
+        id: 'u-media',
+        role: 'user',
+        timestamp: '10:05',
+        content: 'Check these attachments',
+        attachments: [
+          {
+            id: 'att-img',
+            filename: 'photo.png',
+            mediaType: 'image/png',
+            size: 2048,
+            kind: 'image',
+            state: 'done',
+            url: 'data:image/png;base64,iVBORw0KGgo=',
+          },
+          {
+            id: 'att-aud',
+            filename: 'voice.wav',
+            mediaType: 'audio/wav',
+            size: 4096,
+            kind: 'audio',
+            state: 'done',
+            durationSeconds: 12,
+            url: 'data:audio/wav;base64,UklGRg==',
+          },
+        ],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(ChatMessageThreadComponent);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('fallbackModelName', 'Local AI');
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const img = el.querySelector('lk-attachment-media[data-variant="image"] img') as HTMLImageElement;
+    expect(img).toBeTruthy();
+    expect(img.alt).toContain('photo.png');
+
+    const playBtn = el.querySelector('button[aria-label="Play audio voice.wav"]') as HTMLButtonElement;
+    expect(playBtn).toBeTruthy();
+    expect(el.textContent).toContain('0:12');
+  });
 });

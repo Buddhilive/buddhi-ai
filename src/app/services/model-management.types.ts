@@ -9,6 +9,14 @@ export type ModelSourceType = 'built-in' | 'cache-api';
 
 export type BuiltInApiKind = 'language-model' | 'summarizer' | 'translator';
 
+export type ModalityKind = 'text' | 'image' | 'audio';
+
+export interface EngineModalityCapabilities {
+  readonly modalities: readonly ModalityKind[];
+  readonly acceptedImageMimeTypes: readonly string[];
+  readonly acceptedAudioMimeTypes: readonly string[];
+}
+
 export interface ManagedModelDefinition {
   readonly id: string;
   readonly name: string;
@@ -22,6 +30,7 @@ export interface ManagedModelDefinition {
   readonly minMemoryGb?: number;
   readonly requiresWebGpu?: boolean;
   readonly capabilities: readonly string[];
+  readonly modalityCapabilities?: EngineModalityCapabilities;
 }
 
 export interface ModelDownloadState {

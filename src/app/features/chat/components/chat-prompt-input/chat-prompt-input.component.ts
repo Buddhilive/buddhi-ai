@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, OnInit, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, OnInit, output, signal, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   LucideAlertTriangle,
@@ -174,6 +174,8 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
         }
 
         <lk-prompt-input
+          #promptInputRef
+          [accept]="acceptedFileTypes()"
           [maxFiles]="5"
           [maxFileSize]="10 * 1024 * 1024"
           [status]="status()"
@@ -381,8 +383,11 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
 export class ChatPromptInputComponent implements OnInit {
   private readonly modelManagement = inject(ModelManagementService);
   protected readonly voiceInput = inject(VoiceInputService);
+  private readonly promptInputRef = viewChild<LkPromptInput>('promptInputRef');
+
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly selectedModel = input.required<ChatModelOption | null>();
+  readonly activeThreadKey = input<string | null>(null);
   readonly reasoningEnabled = input<boolean>(true);
   readonly ragEnabled = input<boolean>(true);
   readonly hasKnowledgeDocs = input<boolean>(false);
@@ -409,6 +414,43 @@ export class ChatPromptInputComponent implements OnInit {
   protected readonly promptError = signal<string | null>(null);
 
   protected readonly hasActiveModels = computed(() => this.models().length > 0);
+  protected readonly acceptedFileTypes = computed(() => {
+    const caps = this.selectedModel()?.modalityCapabilities;
+    if (!caps) {
+      return 'image/png,image/jpeg,image/webp,image/gif,audio/wav,audio/mpeg,audio/mp3,audio/ogg,audio/webm';
+    }
+    const mimes = [
+      ...(caps.modalities.includes('image') ? caps.acceptedImageMimeTypes : []),
+      ...(caps.modalities.includes('audio') ? caps.acceptedAudioMimeTypes : []),
+    ];
+    return mimes.join(',');
+  });
+
+  private lastThreadKey: string | null | undefined = undefined;
+
+  constructor() {
+    effect(() => {
+      const model = this.selectedModel();
+      const accept = this.acceptedFileTypes();
+      const promptInput = this.promptInputRef();
+      if (!promptInput) return;
+      const label = model?.name ?? 'Selected model';
+      promptInput.controller.revalidateAgainstAccept(
+        accept,
+        `Not supported by ${label}`,
+      );
+    });
+
+    effect(() => {
+      const key = this.activeThreadKey();
+      const promptInput = this.promptInputRef();
+      if (this.lastThreadKey !== undefined && key !== this.lastThreadKey) {
+        promptInput?.controller.clearFiles();
+        this.promptError.set(null);
+      }
+      this.lastThreadKey = key;
+    });
+  }
   protected readonly hasActiveEmbeddingModel = computed(() =>
     this.modelManagement
       .models()

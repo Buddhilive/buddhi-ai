@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { Engine, type Conversation, type Message, type ModelInput } from '@litert-lm/core';
+import { Backend, Engine, type Conversation, type Message, type ModelInput } from '@litert-lm/core';
 import type {
   OpenAiChatCompletionChunk,
   OpenAiChatCompletionRequest,
@@ -15,6 +15,8 @@ export interface LiteRtWorkerInitPayload {
   readonly cacheName: string;
   readonly downloadUrl?: string;
   readonly huggingfaceRepo?: string;
+  readonly enableVision?: boolean;
+  readonly enableAudio?: boolean;
 }
 
 export type LiteRtWorkerRequest =
@@ -123,17 +125,27 @@ async function createConfiguredConversation(
   req: OpenAiChatCompletionRequest,
 ): Promise<Conversation> {
   const systemMessages = req.messages.filter((m) => m.role === 'system');
+  const nonSystem = req.messages.filter((m) => m.role !== 'system');
+  const priorMessages = nonSystem.slice(0, -1);
   const enableThinking = req.reasoning?.enabled ?? false;
+
+  const prefaceMessages: { role: 'system' | 'user' | 'assistant'; content: Awaited<ReturnType<typeof toLiteRtContentParts>> }[] = [];
+  for (const m of systemMessages) {
+    prefaceMessages.push({
+      role: 'system',
+      content: [{ type: 'text', text: extractTextFromContent(m.content) }],
+    });
+  }
+  for (const m of priorMessages) {
+    prefaceMessages.push({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: await toLiteRtContentParts(m.content),
+    });
+  }
+
   return engine.createConversation({
     preface: {
-      ...(systemMessages.length > 0
-        ? {
-            messages: systemMessages.map((m) => ({
-              role: 'system',
-              content: [{ type: 'text', text: extractTextFromContent(m.content) }],
-            })),
-          }
-        : {}),
+      ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
       extra_context: { enable_thinking: enableThinking },
     },
     filterChannelContentFromKvCache: true,
@@ -143,10 +155,10 @@ async function createConfiguredConversation(
 async function buildContentParts(req: OpenAiChatCompletionRequest) {
   const nonSystem = req.messages.filter((m) => m.role !== 'system');
   const lastMessage = nonSystem[nonSystem.length - 1];
-  const hasMultimodalLast = lastMessage && typeof lastMessage.content !== 'string';
-  return hasMultimodalLast
-    ? await toLiteRtContentParts(lastMessage.content)
-    : [{ type: 'text' as const, text: formatMessagesPrompt(req.messages) }];
+  if (!lastMessage) {
+    return [{ type: 'text' as const, text: '' }];
+  }
+  return toLiteRtContentParts(lastMessage.content);
 }
 
 addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) => {
@@ -156,10 +168,28 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       await cleanupResources();
       await ensureLiteRtLmWasmLoaded();
       const modelInput = await resolveModelInput(data.payload);
-      activeEngine = await Engine.create({
-        model: modelInput,
-        mainExecutorSettings: { maxNumTokens: 8192 },
-      });
+      const enableVision = data.payload.enableVision ?? false;
+      const enableAudio = data.payload.enableAudio ?? false;
+      try {
+        activeEngine = await Engine.create({
+          model: modelInput,
+          ...(enableVision ? { visionBackend: Backend.GPU } : {}),
+          ...(enableAudio ? { audioBackend: Backend.CPU } : {}),
+          mainExecutorSettings: { maxNumTokens: 8192 },
+        });
+      } catch (multimodalErr) {
+        if (!enableVision && !enableAudio) {
+          throw multimodalErr;
+        }
+        console.warn(
+          '[LiteRtLmWorker] Multimodal backend init failed, falling back to text-only engine:',
+          multimodalErr,
+        );
+        activeEngine = await Engine.create({
+          model: modelInput,
+          mainExecutorSettings: { maxNumTokens: 8192 },
+        });
+      }
       activeConversation = await activeEngine.createConversation();
       postMessage({ id, type: 'ok' } satisfies LiteRtWorkerResponse);
       return;

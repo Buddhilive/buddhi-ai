@@ -1,7 +1,9 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
+import { LkPromptInput } from '../../../../components/ui/prompt-input';
 import { ModelManagementService } from '../../../../services/model-management.service';
 import { VoiceInputService } from '../../../../services/voice-input.service';
 import type { ChatModelOption } from '../../chat.models';
@@ -209,5 +211,69 @@ describe('ChatPromptInputComponent', () => {
 
     const textarea = fixture.nativeElement.querySelector('textarea') as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(true);
+  });
+
+  it('updates file input accept dynamically from selectedModel modalityCapabilities and blocks invalid attachments', async () => {
+    const liteRtModel: ChatModelOption = {
+      id: 'litert-gemma-4-e2b-it',
+      name: 'Gemma 4 E2B',
+      provider: 'google',
+      group: 'Web LLM',
+      summary: 'Local',
+      modalityCapabilities: {
+        modalities: ['text', 'image'],
+        acceptedImageMimeTypes: ['image/png', 'image/jpeg'],
+        acceptedAudioMimeTypes: [],
+      },
+    };
+    const audioCapableModel: ChatModelOption = {
+      ...MODELS[0],
+      modalityCapabilities: {
+        modalities: ['text', 'image', 'audio'],
+        acceptedImageMimeTypes: ['image/png'],
+        acceptedAudioMimeTypes: ['audio/wav'],
+      },
+    };
+
+    const fixture = TestBed.createComponent(ChatPromptInputComponent);
+    fixture.componentRef.setInput('models', [audioCapableModel, liteRtModel]);
+    fixture.componentRef.setInput('selectedModel', audioCapableModel);
+    fixture.componentRef.setInput('status', 'ready');
+    fixture.detectChanges();
+
+    const fileInput = fixture.nativeElement.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput.accept).toBe('image/png,audio/wav');
+
+    const promptInputCmp = fixture.debugElement.query(By.directive(LkPromptInput));
+    expect(promptInputCmp).toBeTruthy();
+
+    // Stage a valid WAV file via LkPromptInput.addFiles
+    const wavBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20,
+    ]);
+    const wavFile = new File([wavBytes], 'clip.wav', { type: 'audio/wav' });
+    (promptInputCmp.componentInstance as LkPromptInput).addFiles([wavFile]);
+
+    // Wait for async FileReader + magic-byte validation
+    await new Promise((r) => setTimeout(r, 450));
+    fixture.detectChanges();
+
+    const attachmentEl = fixture.nativeElement.querySelector('lk-attachment') as HTMLElement;
+    expect(attachmentEl).toBeTruthy();
+    expect(attachmentEl.getAttribute('data-state')).toBe('done');
+    expect(attachmentEl.querySelector('button[aria-label*="Play audio clip.wav"]')).toBeTruthy();
+
+    // Switch to image-only model -> audio attachment transitions to error & submit is blocked
+    fixture.componentRef.setInput('selectedModel', liteRtModel);
+    fixture.detectChanges();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    expect(fileInput.accept).toBe('image/png,image/jpeg');
+    expect(attachmentEl.getAttribute('data-state')).toBe('error');
+    const submitBtn = fixture.nativeElement.querySelector(
+      'button[lkPromptInputSubmit]',
+    ) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
   });
 });

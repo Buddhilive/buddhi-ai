@@ -1,20 +1,27 @@
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import {
   LucideAlertCircle,
   LucideCheck,
   LucideCopy,
   LucideDynamicIcon,
+  LucideFileAudio,
   LucideFileText,
+  LucidePause,
+  LucidePlay,
   LucideRefreshCw,
 } from '@lucide/angular';
 import {
   LkAttachment,
+  LkAttachmentAction,
+  LkAttachmentActions,
   LkAttachmentContent,
   LkAttachmentDescription,
   LkAttachmentGroup,
   LkAttachmentMedia,
   LkAttachmentTitle,
 } from '../../../../components/ui/attachment';
+import { isSafeAttachmentUrl } from '../../../../services/ai-engines/multimodal.utils';
+import { AudioAttachmentPlayerService } from '../../services/audio-attachment-player.service';
 import { LkBubble, LkBubbleContent } from '../../../../components/ui/bubble';
 import {
   LkConversation,
@@ -67,8 +74,13 @@ import type {
   imports: [
     LucideAlertCircle,
     LucideDynamicIcon,
+    LucideFileAudio,
+    LucidePause,
+    LucidePlay,
     LucideRefreshCw,
     LkAttachment,
+    LkAttachmentAction,
+    LkAttachmentActions,
     LkAttachmentContent,
     LkAttachmentDescription,
     LkAttachmentGroup,
@@ -136,14 +148,18 @@ import type {
                     @if (msg.attachments && msg.attachments.length > 0) {
                       <lk-attachment-group class="justify-end">
                         @for (att of msg.attachments; track att.id) {
-                          <lk-attachment size="sm">
+                          <lk-attachment size="sm" [state]="att.state ?? 'done'">
                             <lk-attachment-media
                               [variant]="
-                                att.mediaType.startsWith('image/') && att.url ? 'image' : 'icon'
+                                att.mediaType.startsWith('image/') && isSafeUrl(att.url)
+                                  ? 'image'
+                                  : 'icon'
                               "
                             >
-                              @if (att.mediaType.startsWith('image/') && att.url) {
-                                <img [src]="att.url" [alt]="att.filename" />
+                              @if (att.mediaType.startsWith('image/') && isSafeUrl(att.url)) {
+                                <img [src]="att.url" [alt]="'Attached image: ' + att.filename" />
+                              } @else if (att.kind === 'audio' || att.mediaType.startsWith('audio/')) {
+                                <svg lucideFileAudio class="size-4" aria-hidden="true" />
                               } @else {
                                 <lk-icon [icon]="FileTextIcon" class="size-4" />
                               }
@@ -151,9 +167,32 @@ import type {
                             <lk-attachment-content>
                               <lk-attachment-title>{{ att.filename }}</lk-attachment-title>
                               <lk-attachment-description>
-                                {{ formatBytes(att.size) }}
+                                {{ formatAttachmentDescription(att.size, att.durationSeconds) }}
                               </lk-attachment-description>
                             </lk-attachment-content>
+                            @if (
+                              (att.kind === 'audio' || att.mediaType.startsWith('audio/')) &&
+                              isSafeUrl(att.url)
+                            ) {
+                              <lk-attachment-actions>
+                                <button
+                                  lkAttachmentAction
+                                  size="icon-xs"
+                                  [attr.aria-label]="
+                                    (audioPlayer.isPlaying(att.id) ? 'Pause audio ' : 'Play audio ') +
+                                    att.filename
+                                  "
+                                  [attr.aria-pressed]="audioPlayer.isPlaying(att.id)"
+                                  (click)="audioPlayer.toggle(att.id, att.url)"
+                                >
+                                  @if (audioPlayer.isPlaying(att.id)) {
+                                    <svg lucidePause class="size-3" aria-hidden="true" />
+                                  } @else {
+                                    <svg lucidePlay class="size-3" aria-hidden="true" />
+                                  }
+                                </button>
+                              </lk-attachment-actions>
+                            }
                           </lk-attachment>
                         }
                       </lk-attachment-group>
@@ -410,6 +449,7 @@ import type {
   `,
 })
 export class ChatMessageThreadComponent {
+  protected readonly audioPlayer = inject(AudioAttachmentPlayerService);
   readonly messages = input.required<readonly ChatMessage[]>();
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly fallbackModelName = input.required<string>();
@@ -431,6 +471,20 @@ export class ChatMessageThreadComponent {
     if (last?.role === 'assistant' && !last.isError) return 'Response ready';
     return '';
   });
+
+  protected isSafeUrl(url: string | undefined): boolean {
+    return isSafeAttachmentUrl(url);
+  }
+
+  protected formatAttachmentDescription(bytes: number, durationSeconds?: number): string {
+    const sizeLabel = this.formatBytes(bytes);
+    if (durationSeconds !== undefined) {
+      const mins = Math.floor(durationSeconds / 60);
+      const secs = durationSeconds % 60;
+      return `${sizeLabel} · ${mins}:${secs.toString().padStart(2, '0')}`;
+    }
+    return sizeLabel;
+  }
 
   protected activeBranch(msg: ChatMessage): ChatResponseBranch | undefined {
     const branches = msg.branches ?? [];

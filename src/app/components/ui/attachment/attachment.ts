@@ -150,7 +150,7 @@ export class LkAttachmentDescription {
 
   protected readonly hostClass = computed(() =>
     cn(
-      'mt-0.5 block max-w-full min-w-0 truncate text-xs text-muted-foreground group-data-[state=error]/attachment:text-destructive/80',
+      'mt-0.5 block max-w-full min-w-0 truncate text-xs text-muted-foreground group-data-[state=error]/attachment:text-red-800 dark:group-data-[state=error]/attachment:text-red-200',
       this.class(),
     ),
   );

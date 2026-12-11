@@ -32,6 +32,7 @@ import { ChatPromptInputComponent } from './components/chat-prompt-input/chat-pr
     <app-chat-prompt-input
       [models]="store.models()"
       [selectedModel]="store.activeModel()"
+      [activeThreadKey]="store.activeThreadId()"
       [reasoningEnabled]="store.reasoningEnabled()"
       [ragEnabled]="store.ragEnabled()"
       [hasKnowledgeDocs]="store.hasKnowledgeDocs()"

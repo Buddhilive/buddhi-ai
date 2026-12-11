@@ -48,6 +48,7 @@ function toChatModelOption(model: ManagedModelView): ChatModelOption {
       ? 'Chrome Built-in AI · On-device'
       : 'LiteRT-LM · Local WebGPU',
     engineKind: isBuiltIn ? 'built-in-ai' : 'litert-lm',
+    modalityCapabilities: model.modalityCapabilities,
   };
 }
 
@@ -413,6 +414,9 @@ export class ChatStore implements OnDestroy {
       mediaType: file.mediaType,
       size: file.size,
       url: file.url,
+      kind: file.kind ?? (file.mediaType.startsWith('audio/') ? 'audio' : 'image'),
+      state: file.state ?? 'done',
+      ...(file.durationSeconds !== undefined ? { durationSeconds: file.durationSeconds } : {}),
     }));
 
     const promptText = trimmed || `Analyze ${files.length} attached file(s)`;

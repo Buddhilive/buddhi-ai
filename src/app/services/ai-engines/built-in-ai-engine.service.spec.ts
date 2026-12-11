@@ -361,4 +361,100 @@ describe('BuiltInAiEngineService', () => {
     );
     expect(service.status()).toBe('ready');
   });
+
+  it('checks multimodal availability and formats image PromptApiInputPart', async () => {
+    const promptStreamingMock = vi.fn().mockReturnValue(
+      new ReadableStream<string>({
+        start(controller) {
+          controller.enqueue('Image described.');
+          controller.close();
+        },
+      }),
+    );
+    const availabilityMock = vi.fn().mockResolvedValue('available');
+    const createMock = vi.fn().mockResolvedValue({
+      promptStreaming: promptStreamingMock,
+      destroy: vi.fn(),
+    });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: availabilityMock,
+      create: createMock,
+    };
+
+    const service = setupService();
+    await service.initialize('gemini-nano-prompt');
+
+    const response = await service.chat.completionStream({
+      model: 'gemini-nano-prompt',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'What is in this image?' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+          ],
+        },
+      ],
+    });
+
+    expect(availabilityMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedInputs: expect.arrayContaining([
+          { type: 'text', languages: ['en'] },
+          { type: 'image' },
+        ]),
+      }),
+    );
+    expect(createMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expectedInputs: expect.arrayContaining([{ type: 'image' }]),
+      }),
+    );
+    const promptArg = promptStreamingMock.mock.calls[0][0];
+    expect(Array.isArray(promptArg)).toBe(true);
+    expect(promptArg[0].content).toEqual(
+      expect.arrayContaining([
+        { type: 'text', value: 'What is in this image?' },
+        expect.objectContaining({ type: 'image' }),
+      ]),
+    );
+    expect(response.choices[0].message.content).toBe('Image described.');
+  });
+
+  it('reports a clear error when multimodal availability is unavailable', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const availabilityMock = vi
+      .fn()
+      .mockResolvedValueOnce('available')
+      .mockResolvedValueOnce('unavailable');
+    const createMock = vi.fn().mockResolvedValue({
+      promptStreaming: vi.fn(),
+      destroy: vi.fn(),
+    });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: availabilityMock,
+      create: createMock,
+    };
+
+    const service = setupService();
+    await service.initialize('gemini-nano-prompt');
+
+    await expect(
+      service.chat.completionStream({
+        model: 'gemini-nano-prompt',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Analyze image' },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow(/image/i);
+    errorSpy.mockRestore();
+  });
 });

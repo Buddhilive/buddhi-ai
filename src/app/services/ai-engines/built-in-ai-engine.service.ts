@@ -212,6 +212,21 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
         if (hasImage) expectedInputs.push({ type: 'image' });
         if (hasAudio) expectedInputs.push({ type: 'audio' });
 
+        if (isMultimodal) {
+          const multimodalAvailability = await api.availability({
+            expectedInputs,
+            expectedOutputs: [{ type: 'text', languages: ['en'] }],
+          });
+          if (multimodalAvailability !== 'available') {
+            const missing: string[] = [];
+            if (hasImage) missing.push('image');
+            if (hasAudio) missing.push('audio');
+            throw new Error(
+              `Chrome Built-in AI does not support ${missing.join(' or ')} input on this device/browser (availability: "${multimodalAvailability}").`,
+            );
+          }
+        }
+
         executionSession = await this.createSessionWithThinkingFallback(api, {
           expectedInputs,
           initialPrompts:

@@ -251,4 +251,17 @@ describe('LiteRtLmEngineService', () => {
     expect(deltas).toEqual([{ content: 'Streamed answer' }]);
     expect(response.choices[0].message.reasoning).toBeNull();
   });
+
+  it('passes multimodal backend flags in worker init for multimodal models', async () => {
+    const mockWorker = new MockLiteRtWorker();
+    const service = setupWithWorker(mockWorker);
+
+    await service.initialize('litert-gemma-4-e2b-it');
+    const initMsg = mockWorker.postedMessages.find((m) => m.type === 'init');
+    expect(initMsg?.type).toBe('init');
+    if (initMsg?.type === 'init') {
+      expect(initMsg.payload.enableVision).toBe(true);
+      expect(initMsg.payload.enableAudio).toBe(true);
+    }
+  });
 });

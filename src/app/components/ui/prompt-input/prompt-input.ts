@@ -20,21 +20,41 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
+  LucideAlertCircle,
   LucideCornerDownLeft,
   LucideDynamicIcon,
   LucideFile,
+  LucideFileAudio,
   LucideImage,
   LucideMic,
+  LucidePause,
+  LucidePlay,
   LucidePlus,
   LucideSquare,
   LucideX,
 } from '@lucide/angular';
+import { AudioAttachmentPlayerService } from '../../../features/chat/services/audio-attachment-player.service';
+import {
+  isSafeAttachmentUrl,
+  validateAttachmentMagicBytes,
+} from '../../../services/ai-engines/multimodal.utils';
 import { cn } from '../../../lib/utils/cn';
 import {
   buildConnectedPositions,
   type OverlayAlign,
   type OverlaySide,
 } from '../../../lib/utils/overlay-positions';
+import {
+  LkAttachment,
+  LkAttachmentAction,
+  LkAttachmentActions,
+  LkAttachmentContent,
+  LkAttachmentDescription,
+  LkAttachmentGroup,
+  LkAttachmentMedia,
+  LkAttachmentTitle,
+  type AttachmentState,
+} from '../attachment';
 import { buttonVariants, type ButtonSize, type ButtonVariant } from '../button';
 import { LkDropdownMenuItem } from '../dropdown-menu';
 import {
@@ -55,6 +75,11 @@ export interface PromptAttachmentFile {
   readonly size: number;
   readonly url?: string;
   readonly file?: File;
+  readonly kind?: 'image' | 'audio';
+  readonly state?: AttachmentState;
+  readonly durationSeconds?: number;
+  readonly errorMessage?: string;
+  readonly mismatchError?: boolean;
 }
 
 export interface PromptSubmitMessage {
@@ -133,30 +158,144 @@ export class LkPromptInputController {
         continue;
       }
 
-      if (accept && !matchesAccept(file, accept)) {
-        options?.onError?.({
-          code: 'accept',
-          message: `"${file.name}" does not match accepted file types.`,
-        });
-        continue;
-      }
-
-      const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-        ? URL.createObjectURL(file)
-        : undefined;
+      const id = `lk-att-${++nextAttachmentId}`;
+      const mime = (file.type || 'application/octet-stream').toLowerCase();
+      const kind: 'image' | 'audio' = mime.startsWith('audio/') ? 'audio' : 'image';
 
       accepted.push({
-        id: `lk-att-${++nextAttachmentId}`,
-        filename: file.name || 'attachment',
-        mediaType: file.type || 'application/octet-stream',
+        id,
+        filename: sanitizeFilename(file.name || 'attachment'),
+        mediaType: mime,
         size: file.size,
-        url,
         file,
+        kind,
+        state: 'uploading',
       });
     }
 
     if (accepted.length > 0) {
       this.files.update((prev) => [...prev, ...accepted]);
+      for (const item of accepted) {
+        void this.processAttachment(item, accept, options?.onError);
+      }
+    }
+  }
+
+  revalidateAgainstAccept(accept: string, mismatchMessage: string): void {
+    this.files.update((prev) =>
+      prev.map((item) => {
+        if (item.state === 'uploading' || item.state === 'processing') {
+          return item;
+        }
+        if (item.state === 'error' && !item.mismatchError) {
+          return item;
+        }
+        const syntheticFile = item.file ?? ({ type: item.mediaType, name: item.filename } as File);
+        const compatible = !accept || matchesAccept(syntheticFile, accept);
+        if (!compatible) {
+          return {
+            ...item,
+            state: 'error',
+            errorMessage: mismatchMessage,
+            mismatchError: true,
+          };
+        }
+        if (item.mismatchError) {
+          return {
+            ...item,
+            state: 'done',
+            errorMessage: undefined,
+            mismatchError: false,
+          };
+        }
+        return item;
+      }),
+    );
+  }
+
+  private updateFile(id: string, patch: Partial<PromptAttachmentFile>): void {
+    this.files.update((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
+  }
+
+  private async processAttachment(
+    item: PromptAttachmentFile,
+    accept: string | undefined,
+    onError?: (err: PromptInputError) => void,
+  ): Promise<void> {
+    const file = item.file;
+    if (!file) {
+      this.updateFile(item.id, { state: 'done' });
+      return;
+    }
+
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      if (!this.files().some((f) => f.id === item.id)) return;
+
+      this.updateFile(item.id, { state: 'processing', url: dataUrl });
+
+      const magic = await validateAttachmentMagicBytes(file, item.mediaType);
+      if (!this.files().some((f) => f.id === item.id)) return;
+
+      if (!magic.valid) {
+        const reason = magic.reason ?? `"${item.filename}" is not a supported image or audio file.`;
+        this.updateFile(item.id, { state: 'error', errorMessage: reason });
+        onError?.({ code: 'accept', message: reason });
+        return;
+      }
+
+      const resolvedMime = magic.detectedMime ?? item.mediaType;
+      const resolvedKind: 'image' | 'audio' = resolvedMime.startsWith('audio/') ? 'audio' : 'image';
+
+      if (accept && !matchesAccept({ type: resolvedMime, name: item.filename } as File, accept)) {
+        const reason = `"${item.filename}" (${resolvedMime}) is not supported by the active model.`;
+        this.updateFile(item.id, {
+          kind: resolvedKind,
+          mediaType: resolvedMime,
+          state: 'error',
+          errorMessage: reason,
+          mismatchError: true,
+        });
+        onError?.({ code: 'accept', message: reason });
+        return;
+      }
+
+      if (resolvedKind === 'image') {
+        const validImage = await probeImageDimensions(file);
+        if (!this.files().some((f) => f.id === item.id)) return;
+        if (!validImage.ok) {
+          this.updateFile(item.id, {
+            kind: 'image',
+            mediaType: resolvedMime,
+            state: 'error',
+            errorMessage: validImage.reason ?? 'Unable to decode image.',
+          });
+          return;
+        }
+        this.updateFile(item.id, {
+          kind: 'image',
+          mediaType: resolvedMime,
+          state: 'done',
+          errorMessage: undefined,
+        });
+        return;
+      }
+
+      const durationSeconds = await probeAudioDuration(dataUrl);
+      if (!this.files().some((f) => f.id === item.id)) return;
+      this.updateFile(item.id, {
+        kind: 'audio',
+        mediaType: resolvedMime,
+        state: 'done',
+        durationSeconds,
+        errorMessage: undefined,
+      });
+    } catch (err) {
+      if (!this.files().some((f) => f.id === item.id)) return;
+      this.updateFile(item.id, {
+        state: 'error',
+        errorMessage: err instanceof Error ? err.message : 'Failed to process attachment.',
+      });
     }
   }
 
@@ -183,7 +322,86 @@ export class LkPromptInputController {
   }
 }
 
-function matchesAccept(file: File, accept: string): boolean {
+function sanitizeFilename(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f]/g, '').trim() || 'attachment';
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  if (typeof FileReader === 'undefined') {
+    return file.arrayBuffer().then((buf) => {
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      const mime = file.type || 'application/octet-stream';
+      return `data:${mime};base64,${btoa(binary)}`;
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function probeImageDimensions(
+  file: File,
+): Promise<{ readonly ok: boolean; readonly reason?: string }> {
+  if (typeof createImageBitmap !== 'function') {
+    return { ok: true };
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const width = bitmap.width;
+    const height = bitmap.height;
+    bitmap.close();
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || width * height > 67_108_864) {
+      return { ok: false, reason: 'Image dimensions exceed maximum supported bounds (8192×8192).' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'Corrupt or unreadable image file.' };
+  }
+}
+
+function probeAudioDuration(url: string): Promise<number | undefined> {
+  if (typeof Audio === 'undefined' || !url) {
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const audio = new Audio();
+    const finish = (duration?: number) => {
+      if (settled) return;
+      settled = true;
+      audio.src = '';
+      resolve(duration);
+    };
+    const timer = setTimeout(() => finish(undefined), 350);
+    audio.addEventListener(
+      'loadedmetadata',
+      () => {
+        clearTimeout(timer);
+        const dur = Number.isFinite(audio.duration) ? Math.round(audio.duration) : undefined;
+        finish(dur);
+      },
+      { once: true },
+    );
+    audio.addEventListener(
+      'error',
+      () => {
+        clearTimeout(timer);
+        finish(undefined);
+      },
+      { once: true },
+    );
+    audio.src = url;
+  });
+}
+
+function matchesAccept(file: { readonly type: string; readonly name: string }, accept: string): boolean {
   const patterns = accept
     .split(',')
     .map((s) => s.trim().toLowerCase())
@@ -304,7 +522,12 @@ export class LkPromptInput {
   readonly canSubmit = computed(() => {
     if (this.disabled()) return false;
     if (this.status() === 'streaming' || this.status() === 'submitted') return true;
-    return this.controller.text().trim().length > 0 || this.controller.files().length > 0;
+    const files = this.controller.files();
+    const hasBlockingAttachment = files.some(
+      (f) => f.state === 'uploading' || f.state === 'processing' || f.state === 'error',
+    );
+    if (hasBlockingAttachment) return false;
+    return this.controller.text().trim().length > 0 || files.length > 0;
   });
 
   submit(): void {
@@ -316,6 +539,7 @@ export class LkPromptInput {
 
     const text = this.controller.text().trim();
     const files = this.controller.files();
+    if (!this.canSubmit()) return;
     if (!text && files.length === 0) return;
 
     this.promptSubmit.emit({ text, files: [...files] });
@@ -650,57 +874,144 @@ export class LkPromptInputSubmit {
  */
 @Component({
   selector: 'lk-prompt-input-attachments',
-  imports: [LucideDynamicIcon, LucideX],
+  imports: [
+    LucideAlertCircle,
+    LucideFileAudio,
+    LucidePause,
+    LucidePlay,
+    LucideX,
+    LkAttachment,
+    LkAttachmentAction,
+    LkAttachmentActions,
+    LkAttachmentContent,
+    LkAttachmentDescription,
+    LkAttachmentGroup,
+    LkAttachmentMedia,
+    LkAttachmentTitle,
+    LkSpinner,
+  ],
   host: {
     'data-slot': 'prompt-input-attachments',
     '[attr.hidden]': 'controller.files().length === 0 ? "" : null',
     '[class]': 'hostClass()',
   },
   template: `
-    @for (file of controller.files(); track file.id) {
-      <div
-        data-slot="prompt-input-attachment"
-        class="group relative flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground"
-      >
-        @if (file.mediaType.startsWith('image/') && file.url) {
-          <img
-            [src]="file.url"
-            [alt]="file.filename"
-            class="size-6 rounded-sm object-cover"
-          />
-        } @else {
-          <svg [lucideIcon]="file.mediaType.startsWith('image/') ? ImageIcon : FileIcon"
-           
-            class="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden="true"
-          />
-        }
-        <span class="max-w-36 truncate font-medium">{{ file.filename }}</span>
-        <button
-          type="button"
-          class="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          [attr.aria-label]="'Remove ' + file.filename"
-          (click)="controller.removeFile(file.id)"
+    <lk-attachment-group>
+      @for (file of controller.files(); track file.id) {
+        <lk-attachment
+          size="sm"
+          [state]="file.state ?? 'done'"
+          data-slot="prompt-input-attachment"
         >
-          <svg lucideX class="size-3" aria-hidden="true" />
-        </button>
-      </div>
-    }
+          <lk-attachment-media
+            [variant]="
+              file.mediaType.startsWith('image/') && isSafeUrl(file.url) && file.state !== 'error'
+                ? 'image'
+                : 'icon'
+            "
+          >
+            @if (file.state === 'uploading' || file.state === 'processing') {
+              <lk-spinner class="size-3.5 text-primary" aria-hidden="true" />
+            } @else if (file.state === 'error') {
+              <svg lucideAlertCircle class="size-4" aria-hidden="true" />
+            } @else if (file.mediaType.startsWith('image/') && isSafeUrl(file.url)) {
+              <img [src]="file.url" [alt]="'Attached image: ' + file.filename" />
+            } @else {
+              <svg lucideFileAudio class="size-4" aria-hidden="true" />
+            }
+          </lk-attachment-media>
+
+          <lk-attachment-content>
+            <lk-attachment-title>{{ file.filename }}</lk-attachment-title>
+            <lk-attachment-description>
+              @if (file.state === 'error') {
+                {{ file.errorMessage || 'Unsupported attachment' }}
+              } @else if (file.state === 'uploading') {
+                Reading file…
+              } @else if (file.state === 'processing') {
+                Validating…
+              } @else {
+                {{ formatMetadata(file) }}
+              }
+            </lk-attachment-description>
+          </lk-attachment-content>
+
+          <lk-attachment-actions>
+            @if (
+              (file.kind === 'audio' || file.mediaType.startsWith('audio/')) &&
+              (file.state ?? 'done') === 'done' &&
+              isSafeUrl(file.url)
+            ) {
+              <button
+                lkAttachmentAction
+                size="icon-xs"
+                [attr.aria-label]="
+                  (audioPlayer.isPlaying(file.id) ? 'Pause audio ' : 'Play audio ') + file.filename
+                "
+                [attr.aria-pressed]="audioPlayer.isPlaying(file.id)"
+                (click)="audioPlayer.toggle(file.id, file.url)"
+              >
+                @if (audioPlayer.isPlaying(file.id)) {
+                  <svg lucidePause class="size-3" aria-hidden="true" />
+                } @else {
+                  <svg lucidePlay class="size-3" aria-hidden="true" />
+                }
+              </button>
+            }
+            <button
+              lkAttachmentAction
+              size="icon-xs"
+              [attr.aria-label]="'Remove ' + file.filename"
+              (click)="removeAttachment(file.id)"
+            >
+              <svg lucideX class="size-3" aria-hidden="true" />
+            </button>
+          </lk-attachment-actions>
+        </lk-attachment>
+      }
+    </lk-attachment-group>
   `,
 })
 export class LkPromptInputAttachments {
   protected readonly controller = inject(LkPromptInputController);
+  protected readonly audioPlayer = inject(AudioAttachmentPlayerService);
   protected readonly FileIcon = LucideFile;
   protected readonly ImageIcon = LucideImage;
 
   readonly class = input<string>('');
   protected readonly hostClass = computed(() =>
     cn(
-      'flex w-full flex-wrap items-center gap-2',
+      'w-full',
       this.controller.files().length === 0 && 'hidden',
       this.class(),
     ),
   );
+
+  protected isSafeUrl(url: string | undefined): boolean {
+    return isSafeAttachmentUrl(url);
+  }
+
+  protected removeAttachment(id: string): void {
+    if (this.audioPlayer.isPlaying(id)) {
+      this.audioPlayer.stop();
+    }
+    this.controller.removeFile(id);
+  }
+
+  protected formatMetadata(file: PromptAttachmentFile): string {
+    const sizeLabel =
+      file.size < 1024
+        ? `${file.size} B`
+        : file.size < 1024 * 1024
+          ? `${(file.size / 1024).toFixed(1)} KB`
+          : `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+    if (file.durationSeconds !== undefined) {
+      const mins = Math.floor(file.durationSeconds / 60);
+      const secs = file.durationSeconds % 60;
+      return `${sizeLabel} · ${mins}:${secs.toString().padStart(2, '0')}`;
+    }
+    return sizeLabel;
+  }
 }
 
 /**

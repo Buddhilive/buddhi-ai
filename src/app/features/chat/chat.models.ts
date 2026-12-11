@@ -1,6 +1,8 @@
 import { InjectionToken } from '@angular/core';
+import type { AttachmentState } from '../../components/ui/attachment';
 import type { ChatSubmitStatus } from '../../components/ui/prompt-input';
 import type { EngineKind } from '../../services/ai-engines/ai-engine.types';
+import type { EngineModalityCapabilities } from '../../services/model-management.types';
 
 export interface ChatModelOption {
   readonly id: string;
@@ -10,6 +12,7 @@ export interface ChatModelOption {
   readonly summary: string;
   readonly engineKind?: EngineKind;
   readonly shortcut?: string;
+  readonly modalityCapabilities?: EngineModalityCapabilities;
 }
 
 export interface ChatSourceLink {
@@ -29,6 +32,10 @@ export interface ChatAttachmentItem {
   readonly mediaType: string;
   readonly size: number;
   readonly url?: string;
+  readonly kind?: 'image' | 'audio';
+  readonly state?: AttachmentState;
+  readonly durationSeconds?: number;
+  readonly errorMessage?: string;
 }
 
 export interface ChatThoughtStep {

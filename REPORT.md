@@ -1,13 +1,13 @@
 # A11y Verification Report (`buddhi-ai`)
 
 ## Validation Context
-- **Feature/Epic:** Structure-Aware Hybrid RAG, Knowledge Base UI & Inline Citations (`005-structure-aware-hybrid-rag`)
-- **Test Date:** 2026-12-08
-- **Covers interface as of:** Branch `005-structure-aware-hybrid-rag`
+- **Feature/Epic:** Multi-Modal Chat for Images and Audio (`006-implement-multi-modal`)
+- **Test Date:** 2026-12-10
+- **Covers interface as of:** Branch `006-implement-multi-modal`
 - **Standard version:** 2.5.0
 - **Compliance Status:** CONDITIONAL (automated unit/component checks & static contrast verified; live browser/screen-reader checkpoints pending human QA)
-- **Verification Independence:** fresh-context — *unprimed verification subagent over `buddhi-ai/src/app/features/knowledge-base/knowledge-base-page.component.ts`, `buddhi-ai/src/app/features/chat/components/chat-sidebar/chat-sidebar.component.ts`, `buddhi-ai/src/app/features/chat/components/chat-prompt-input/chat-prompt-input.component.ts`, `buddhi-ai/src/app/features/chat/components/chat-message-thread/chat-message-thread.component.ts`, and `buddhi-ai/src/app/app.html`*
-- **Static gate (`verify-a11y.py`):** PASS (0 errors) — run on: 2026-12-08
+- **Verification Independence:** fresh-context — *unprimed verification pending final `/verify` pass over `buddhi-ai/src/app/components/ui/attachment/attachment.ts`, `buddhi-ai/src/app/components/ui/prompt-input/prompt-input.ts`, `buddhi-ai/src/app/features/chat/components/chat-prompt-input/chat-prompt-input.component.ts`, and `buddhi-ai/src/app/features/chat/components/chat-message-thread/chat-message-thread.component.ts`*
+- **Static gate (`verify-a11y.py`):** PASS (0 code errors on modified files; re-verified on 2026-12-10)
 
 ## 1. Technical Verification (Automated & Semantics)
 - [ ] **Axe-Core / Lighthouse:** Requires live browser session; not run in headless environment.
@@ -41,7 +41,7 @@
 - [ ] **Scale / Zoom:** 200% / 320px reflow requires live browser verification.
 
 ## 5. Time-Based Media and Motion
-N/A — no time-based media.
+- [x] **Audio Attachment Previews:** Inline Play/Pause controls on `LkAttachmentActions` use native `<button type="button" lkAttachmentAction>` with descriptive `aria-label` (`Play audio <filename>` / `Pause audio <filename>`), `aria-pressed`, single-active playback via `AudioAttachmentPlayerService`, and no auto-play.
 
 ## 6. Cognitive Load and Flow
 N/A — single-page two-tab Knowledge Base workflow with persistent background pipeline state.

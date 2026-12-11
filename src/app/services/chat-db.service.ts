@@ -77,14 +77,19 @@ export function formatRelativeTimestamp(updatedAtMs: number): string {
 
 function sanitizeMessagesForStorage(messages: readonly ChatMessage[]): readonly ChatMessage[] {
   return messages.map((msg) => {
-    if (!msg.branches || msg.branches.length === 0) return msg;
+    const sanitizedAttachments = msg.attachments?.map((att) =>
+      att.url?.startsWith('blob:') ? { ...att, url: undefined } : att,
+    );
+    const sanitizedBranches = msg.branches?.map((branch) => ({
+      ...branch,
+      isStreaming: false,
+      isReasoningStreaming: false,
+    }));
+    if (!sanitizedAttachments && !sanitizedBranches) return msg;
     return {
       ...msg,
-      branches: msg.branches.map((branch) => ({
-        ...branch,
-        isStreaming: false,
-        isReasoningStreaming: false,
-      })),
+      ...(sanitizedAttachments ? { attachments: sanitizedAttachments } : {}),
+      ...(sanitizedBranches ? { branches: sanitizedBranches } : {}),
     };
   });
 }

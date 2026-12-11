@@ -1,4 +1,55 @@
-import type { ManagedModelDefinition } from './model-management.types';
+import type { EngineModalityCapabilities, ManagedModelDefinition } from './model-management.types';
+
+export const BUILT_IN_AI_IMAGE_MIME_TYPES: readonly string[] = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+];
+
+export const BUILT_IN_AI_AUDIO_MIME_TYPES: readonly string[] = [
+  'audio/wav',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/ogg',
+  'audio/webm',
+];
+
+// Matches @litert-lm/core SUPPORTED_IMAGE_MIME_TYPES without pulling @litert-lm/core into the initial bundle
+export const LITERT_IMAGE_MIME_TYPES: readonly string[] = [
+  'image/jpeg',
+  'image/png',
+  'image/bmp',
+  'image/gif',
+  'image/x-tga',
+  'image/vnd.adobe.photoshop',
+  'image/vnd.radiance',
+  'image/x-portable-pixmap',
+  'image/x-portable-graymap',
+];
+
+// Matches @litert-lm/core SUPPORTED_AUDIO_MIME_TYPES without pulling @litert-lm/core into the initial bundle
+export const LITERT_AUDIO_MIME_TYPES: readonly string[] = [
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/mp3',
+  'audio/mpeg',
+  'audio/flac',
+  'audio/x-flac',
+];
+
+const BUILT_IN_MULTIMODAL_CAPABILITIES: EngineModalityCapabilities = {
+  modalities: ['text', 'image', 'audio'],
+  acceptedImageMimeTypes: BUILT_IN_AI_IMAGE_MIME_TYPES,
+  acceptedAudioMimeTypes: BUILT_IN_AI_AUDIO_MIME_TYPES,
+};
+
+const LITERT_MULTIMODAL_CAPABILITIES: EngineModalityCapabilities = {
+  modalities: ['text', 'image', 'audio'],
+  acceptedImageMimeTypes: LITERT_IMAGE_MIME_TYPES,
+  acceptedAudioMimeTypes: LITERT_AUDIO_MIME_TYPES,
+};
 
 export const MODEL_CACHE_NAME = 'buddhi-ai-models-v1';
 
@@ -14,6 +65,7 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     estimatedSizeBytes: 1_700_000_000,
     minMemoryGb: 4,
     capabilities: ['Chat', 'Reasoning', 'Offline-ready'],
+    modalityCapabilities: BUILT_IN_MULTIMODAL_CAPABILITIES,
   },
   {
     id: 'gemini-nano-summarizer',
@@ -53,6 +105,7 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     minMemoryGb: 8,
     requiresWebGpu: true,
     capabilities: ['Chat', 'WebGPU', 'LiteRT-LM'],
+    modalityCapabilities: LITERT_MULTIMODAL_CAPABILITIES,
   },
   {
     id: 'litert-gemma-4-e2b-it',
@@ -68,6 +121,7 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     minMemoryGb: 4,
     requiresWebGpu: true,
     capabilities: ['Chat', 'WebGPU', 'LiteRT-LM'],
+    modalityCapabilities: LITERT_MULTIMODAL_CAPABILITIES,
   },
   {
     id: 'litert-embeddinggemma-2-740m',

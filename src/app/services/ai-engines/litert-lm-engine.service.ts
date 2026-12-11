@@ -113,11 +113,14 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         this.worker = worker;
         this.usingWorker.set(true);
         this.attachWorkerListeners(worker);
+        const modalities = definition.modalityCapabilities?.modalities ?? [];
         const initPayload: LiteRtWorkerInitPayload = {
           modelId,
           cacheName: MODEL_CACHE_NAME,
           downloadUrl: definition.downloadUrl,
           huggingfaceRepo: definition.huggingfaceRepo,
+          enableVision: modalities.includes('image'),
+          enableAudio: modalities.includes('audio'),
         };
         await this.sendWorkerRpc({ id: 0, type: 'init', payload: initPayload }, signal);
       } else {
@@ -220,27 +223,35 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
     const enableThinking = request.reasoning?.enabled ?? false;
     const systemMessages = request.messages.filter((m) => m.role === 'system');
+    const nonSystem = request.messages.filter((m) => m.role !== 'system');
+    const priorMessages = nonSystem.slice(0, -1);
+
+    const prefaceMessages: { role: 'system' | 'user' | 'assistant'; content: Awaited<ReturnType<typeof toLiteRtContentParts>> }[] = [];
+    for (const m of systemMessages) {
+      prefaceMessages.push({
+        role: 'system',
+        content: [{ type: 'text', text: extractTextFromContent(m.content) }],
+      });
+    }
+    for (const m of priorMessages) {
+      prefaceMessages.push({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: await toLiteRtContentParts(m.content),
+      });
+    }
+
     const conversation = await this.mainThreadEngine.createConversation({
       preface: {
-        ...(systemMessages.length > 0
-          ? {
-              messages: systemMessages.map((m) => ({
-                role: 'system',
-                content: [{ type: 'text', text: extractTextFromContent(m.content) }],
-              })),
-            }
-          : {}),
+        ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
         extra_context: { enable_thinking: enableThinking },
       },
       filterChannelContentFromKvCache: true,
     });
 
-    const nonSystem = request.messages.filter((m) => m.role !== 'system');
     const lastMessage = nonSystem[nonSystem.length - 1];
-    const hasMultimodalLast = lastMessage && typeof lastMessage.content !== 'string';
-    const contentParts = hasMultimodalLast
+    const contentParts = lastMessage
       ? await toLiteRtContentParts(lastMessage.content)
-      : [{ type: 'text' as const, text: this.formatMessagesPrompt(request.messages) }];
+      : [{ type: 'text' as const, text: '' }];
     const completionId = `chatcmpl-litert-${Date.now()}`;
 
     try {
@@ -458,7 +469,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     definition: ManagedModelDefinition,
     signal?: AbortSignal,
   ): Promise<void> {
-    const { Engine } = await import('@litert-lm/core');
+    const { Backend, Engine } = await import('@litert-lm/core');
     if (signal?.aborted) {
       throw new DOMException('Engine initialization aborted.', 'AbortError');
     }
@@ -470,10 +481,30 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       huggingfaceRepo: definition.huggingfaceRepo,
     });
 
-    this.mainThreadEngine = await Engine.create({
-      model: modelInput,
-      mainExecutorSettings: { maxNumTokens: 8192 },
-    });
+    const modalities = definition.modalityCapabilities?.modalities ?? [];
+    const enableVision = modalities.includes('image');
+    const enableAudio = modalities.includes('audio');
+
+    try {
+      this.mainThreadEngine = await Engine.create({
+        model: modelInput,
+        ...(enableVision ? { visionBackend: Backend.GPU } : {}),
+        ...(enableAudio ? { audioBackend: Backend.CPU } : {}),
+        mainExecutorSettings: { maxNumTokens: 8192 },
+      });
+    } catch (multimodalErr) {
+      if (!enableVision && !enableAudio) {
+        throw multimodalErr;
+      }
+      console.warn(
+        '[LiteRtLmEngine] Multimodal backend init failed, falling back to text-only engine:',
+        multimodalErr,
+      );
+      this.mainThreadEngine = await Engine.create({
+        model: modelInput,
+        mainExecutorSettings: { maxNumTokens: 8192 },
+      });
+    }
   }
 
   private async releaseResources(): Promise<void> {
