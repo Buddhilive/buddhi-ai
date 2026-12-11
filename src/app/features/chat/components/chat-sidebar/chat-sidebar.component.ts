@@ -1,6 +1,7 @@
 import { Component, computed, input, output } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
+  LucideBarChart3,
   LucideChevronsUpDown,
   LucideCpu,
   LucideDatabase,
@@ -326,6 +327,14 @@ import type { ChatThread } from '../../chat.models';
                 <lk-dropdown-menu-separator />
                 <a
                   lkDropdownMenuItem
+                  routerLink="/app/usage"
+                  data-testid="sidebar-usage-link"
+                >
+                  <lk-icon [icon]="BarChart3Icon" class="size-4 text-muted-foreground" />
+                  <span>Usage</span>
+                </a>
+                <a
+                  lkDropdownMenuItem
                   routerLink="/app/settings"
                   data-testid="sidebar-settings-link"
                 >
@@ -358,6 +367,7 @@ export class ChatSidebarComponent {
   readonly exportThread = output<string>();
   readonly navigateHome = output<void>();
 
+  protected readonly BarChart3Icon = LucideBarChart3;
   protected readonly ChevronsIcon = LucideChevronsUpDown;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;

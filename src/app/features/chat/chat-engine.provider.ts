@@ -511,11 +511,13 @@ export class ChatEngineProvider implements ChatResponseProvider {
           });
 
       if (signal.aborted) {
+        const partialTokens = estimateTokens(fullReasoning + fullContent);
         callbacks.onTraceEvent?.({
           type: 'trace-finish',
           status: 'aborted',
           endedAt: new Date().toISOString(),
           durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+          ...(partialTokens > 0 ? { tokensGenerated: partialTokens, outputTokens: partialTokens } : {}),
           output: { content: fullContent, ...(fullReasoning ? { reasoning: fullReasoning } : {}) },
         });
         return;
@@ -526,6 +528,16 @@ export class ChatEngineProvider implements ChatResponseProvider {
         reasoningStartMs !== null && reasoningEndMs === null
           ? Math.max(1, Math.round((performance.now() - reasoningStartMs) / 1000))
           : undefined;
+      const reportedInputTokens = response.usage?.prompt_tokens ?? 0;
+      const estimatedInputTokens = messages.reduce((sum, msg) => {
+        if (typeof msg.content === 'string') return sum + estimateTokens(msg.content);
+        const textOnly = msg.content
+          .filter((p): p is { readonly type: 'text'; readonly text: string } => p.type === 'text')
+          .map((p) => p.text)
+          .join(' ');
+        return sum + estimateTokens(textOnly);
+      }, 0);
+      const inputTokens = reportedInputTokens > 0 ? reportedInputTokens : estimatedInputTokens;
       const reportedTokens = response.usage?.completion_tokens ?? 0;
       const tokensGenerated =
         reportedTokens > 0 ? reportedTokens : estimateTokens(fullReasoning + fullContent);
@@ -537,6 +549,7 @@ export class ChatEngineProvider implements ChatResponseProvider {
         },
         metadata: {
           tokensGenerated,
+          inputTokens,
           ...(finalReasoningDuration !== undefined
             ? { reasoningDurationSec: finalReasoningDuration }
             : {}),
@@ -548,6 +561,8 @@ export class ChatEngineProvider implements ChatResponseProvider {
         endedAt: new Date().toISOString(),
         durationMs,
         tokensGenerated,
+        inputTokens,
+        outputTokens: tokensGenerated,
         output: {
           content: fullContent,
           ...(fullReasoning ? { reasoning: fullReasoning } : {}),
@@ -579,11 +594,13 @@ export class ChatEngineProvider implements ChatResponseProvider {
       callbacks.onComplete();
     } catch (err) {
       if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        const partialTokens = estimateTokens(fullReasoning + fullContent);
         callbacks.onTraceEvent?.({
           type: 'trace-finish',
           status: 'aborted',
           endedAt: new Date().toISOString(),
           durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+          ...(partialTokens > 0 ? { tokensGenerated: partialTokens, outputTokens: partialTokens } : {}),
           output: { content: fullContent, ...(fullReasoning ? { reasoning: fullReasoning } : {}) },
         });
         return;

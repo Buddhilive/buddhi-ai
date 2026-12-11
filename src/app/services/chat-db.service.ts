@@ -346,6 +346,24 @@ export class ChatDbService {
     };
   }
 
+  async getAllTracesForBackfill(): Promise<readonly ChatTrace[]> {
+    const db = await this.ensureDb();
+    if (!db) return [];
+
+    const result = await db.query<{ readonly traces: readonly ChatTrace[] | string | null }>(
+      `SELECT traces FROM chats WHERE jsonb_array_length(traces) > 0`,
+    );
+    const all: ChatTrace[] = [];
+    for (const row of result.rows) {
+      const raw = typeof row.traces === 'string' ? JSON.parse(row.traces) : row.traces;
+      const normalized = normalizeLoadedTraces(raw);
+      if (normalized) {
+        all.push(...normalized);
+      }
+    }
+    return all;
+  }
+
   private async ensureDb(): Promise<PGlite | null> {
     if (!this.isBrowser || !this.isDefaultFactory) {
       return null;

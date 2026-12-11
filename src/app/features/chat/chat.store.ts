@@ -9,6 +9,7 @@ import type {
 } from '../../components/ui/prompt-input';
 import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
 import { ChatDbService } from '../../services/chat-db.service';
+import { UsageAnalyticsService } from '../../services/usage-analytics.service';
 import type { ChatThreadSummary } from '../../services/chat-db.types';
 import { ModelManagementService } from '../../services/model-management.service';
 import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
@@ -107,6 +108,7 @@ export class ChatStore implements OnDestroy {
   private readonly engineCoordinator = inject(ModelEngineCoordinatorService);
   private readonly compaction = inject(ChatCompactionService);
   private readonly chatDb = inject(ChatDbService);
+  private readonly usageAnalytics = inject(UsageAnalyticsService);
   private readonly router = inject(Router);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly destroyRef = inject(DestroyRef);
@@ -843,17 +845,49 @@ export class ChatStore implements OnDestroy {
   }
 
   private applyTraceEventToThread(threadId: string, traceId: string, event: ChatTraceEvent): void {
+    let finishedTrace: ChatTrace | null = null;
     this.threads.update((list) =>
       list.map((t) => {
         if (t.id !== threadId) return t;
         return {
           ...t,
-          traces: (t.traces ?? []).map((trace) =>
-            trace.id === traceId ? applyTraceEvent(trace, event) : trace,
-          ),
+          traces: (t.traces ?? []).map((trace) => {
+            if (trace.id !== traceId) return trace;
+            const updated = applyTraceEvent(trace, event);
+            if (event.type === 'trace-finish') {
+              finishedTrace = updated;
+            }
+            return updated;
+          }),
         };
       }),
     );
+
+    if (event.type === 'trace-finish' && finishedTrace) {
+      const tr: ChatTrace = finishedTrace;
+      const modelId = tr.modelId ?? 'unknown';
+      const matchedModel = this.models().find((m) => m.id === modelId);
+      const inputTokens = Math.max(0, event.inputTokens ?? 0);
+      const outputTokens = Math.max(0, event.outputTokens ?? event.tokensGenerated ?? tr.tokensGenerated ?? 0);
+      const parsedMs = Date.parse(event.endedAt);
+      void this.usageAnalytics.recordEvent({
+        id: uid('usage'),
+        timestamp: event.endedAt,
+        timestampMs: Number.isFinite(parsedMs) ? parsedMs : Date.now(),
+        modelId,
+        modelName: tr.modelName ?? matchedModel?.name ?? modelId,
+        engineKind: matchedModel?.engineKind ?? 'unknown',
+        operation: tr.kind,
+        status: event.status,
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        durationMs: Math.max(0, event.durationMs),
+        ...(event.error ? { errorMessage: event.error } : {}),
+        threadId,
+        traceId: tr.id,
+      });
+    }
   }
 
   private finalizeOpenTrace(

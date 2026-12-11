@@ -141,6 +141,8 @@ export type ChatTraceEvent =
       readonly durationMs: number;
       readonly output?: unknown;
       readonly tokensGenerated?: number;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
       readonly error?: string;
     };
 
