@@ -457,4 +457,128 @@ describe('BuiltInAiEngineService', () => {
     ).rejects.toThrow(/image/i);
     errorSpy.mockRestore();
   });
+
+  it('releases baseSession for multimodal audio and retries once with a standard session on InvalidStateError', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const baseDestroyMock = vi.fn();
+    const destroyedError = new DOMException(
+      'The model execution session has been destroyed.',
+      'InvalidStateError',
+    );
+    async function* retryStream() {
+      yield { type: 'text' as const, value: 'Audio transcribed cleanly.' };
+    }
+
+    const createMock = vi
+      .fn()
+      // 1. initialize() baseSession
+      .mockResolvedValueOnce({
+        prompt: vi.fn(),
+        destroy: baseDestroyMock,
+      })
+      // 2. First multimodal attempt (with thinking options) -> throws InvalidStateError during promptStreaming
+      .mockResolvedValueOnce({
+        promptStreaming: vi.fn().mockImplementation(() => {
+          throw destroyedError;
+        }),
+        destroy: vi.fn(),
+      })
+      // 3. Fallback baseSession in createFallbackBaseSession()
+      .mockResolvedValueOnce({
+        prompt: vi.fn(),
+        destroy: vi.fn(),
+      })
+      // 4. Retry standard multimodal session
+      .mockResolvedValueOnce({
+        promptStreaming: vi.fn().mockReturnValue(retryStream()),
+        destroy: vi.fn(),
+      });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: createMock,
+    };
+
+    const service = setupService();
+    await service.initialize('gemini-nano-prompt');
+
+    const response = await service.chat.completionStream({
+      model: 'gemini-nano-prompt',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Transcribe this wav file' },
+            { type: 'input_audio', input_audio: { data: 'UklGRg==', format: 'wav' } },
+          ],
+        },
+      ],
+      reasoning: { enabled: true },
+    });
+
+    expect(baseDestroyMock).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(response.choices[0].message.content).toBe('Audio transcribed cleanly.');
+    // Retry session must not pass experimental thinking options
+    const retryCreateOptions = createMock.mock.calls[3][0];
+    expect(retryCreateOptions.thinking).toBeUndefined();
+    expect(retryCreateOptions.expectedInputs).toEqual([
+      { type: 'text', languages: ['en'] },
+      { type: 'audio' },
+    ]);
+  });
+
+  it('maps InvalidStateError to an actionable user message when retry also fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const destroyedError = new DOMException(
+      'The model execution session has been destroyed.',
+      'InvalidStateError',
+    );
+    const createMock = vi
+      .fn()
+      .mockResolvedValueOnce({ prompt: vi.fn(), destroy: vi.fn() })
+      .mockResolvedValueOnce({
+        promptStreaming: vi.fn().mockImplementation(() => {
+          throw destroyedError;
+        }),
+        destroy: vi.fn(),
+      })
+      .mockResolvedValueOnce({ prompt: vi.fn(), destroy: vi.fn() })
+      .mockResolvedValueOnce({
+        promptStreaming: vi.fn().mockImplementation(() => {
+          throw destroyedError;
+        }),
+        destroy: vi.fn(),
+      });
+
+    (globalThis as Record<string, unknown>)['LanguageModel'] = {
+      availability: vi.fn().mockResolvedValue('available'),
+      create: createMock,
+    };
+
+    const service = setupService();
+    const emitted: EngineErrorEvent[] = [];
+    const sub = service.errors$.subscribe((err) => emitted.push(err));
+
+    await service.initialize('gemini-nano-prompt');
+    await expect(
+      service.chat.completionStream({
+        model: 'gemini-nano-prompt',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Transcribe this wav file' },
+              { type: 'input_audio', input_audio: { data: 'UklGRg==', format: 'wav' } },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+
+    expect(emitted.length).toBe(1);
+    expect(emitted[0].userMessage).toContain('destroyed or reset');
+    sub.unsubscribe();
+  });
 });

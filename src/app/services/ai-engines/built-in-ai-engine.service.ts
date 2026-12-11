@@ -24,7 +24,7 @@ import {
 
 interface PromptApiInputPart {
   readonly type: 'text' | 'image' | 'audio';
-  readonly value: string | Blob;
+  readonly value: string | Blob | AudioBuffer;
 }
 
 interface PromptApiMessage {
@@ -195,6 +195,67 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       );
     }
 
+    try {
+      return await this.executeCompletionAttempt(request, options, session, false);
+    } catch (err) {
+      if (this.isAbortError(err)) {
+        throw err;
+      }
+      if (this.isSessionDestroyedError(err) && !options?.signal?.aborted) {
+        console.warn(
+          '[BuiltInAiEngine] Model execution session was destroyed; recreating a standard session and retrying once.',
+          err,
+        );
+        this.destroySession();
+        try {
+          const fallbackSession = await this.createFallbackBaseSession(request.model, options?.signal);
+          return await this.executeCompletionAttempt(request, options, fallbackSession, true);
+        } catch (retryErr) {
+          if (this.isAbortError(retryErr)) {
+            throw retryErr;
+          }
+          throw this.reportError(
+            request.model,
+            this.mapUserError(retryErr, 'Chrome Built-in AI failed while generating a response.'),
+            `Chrome Built-in AI completion error for model "${request.model}".`,
+            retryErr,
+          );
+        }
+      }
+      throw this.reportError(
+        request.model,
+        this.mapUserError(err, 'Chrome Built-in AI failed while generating a response.'),
+        `Chrome Built-in AI completion error for model "${request.model}".`,
+        err,
+      );
+    }
+  }
+
+  private async createFallbackBaseSession(
+    modelId: string,
+    signal?: AbortSignal,
+  ): Promise<PromptApiSession> {
+    const api = this.getLanguageModelApi();
+    if (!api) {
+      throw new Error('globalThis.LanguageModel is undefined.');
+    }
+    const session = await api.create({
+      expectedInputs: [{ type: 'text', languages: ['en'] }],
+      expectedOutputs: [{ type: 'text', languages: ['en'] }],
+      signal,
+    });
+    this.baseSession = session;
+    this.activeModelId.set(modelId);
+    this.status.set('ready');
+    return session;
+  }
+
+  private async executeCompletionAttempt(
+    request: OpenAiChatCompletionRequest,
+    options: EngineStreamOptions | undefined,
+    session: PromptApiSession,
+    forceStandardSession: boolean,
+  ): Promise<OpenAiChatCompletionResponse> {
     let executionSession: PromptApiSession = session;
     let shouldDestroyExecutionSession = false;
 
@@ -203,9 +264,12 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       const { hasImage, hasAudio } = detectModalities(request.messages);
       const isMultimodal = hasImage || hasAudio;
       const api = this.getLanguageModelApi();
-      const thinkingEnabled = request.reasoning?.enabled ?? false;
+      const thinkingEnabled = !forceStandardSession && (request.reasoning?.enabled ?? false);
 
-      if ((systemMessages.length > 0 || isMultimodal || request.reasoning !== undefined) && api) {
+      if (
+        (systemMessages.length > 0 || isMultimodal || (!forceStandardSession && request.reasoning !== undefined)) &&
+        api
+      ) {
         const expectedInputs: { type: string; languages?: readonly string[] }[] = [
           { type: 'text', languages: ['en'] },
         ];
@@ -225,21 +289,40 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
               `Chrome Built-in AI does not support ${missing.join(' or ')} input on this device/browser (availability: "${multimodalAvailability}").`,
             );
           }
+          // Release the text-only baseSession before allocating a multimodal session so Chrome
+          // does not hit single-session / VRAM limits on-device.
+          this.destroySession();
         }
 
-        executionSession = await this.createSessionWithThinkingFallback(api, {
-          expectedInputs,
-          initialPrompts:
-            systemMessages.length > 0
-              ? systemMessages.map((m) => ({
-                  role: 'system',
-                  content: extractTextFromContent(m.content),
-                }))
-              : undefined,
-          temperature: request.temperature,
-          signal: options?.signal,
-          thinkingEnabled,
-        });
+        if (forceStandardSession) {
+          executionSession = await api.create({
+            expectedInputs,
+            expectedOutputs: [{ type: 'text', languages: ['en'] }],
+            initialPrompts:
+              systemMessages.length > 0
+                ? systemMessages.map((m) => ({
+                    role: 'system',
+                    content: extractTextFromContent(m.content),
+                  }))
+                : undefined,
+            temperature: request.temperature,
+            signal: options?.signal,
+          });
+        } else {
+          executionSession = await this.createSessionWithThinkingFallback(api, {
+            expectedInputs,
+            initialPrompts:
+              systemMessages.length > 0
+                ? systemMessages.map((m) => ({
+                    role: 'system',
+                    content: extractTextFromContent(m.content),
+                  }))
+                : undefined,
+            temperature: request.temperature,
+            signal: options?.signal,
+            thinkingEnabled,
+          });
+        }
         shouldDestroyExecutionSession = true;
       } else if (session.clone) {
         executionSession = await session.clone({ signal: options?.signal });
@@ -267,12 +350,14 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       let fullReasoning = '';
 
       if (executionSession.promptStreaming) {
-        const stream = this.openPromptStreamWithThinkingFallback(
-          executionSession,
-          promptInput,
-          thinkingEnabled,
-          options?.signal,
-        );
+        const stream = forceStandardSession
+          ? executionSession.promptStreaming(promptInput, { signal: options?.signal })
+          : this.openPromptStreamWithThinkingFallback(
+              executionSession,
+              promptInput,
+              thinkingEnabled,
+              options?.signal,
+            );
         for await (const rawChunk of this.iterateStream(stream)) {
           if (options?.signal?.aborted) {
             throw new DOMException('Operation aborted.', 'AbortError');
@@ -331,16 +416,6 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
           total_tokens: beforeUsage + completionTokens,
         },
       };
-    } catch (err) {
-      if (this.isAbortError(err)) {
-        throw err;
-      }
-      throw this.reportError(
-        request.model,
-        this.mapUserError(err, 'Chrome Built-in AI failed while generating a response.'),
-        `Chrome Built-in AI completion error for model "${request.model}".`,
-        err,
-      );
     } finally {
       if (shouldDestroyExecutionSession) {
         executionSession.destroy?.();
@@ -551,10 +626,48 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
             ? 'audio/mpeg'
             : `audio/${part.input_audio.format}`;
         const blob = decodeBase64ToBlob(part.input_audio.data, mime);
-        parts.push({ type: 'audio', value: blob });
+        const audioValue = await this.decodeAudioForPromptApi(blob);
+        parts.push({ type: 'audio', value: audioValue });
       }
     }
     return parts;
+  }
+
+  /**
+   * Decodes and normalizes audio blobs to a mono 16 kHz AudioBuffer when Web Audio is available,
+   * falling back to the raw Blob in headless/SSR environments or if decoding fails.
+   */
+  private async decodeAudioForPromptApi(blob: Blob): Promise<Blob | AudioBuffer> {
+    const AudioCtx =
+      (globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
+        .AudioContext ??
+      (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      return blob;
+    }
+
+    const ctx = new AudioCtx();
+    try {
+      const arrayBuffer = await blob.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      const OfflineCtx = (globalThis as { OfflineAudioContext?: typeof OfflineAudioContext })
+        .OfflineAudioContext;
+      if (!OfflineCtx || (decoded.numberOfChannels === 1 && decoded.sampleRate === 16000)) {
+        return decoded;
+      }
+      const targetSampleRate = 16000;
+      const frameCount = Math.max(1, Math.ceil(decoded.duration * targetSampleRate));
+      const offline = new OfflineCtx(1, frameCount, targetSampleRate);
+      const source = offline.createBufferSource();
+      source.buffer = decoded;
+      source.connect(offline.destination);
+      source.start(0);
+      return await offline.startRendering();
+    } catch {
+      return blob;
+    } finally {
+      await ctx.close().catch(() => undefined);
+    }
   }
 
   private destroySession(): void {
@@ -571,6 +684,13 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     return err instanceof DOMException && err.name === 'AbortError';
   }
 
+  private isSessionDestroyedError(err: unknown): boolean {
+    if (err instanceof DOMException && err.name === 'InvalidStateError') {
+      return true;
+    }
+    return err instanceof Error && err.message.toLowerCase().includes('session has been destroyed');
+  }
+
   private mapUserError(err: unknown, fallback: string): string {
     if (err instanceof DOMException) {
       if (err.name === 'QuotaExceededError') {
@@ -581,6 +701,9 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       }
       if (err.name === 'NotSupportedError') {
         return 'Chrome Built-in AI is not supported on this device or browser configuration.';
+      }
+      if (err.name === 'InvalidStateError') {
+        return 'Chrome Built-in AI execution session was destroyed or reset by the browser. Please retry, use a shorter audio clip, or switch to a LiteRT-LM model.';
       }
     }
     return fallback;
