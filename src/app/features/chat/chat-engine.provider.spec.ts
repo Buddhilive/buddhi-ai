@@ -242,4 +242,54 @@ describe('ChatEngineProvider', () => {
       { role: 'user', content: 'Latest question' },
     ]);
   });
+
+  it('emits structured init, prompt, generation, and error trace events', async () => {
+    const events: unknown[] = [];
+    const mockEngine = {
+      chat: {
+        completionStream: vi.fn(async () => {
+          throw new Error('GPU OOM');
+        }),
+      },
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: ModelEngineCoordinatorService,
+          useValue: { ensureEngineReady: vi.fn(async () => mockEngine) },
+        },
+      ],
+    });
+
+    const provider = TestBed.inject(ChatEngineProvider);
+
+    await new Promise<void>((resolve) => {
+      provider.streamResponse(
+        {
+          threadId: 't1',
+          messageId: 'm1',
+          branchId: 'b1',
+          prompt: 'Trigger error',
+          model: makeModel('litert-lm'),
+          reasoningEnabled: true,
+          attachmentNames: [],
+          variantIndex: 0,
+        },
+        {
+          onStatusChange: () => {},
+          onPatchBranch: () => {},
+          onTraceEvent: (ev) => events.push(ev),
+          onComplete: () => resolve(),
+          onError: () => resolve(),
+        },
+      );
+    });
+
+    expect(events.some((e: any) => e.type === 'span-start' && e.span.kind === 'init')).toBe(true);
+    expect(events.some((e: any) => e.type === 'span-end' && e.spanId === 'b1-init' && e.status === 'success')).toBe(true);
+    expect(events.some((e: any) => e.type === 'span-end' && e.spanId === 'b1-prompt' && e.status === 'success')).toBe(true);
+    expect(events.some((e: any) => e.type === 'span-end' && e.spanId === 'b1-generation' && e.status === 'error' && e.error === 'GPU OOM')).toBe(true);
+    expect(events.some((e: any) => e.type === 'trace-finish' && e.status === 'error' && e.error === 'GPU OOM')).toBe(true);
+  });
 });

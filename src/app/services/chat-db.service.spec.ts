@@ -141,4 +141,61 @@ describe('ChatDbService', () => {
     expect(page2.items).toHaveLength(1);
     expect(page2.items[0].id).toBe('c1');
   });
+
+  it('persists thread-scoped traces and normalizes interrupted running traces on load', async () => {
+    await service.upsertChat(
+      makeThread({
+        id: 'trace-thread',
+        title: 'Traced Chat',
+        traces: [
+          {
+            id: 'tr-1',
+            threadId: 'trace-thread',
+            kind: 'turn',
+            name: 'Completed turn',
+            status: 'success',
+            startedAt: '2026-12-11T00:00:00.000Z',
+            endedAt: '2026-12-11T00:00:01.000Z',
+            durationMs: 1000,
+            spans: [
+              {
+                id: 'sp-1',
+                kind: 'rag',
+                name: 'RAG Retrieval',
+                status: 'success',
+                startedAt: '2026-12-11T00:00:00.000Z',
+                durationMs: 120,
+              },
+            ],
+          },
+          {
+            id: 'tr-2',
+            threadId: 'trace-thread',
+            kind: 'turn',
+            name: 'Interrupted turn',
+            status: 'running',
+            startedAt: '2026-12-11T00:01:00.000Z',
+            spans: [
+              {
+                id: 'sp-2',
+                kind: 'generation',
+                name: 'LLM Generation',
+                status: 'running',
+                startedAt: '2026-12-11T00:01:00.000Z',
+              },
+            ],
+          },
+        ],
+      }),
+      4000,
+    );
+
+    const loaded = await service.getChatById('trace-thread');
+    expect(loaded).not.toBeNull();
+    expect(loaded?.traces).toHaveLength(2);
+    expect(loaded?.traces?.[0].status).toBe('success');
+    expect(loaded?.traces?.[0].spans[0].kind).toBe('rag');
+    expect(loaded?.traces?.[1].status).toBe('aborted');
+    expect(loaded?.traces?.[1].spans[0].status).toBe('aborted');
+  });
 });

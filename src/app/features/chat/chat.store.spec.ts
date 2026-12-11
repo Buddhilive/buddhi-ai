@@ -32,6 +32,24 @@ class StubChatResponseProvider implements ChatResponseProvider {
       return () => {};
     }
     callbacks.onStatusChange('streaming');
+    callbacks.onTraceEvent?.({
+      type: 'span-start',
+      span: {
+        id: `${request.branchId}-generation`,
+        kind: 'generation',
+        name: 'LLM Generation',
+        status: 'running',
+        startedAt: new Date().toISOString(),
+      },
+    });
+    callbacks.onTraceEvent?.({
+      type: 'span-end',
+      spanId: `${request.branchId}-generation`,
+      status: 'success',
+      endedAt: new Date().toISOString(),
+      durationMs: 10,
+      output: { content: `Mocked reply to ${request.prompt}` },
+    });
     callbacks.onPatchBranch((b) => ({
       ...b,
       reasoning: request.reasoningEnabled ? 'Test reasoning' : undefined,
@@ -342,4 +360,22 @@ describe('ChatStore', () => {
       }
     }
   }, 15000);
+
+  it('records thread-scoped traces for turns and error outcomes', async () => {
+    const store = TestBed.inject(ChatStore);
+    const provider = TestBed.inject(CHAT_RESPONSE_PROVIDER) as StubChatResponseProvider;
+    store.createNewChat();
+    await store.sendMessage('Trace this prompt', []);
+
+    provider.nextErrorMessage = 'Simulated failure';
+    await store.sendMessage('Failing prompt', []);
+
+    const tracesAfterSend = store.activeThread().traces ?? [];
+    expect(tracesAfterSend.length).toBe(2);
+    expect(tracesAfterSend[0].kind).toBe('turn');
+    expect(tracesAfterSend[0].status).toBe('success');
+    expect(tracesAfterSend[0].spans.some((s) => s.kind === 'generation')).toBe(true);
+    expect(tracesAfterSend[1].status).toBe('error');
+    expect(tracesAfterSend[1].error).toBe('Simulated failure');
+  });
 });

@@ -14,6 +14,7 @@ import type {
   ChatResponseProvider,
   ChatResponseRequest,
   ChatThoughtStep,
+  ChatTraceSpan,
 } from './chat.models';
 
 function upsertThoughtStep(
@@ -183,6 +184,39 @@ export class ChatEngineProvider implements ChatResponseProvider {
     let hasEmittedChunk = false;
     let fullReasoning = '';
     let fullContent = '';
+    let activeSpanId: string | null = null;
+    let activeSpanStartMs = requestStartMs;
+
+    const emitSpanStart = (span: ChatTraceSpan) => {
+      activeSpanId = span.id;
+      activeSpanStartMs = performance.now();
+      callbacks.onTraceEvent?.({ type: 'span-start', span });
+    };
+
+    const emitSpanEnd = (
+      spanId: string,
+      status: ChatTraceSpan['status'],
+      extra?: {
+        readonly output?: unknown;
+        readonly metadata?: Readonly<Record<string, unknown>>;
+        readonly error?: string;
+      },
+    ) => {
+      const durationMs = Math.max(1, Math.round(performance.now() - activeSpanStartMs));
+      if (activeSpanId === spanId) {
+        activeSpanId = null;
+      }
+      callbacks.onTraceEvent?.({
+        type: 'span-end',
+        spanId,
+        status,
+        endedAt: new Date().toISOString(),
+        durationMs,
+        ...(extra?.output !== undefined ? { output: extra.output } : {}),
+        ...(extra?.metadata !== undefined ? { metadata: extra.metadata } : {}),
+        ...(extra?.error !== undefined ? { error: extra.error } : {}),
+      });
+    };
 
     callbacks.onStatusChange('submitted');
     callbacks.onPatchBranch((b) => ({
@@ -196,9 +230,30 @@ export class ChatEngineProvider implements ChatResponseProvider {
       }),
     }));
 
+    emitSpanStart({
+      id: `${request.branchId}-init`,
+      kind: 'init',
+      name: 'Engine Initialization',
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      input: { modelId: request.model.id, engineKind: request.model.engineKind ?? 'unknown' },
+    });
+
     try {
       const engine = await this.coordinator.ensureEngineReady(request.model.id, signal);
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        callbacks.onTraceEvent?.({
+          type: 'trace-finish',
+          status: 'aborted',
+          endedAt: new Date().toISOString(),
+          durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+        });
+        return;
+      }
+
+      emitSpanEnd(`${request.branchId}-init`, 'success', {
+        output: { ready: true, modelId: request.model.id },
+      });
 
       callbacks.onPatchBranch((b) => ({
         ...b,
@@ -215,6 +270,17 @@ export class ChatEngineProvider implements ChatResponseProvider {
       if (request.ragEnabled) {
         const embeddingAvailable = this.knowledgeBase.isEmbeddingModelAvailable?.() ?? true;
         if (!embeddingAvailable) {
+          emitSpanStart({
+            id: `${request.branchId}-rag`,
+            kind: 'rag',
+            name: 'RAG Retrieval',
+            status: 'running',
+            startedAt: new Date().toISOString(),
+            input: { query: request.prompt },
+          });
+          emitSpanEnd(`${request.branchId}-rag`, 'skipped', {
+            metadata: { reason: 'Embedding model is not downloaded.' },
+          });
           callbacks.onPatchBranch((b) => ({
             ...b,
             steps: upsertThoughtStep(b.steps, {
@@ -226,6 +292,14 @@ export class ChatEngineProvider implements ChatResponseProvider {
             }),
           }));
         } else {
+          emitSpanStart({
+            id: `${request.branchId}-rag`,
+            kind: 'rag',
+            name: 'RAG Retrieval',
+            status: 'running',
+            startedAt: new Date().toISOString(),
+            input: { query: request.prompt, topK: 4 },
+          });
           callbacks.onPatchBranch((b) => ({
             ...b,
             steps: upsertThoughtStep(b.steps, {
@@ -239,11 +313,37 @@ export class ChatEngineProvider implements ChatResponseProvider {
           const retrieved = await this.knowledgeBase.hybridSearch(request.prompt, 4, {
             silent: true,
           });
-          if (signal.aborted) return;
+          if (signal.aborted) {
+            callbacks.onTraceEvent?.({
+              type: 'trace-finish',
+              status: 'aborted',
+              endedAt: new Date().toISOString(),
+              durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+            });
+            return;
+          }
 
           if (retrieved.length > 0) {
             const { systemMessage, usedContexts } = buildRagSystemMessage(retrieved);
             messages.unshift(systemMessage);
+            emitSpanEnd(`${request.branchId}-rag`, 'success', {
+              output: {
+                passages: usedContexts.map((ctx) => ({
+                  citationIndex: ctx.citationIndex,
+                  documentId: ctx.documentId,
+                  documentTitle: ctx.documentTitle,
+                  headingPath: ctx.headingPath || 'Document Body',
+                  pageNumber: ctx.pageNumber,
+                  score: ctx.rrfScore,
+                  snippet: ctx.matchedExcerpt,
+                })),
+              },
+              metadata: {
+                retrievedCount: retrieved.length,
+                usedCount: usedContexts.length,
+                maxRagContextTokens: MAX_RAG_CONTEXT_TOKENS,
+              },
+            });
             callbacks.onPatchBranch((b) => ({
               ...b,
               steps: upsertThoughtStep(b.steps, {
@@ -270,6 +370,10 @@ export class ChatEngineProvider implements ChatResponseProvider {
               })),
             }));
           } else {
+            emitSpanEnd(`${request.branchId}-rag`, 'success', {
+              output: { passages: [] },
+              metadata: { retrievedCount: 0, usedCount: 0 },
+            });
             callbacks.onPatchBranch((b) => ({
               ...b,
               steps: upsertThoughtStep(b.steps, {
@@ -284,12 +388,50 @@ export class ChatEngineProvider implements ChatResponseProvider {
         }
       }
 
+      emitSpanStart({
+        id: `${request.branchId}-prompt`,
+        kind: 'prompt',
+        name: 'Prompt Assembly',
+        status: 'running',
+        startedAt: new Date().toISOString(),
+        input: {
+          messageCount: messages.length,
+          hasCompactedSummary: Boolean(request.compactedSummary),
+          ragEnabled: Boolean(request.ragEnabled),
+          reasoningEnabled: request.reasoningEnabled,
+        },
+      });
+      emitSpanEnd(`${request.branchId}-prompt`, 'success', {
+        output: {
+          messages: messages.map((m) => ({
+            role: m.role,
+            content:
+              typeof m.content === 'string'
+                ? m.content
+                : m.content.map((p) => (p.type === 'text' ? p.text : `[${p.type}]`)).join('\n'),
+          })),
+        },
+      });
+
       const completionRequest = {
         model: request.model.id,
         messages,
         stream: true,
         reasoning: { enabled: request.reasoningEnabled },
       };
+
+      emitSpanStart({
+        id: `${request.branchId}-generation`,
+        kind: 'generation',
+        name: 'LLM Generation',
+        status: 'running',
+        startedAt: new Date().toISOString(),
+        input: {
+          model: request.model.id,
+          reasoningEnabled: request.reasoningEnabled,
+          messageCount: messages.length,
+        },
+      });
 
       const onChunk = (chunk: OpenAiChatCompletionChunk) => {
         if (signal.aborted) return;
@@ -368,7 +510,16 @@ export class ChatEngineProvider implements ChatResponseProvider {
             return res;
           });
 
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        callbacks.onTraceEvent?.({
+          type: 'trace-finish',
+          status: 'aborted',
+          endedAt: new Date().toISOString(),
+          durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+          output: { content: fullContent, ...(fullReasoning ? { reasoning: fullReasoning } : {}) },
+        });
+        return;
+      }
 
       const durationMs = Math.max(1, Math.round(performance.now() - requestStartMs));
       const finalReasoningDuration =
@@ -378,6 +529,30 @@ export class ChatEngineProvider implements ChatResponseProvider {
       const reportedTokens = response.usage?.completion_tokens ?? 0;
       const tokensGenerated =
         reportedTokens > 0 ? reportedTokens : estimateTokens(fullReasoning + fullContent);
+
+      emitSpanEnd(`${request.branchId}-generation`, 'success', {
+        output: {
+          content: fullContent,
+          ...(fullReasoning ? { reasoning: fullReasoning } : {}),
+        },
+        metadata: {
+          tokensGenerated,
+          ...(finalReasoningDuration !== undefined
+            ? { reasoningDurationSec: finalReasoningDuration }
+            : {}),
+        },
+      });
+      callbacks.onTraceEvent?.({
+        type: 'trace-finish',
+        status: 'success',
+        endedAt: new Date().toISOString(),
+        durationMs,
+        tokensGenerated,
+        output: {
+          content: fullContent,
+          ...(fullReasoning ? { reasoning: fullReasoning } : {}),
+        },
+      });
 
       callbacks.onPatchBranch((b) => ({
         ...b,
@@ -404,6 +579,13 @@ export class ChatEngineProvider implements ChatResponseProvider {
       callbacks.onComplete();
     } catch (err) {
       if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        callbacks.onTraceEvent?.({
+          type: 'trace-finish',
+          status: 'aborted',
+          endedAt: new Date().toISOString(),
+          durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+          output: { content: fullContent, ...(fullReasoning ? { reasoning: fullReasoning } : {}) },
+        });
         return;
       }
 
@@ -420,6 +602,17 @@ export class ChatEngineProvider implements ChatResponseProvider {
         err,
         `Unable to generate a response with ${request.model.name}. Please check model availability and try again.`,
       );
+
+      if (activeSpanId) {
+        emitSpanEnd(activeSpanId, 'error', { error: userMessage });
+      }
+      callbacks.onTraceEvent?.({
+        type: 'trace-finish',
+        status: 'error',
+        endedAt: new Date().toISOString(),
+        durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+        error: userMessage,
+      });
 
       callbacks.onPatchBranch((b) => ({
         ...b,

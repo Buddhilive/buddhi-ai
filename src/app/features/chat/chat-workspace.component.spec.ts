@@ -149,4 +149,38 @@ describe('ChatWorkspaceComponent', () => {
     expect(reasoningBtn).toBeTruthy();
     expect(reasoningBtn?.getAttribute('aria-pressed')).toBe('true');
   });
+
+  it('defaults to Chat tab and hides prompt input when switching to Trace tab', () => {
+    const fixture = TestBed.createComponent(ChatWorkspaceComponent);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    const tabList = compiled.querySelector('lk-tabs-list');
+    const chatTab = compiled.querySelector('[data-testid="workspace-tab-chat"]') as HTMLButtonElement;
+    const traceTab = compiled.querySelector(
+      '[data-testid="workspace-tab-trace"]',
+    ) as HTMLButtonElement;
+
+    expect(tabList).toBeTruthy();
+    expect(tabList?.getAttribute('role')).toBe('tablist');
+    expect(chatTab.getAttribute('role')).toBe('tab');
+    expect(chatTab.getAttribute('aria-selected')).toBe('true');
+    expect(traceTab.getAttribute('aria-selected')).toBe('false');
+    expect(compiled.querySelector('app-chat-message-thread')).toBeTruthy();
+    expect(compiled.querySelector('app-chat-prompt-input')).toBeTruthy();
+
+    traceTab.click();
+    fixture.detectChanges();
+
+    expect(chatTab.getAttribute('aria-selected')).toBe('false');
+    expect(traceTab.getAttribute('aria-selected')).toBe('true');
+    expect(compiled.querySelector('app-chat-prompt-input')).toBeNull();
+    expect(compiled.querySelector('app-chat-trace-panel')).toBeTruthy();
+
+    chatTab.click();
+    fixture.detectChanges();
+
+    expect(chatTab.getAttribute('aria-selected')).toBe('true');
+    expect(compiled.querySelector('app-chat-prompt-input')).toBeTruthy();
+  });
 });

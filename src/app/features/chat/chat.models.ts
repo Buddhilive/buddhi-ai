@@ -75,12 +75,82 @@ export interface ChatMessage {
   readonly feedback?: 'up' | 'down' | null;
 }
 
+export type ChatTraceStatus = 'running' | 'success' | 'error' | 'aborted' | 'skipped';
+
+export type ChatTraceSpanKind = 'init' | 'rag' | 'prompt' | 'generation' | 'compaction';
+
+export interface ChatTraceSpan {
+  readonly id: string;
+  readonly parentSpanId?: string;
+  readonly kind: ChatTraceSpanKind;
+  readonly name: string;
+  readonly status: ChatTraceStatus;
+  readonly startedAt: string;
+  readonly endedAt?: string;
+  readonly durationMs?: number;
+  readonly input?: unknown;
+  readonly output?: unknown;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly error?: string;
+}
+
+export interface ChatTrace {
+  readonly id: string;
+  readonly threadId: string;
+  readonly messageId?: string;
+  readonly branchId?: string;
+  readonly kind: 'turn' | 'compaction';
+  readonly name: string;
+  readonly status: Exclude<ChatTraceStatus, 'skipped'>;
+  readonly startedAt: string;
+  readonly endedAt?: string;
+  readonly durationMs?: number;
+  readonly modelId?: string;
+  readonly modelName?: string;
+  readonly input?: unknown;
+  readonly output?: unknown;
+  readonly error?: string;
+  readonly tokensGenerated?: number;
+  readonly spans: readonly ChatTraceSpan[];
+}
+
+export type ChatTraceEvent =
+  | {
+      readonly type: 'span-start';
+      readonly span: ChatTraceSpan;
+    }
+  | {
+      readonly type: 'span-update';
+      readonly spanId: string;
+      readonly patch: Partial<Omit<ChatTraceSpan, 'id' | 'kind' | 'startedAt'>>;
+    }
+  | {
+      readonly type: 'span-end';
+      readonly spanId: string;
+      readonly status: ChatTraceStatus;
+      readonly endedAt: string;
+      readonly durationMs: number;
+      readonly output?: unknown;
+      readonly metadata?: Readonly<Record<string, unknown>>;
+      readonly error?: string;
+    }
+  | {
+      readonly type: 'trace-finish';
+      readonly status: Exclude<ChatTraceStatus, 'running' | 'skipped'>;
+      readonly endedAt: string;
+      readonly durationMs: number;
+      readonly output?: unknown;
+      readonly tokensGenerated?: number;
+      readonly error?: string;
+    };
+
 export interface ChatThread {
   readonly id: string;
   readonly title: string;
   readonly updatedAt: string;
   readonly modelId: string;
   readonly messages: readonly ChatMessage[];
+  readonly traces?: readonly ChatTrace[];
   readonly compactedSummary?: string;
   readonly compactedUpToMessageId?: string;
 }
@@ -116,6 +186,7 @@ export interface ChatResponseCallbacks {
   readonly onPatchBranch: (updater: (branch: ChatResponseBranch) => ChatResponseBranch) => void;
   readonly onComplete: () => void;
   readonly onError?: (userMessage: string, detail?: unknown) => void;
+  readonly onTraceEvent?: (event: ChatTraceEvent) => void;
 }
 
 /**

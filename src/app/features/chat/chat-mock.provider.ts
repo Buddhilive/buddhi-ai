@@ -21,12 +21,44 @@ export class ChatMockProvider implements ChatResponseProvider {
     });
 
     callbacks.onStatusChange('submitted');
+    const startedAt = Date.now();
+    const promptSpanId = `${request.branchId}-prompt`;
+    const genSpanId = `${request.branchId}-generation`;
+    callbacks.onTraceEvent?.({
+      type: 'span-start',
+      span: {
+        id: promptSpanId,
+        kind: 'prompt',
+        name: 'Prompt Assembly',
+        status: 'running',
+        startedAt: new Date(startedAt).toISOString(),
+        input: { prompt: request.prompt, model: request.model.id },
+      },
+    });
+    callbacks.onTraceEvent?.({
+      type: 'span-end',
+      spanId: promptSpanId,
+      status: 'success',
+      endedAt: new Date(startedAt).toISOString(),
+      durationMs: 1,
+      output: { prompt: request.prompt },
+    });
+    callbacks.onTraceEvent?.({
+      type: 'span-start',
+      span: {
+        id: genSpanId,
+        kind: 'generation',
+        name: 'LLM Generation',
+        status: 'running',
+        startedAt: new Date(startedAt).toISOString(),
+        input: { model: request.model.id, reasoningEnabled: request.reasoningEnabled },
+      },
+    });
 
     const reasoningWords = payload.reasoning.split(/(\s+)/);
     const contentWords = payload.content.split(/(\s+)/);
     let rIdx = 0;
     let cIdx = 0;
-    const startedAt = Date.now();
 
     const stepReasoning = () => {
       if (cancelled) return;
@@ -67,6 +99,22 @@ export class ChatMockProvider implements ChatResponseProvider {
         return;
       }
 
+      const durationMs = Math.max(1, Date.now() - startedAt);
+      callbacks.onTraceEvent?.({
+        type: 'span-end',
+        spanId: genSpanId,
+        status: 'success',
+        endedAt: new Date().toISOString(),
+        durationMs,
+        output: { content: payload.content, reasoning: payload.reasoning },
+      });
+      callbacks.onTraceEvent?.({
+        type: 'trace-finish',
+        status: 'success',
+        endedAt: new Date().toISOString(),
+        durationMs,
+        output: { content: payload.content },
+      });
       callbacks.onPatchBranch((b) => ({
         ...b,
         isStreaming: false,
@@ -79,7 +127,15 @@ export class ChatMockProvider implements ChatResponseProvider {
     activeTimer = setTimeout(stepReasoning, 220);
 
     return () => {
-      cancelled = true;
+      if (!cancelled) {
+        cancelled = true;
+        callbacks.onTraceEvent?.({
+          type: 'trace-finish',
+          status: 'aborted',
+          endedAt: new Date().toISOString(),
+          durationMs: Math.max(1, Date.now() - startedAt),
+        });
+      }
       if (activeTimer !== null) {
         clearTimeout(activeTimer);
         activeTimer = null;

@@ -19,6 +19,7 @@ import type {
 } from '../../services/model-management.types';
 import { ChatCompactionService, type EffectiveContextUsage } from './chat-compaction.service';
 import { ChatMockProvider } from './chat-mock.provider';
+import { applyTraceEvent, sanitizeAttachmentsForTrace } from './chat-trace.utils';
 import { CHAT_MODELS, CHAT_SUGGESTIONS } from './chat.data';
 import {
   CHAT_RESPONSE_PROVIDER,
@@ -27,6 +28,8 @@ import {
   type ChatModelOption,
   type ChatResponseBranch,
   type ChatThread,
+  type ChatTrace,
+  type ChatTraceEvent,
 } from './chat.models';
 
 function isChatCapableModel(model: ManagedModelView): boolean {
@@ -661,9 +664,20 @@ export class ChatStore implements OnDestroy {
     this.cancelActiveStream();
     this.chatStatus.set('ready');
     const threadId = this.activeThreadId();
+    const abortedAt = new Date().toISOString();
     this.threads.update((list) =>
       list.map((t) => ({
         ...t,
+        traces: t.traces?.map((trace) =>
+          trace.status === 'running'
+            ? applyTraceEvent(trace, {
+                type: 'trace-finish',
+                status: 'aborted',
+                endedAt: abortedAt,
+                durationMs: Math.max(1, Date.now() - Date.parse(trace.startedAt)),
+              })
+            : trace,
+        ),
         messages: t.messages.map((m) =>
           m.role === 'assistant'
             ? {
@@ -704,6 +718,30 @@ export class ChatStore implements OnDestroy {
     compactedSummary?: string,
     compactedUpToMessageId?: string,
   ): void {
+    const traceId = uid('trace');
+    const ragActive = this.ragEnabled() && this.hasKnowledgeDocs();
+    const initialTrace: ChatTrace = {
+      id: traceId,
+      threadId,
+      messageId,
+      branchId,
+      kind: 'turn',
+      name: variantIndex > 0 ? `Regenerate: ${truncateChatTitle(prompt, 40)}` : truncateChatTitle(prompt, 48),
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      modelId: model.id,
+      modelName: model.name,
+      input: {
+        prompt,
+        attachments: sanitizeAttachmentsForTrace(attachments),
+        ragEnabled: ragActive,
+        reasoningEnabled: this.reasoningEnabled(),
+        variantIndex,
+      },
+      spans: [],
+    };
+    this.appendTraceToThread(threadId, initialTrace);
+
     this.cancelStreamFn = this.responseProvider.streamResponse(
       {
         threadId,
@@ -712,7 +750,7 @@ export class ChatStore implements OnDestroy {
         prompt,
         model,
         reasoningEnabled: this.reasoningEnabled(),
-        ragEnabled: this.ragEnabled() && this.hasKnowledgeDocs(),
+        ragEnabled: ragActive,
         history,
         compactedSummary,
         compactedUpToMessageId,
@@ -723,8 +761,10 @@ export class ChatStore implements OnDestroy {
       {
         onStatusChange: (status) => this.chatStatus.set(status),
         onPatchBranch: (updater) => this.patchBranch(threadId, messageId, branchId, updater),
+        onTraceEvent: (event) => this.applyTraceEventToThread(threadId, traceId, event),
         onComplete: () => {
           this.cancelStreamFn = null;
+          this.finalizeOpenTrace(threadId, traceId, 'success');
           this.persistThread(threadId);
           const completedThread = this.threads().find((t) => t.id === threadId);
           if (completedThread && this.compaction.needsCompaction(completedThread)) {
@@ -741,6 +781,7 @@ export class ChatStore implements OnDestroy {
           });
           this.cancelStreamFn = null;
           this.chatStatus.set('ready');
+          this.finalizeOpenTrace(threadId, traceId, 'error', userMessage);
           this.markMessageAsError(threadId, messageId, userMessage);
         },
       },
@@ -793,6 +834,48 @@ export class ChatStore implements OnDestroy {
     );
   }
 
+  private appendTraceToThread(threadId: string, trace: ChatTrace): void {
+    this.threads.update((list) =>
+      list.map((t) =>
+        t.id === threadId ? { ...t, traces: [...(t.traces ?? []), trace] } : t,
+      ),
+    );
+  }
+
+  private applyTraceEventToThread(threadId: string, traceId: string, event: ChatTraceEvent): void {
+    this.threads.update((list) =>
+      list.map((t) => {
+        if (t.id !== threadId) return t;
+        return {
+          ...t,
+          traces: (t.traces ?? []).map((trace) =>
+            trace.id === traceId ? applyTraceEvent(trace, event) : trace,
+          ),
+        };
+      }),
+    );
+  }
+
+  private finalizeOpenTrace(
+    threadId: string,
+    traceId: string,
+    status: 'success' | 'error' | 'aborted',
+    error?: string,
+  ): void {
+    const thread = this.threads().find((t) => t.id === threadId);
+    const trace = thread?.traces?.find((tr) => tr.id === traceId);
+    if (!trace || trace.status !== 'running') return;
+    const endedAt = new Date().toISOString();
+    const durationMs = Math.max(1, Date.now() - Date.parse(trace.startedAt));
+    this.applyTraceEventToThread(threadId, traceId, {
+      type: 'trace-finish',
+      status,
+      endedAt,
+      durationMs,
+      ...(error ? { error } : {}),
+    });
+  }
+
   private persistThread(threadId: string): void {
     const thread = this.threads().find((t) => t.id === threadId);
     if (!thread) return;
@@ -836,9 +919,77 @@ export class ChatStore implements OnDestroy {
     this.isCompacting.set(true);
     this.compactionMessage.set('Compacting conversation history to fit context window…');
 
+    const traceId = uid('trace-compact');
+    const startedAtMs = Date.now();
+    const startedAt = new Date(startedAtMs).toISOString();
+    const spanId = `${traceId}-compaction`;
+    this.appendTraceToThread(threadId, {
+      id: traceId,
+      threadId,
+      kind: 'compaction',
+      name: 'Context Compaction',
+      status: 'running',
+      startedAt,
+      modelId: modelId ?? undefined,
+      input: { messageCount: target.messages.length },
+      spans: [
+        {
+          id: spanId,
+          kind: 'compaction',
+          name: 'Summarize History',
+          status: 'running',
+          startedAt,
+          input: { messageCount: target.messages.length },
+        },
+      ],
+    });
+
     try {
       const result = await this.compaction.compactThread(target, modelId, controller.signal);
-      if (controller.signal.aborted || !result) return;
+      if (controller.signal.aborted) {
+        this.finalizeOpenTrace(threadId, traceId, 'aborted');
+        this.persistThread(threadId);
+        return;
+      }
+      if (!result) {
+        const endedAt = new Date().toISOString();
+        const durationMs = Math.max(1, Date.now() - startedAtMs);
+        this.applyTraceEventToThread(threadId, traceId, {
+          type: 'span-end',
+          spanId,
+          status: 'skipped',
+          endedAt,
+          durationMs,
+          metadata: { reason: 'No messages eligible for compaction.' },
+        });
+        this.finalizeOpenTrace(threadId, traceId, 'success');
+        this.persistThread(threadId);
+        return;
+      }
+
+      const endedAt = new Date().toISOString();
+      const durationMs = Math.max(1, Date.now() - startedAtMs);
+      this.applyTraceEventToThread(threadId, traceId, {
+        type: 'span-end',
+        spanId,
+        status: 'success',
+        endedAt,
+        durationMs,
+        output: {
+          compactedUpToMessageId: result.compactedUpToMessageId,
+          compactedSummary: result.compactedSummary,
+        },
+      });
+      this.applyTraceEventToThread(threadId, traceId, {
+        type: 'trace-finish',
+        status: 'success',
+        endedAt,
+        durationMs,
+        output: {
+          compactedUpToMessageId: result.compactedUpToMessageId,
+          compactedSummary: result.compactedSummary,
+        },
+      });
 
       this.threads.update((list) =>
         list.map((t) =>
@@ -853,7 +1004,13 @@ export class ChatStore implements OnDestroy {
       );
       this.persistThread(threadId);
     } catch (err) {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) {
+        this.finalizeOpenTrace(threadId, traceId, 'aborted');
+        this.persistThread(threadId);
+      } else {
+        const errMsg = err instanceof Error ? err.message : 'Compaction failed';
+        this.finalizeOpenTrace(threadId, traceId, 'error', errMsg);
+        this.persistThread(threadId);
         console.warn('[ChatStore] Auto-compaction failed:', err);
       }
     } finally {

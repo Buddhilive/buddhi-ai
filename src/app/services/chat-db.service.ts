@@ -2,7 +2,11 @@ import { isPlatformBrowser } from '@angular/common';
 import { inject, Injectable, InjectionToken, PLATFORM_ID, signal } from '@angular/core';
 import type { PGlite } from '@electric-sql/pglite';
 import { nanoid } from 'nanoid';
-import type { ChatMessage, ChatThread } from '../features/chat/chat.models';
+import type { ChatMessage, ChatThread, ChatTrace } from '../features/chat/chat.models';
+import {
+  normalizeLoadedTraces,
+  sanitizeTracesForStorage,
+} from '../features/chat/chat-trace.utils';
 import type {
   ChatHistoryPage,
   ChatHistoryQuery,
@@ -18,6 +22,7 @@ CREATE TABLE IF NOT EXISTS chats (
   title                    TEXT NOT NULL,
   model_id                 TEXT NOT NULL DEFAULT '',
   messages                 JSONB NOT NULL DEFAULT '[]'::jsonb,
+  traces                   JSONB NOT NULL DEFAULT '[]'::jsonb,
   search_text              TEXT NOT NULL DEFAULT '',
   compacted_summary        TEXT,
   compacted_up_to_message_id TEXT,
@@ -25,6 +30,7 @@ CREATE TABLE IF NOT EXISTS chats (
   updated_at               BIGINT NOT NULL
 );
 
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS traces JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS compacted_summary TEXT;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS compacted_up_to_message_id TEXT;
 
@@ -56,6 +62,7 @@ interface ChatDetailRow {
   readonly title: string;
   readonly model_id: string;
   readonly messages: readonly ChatMessage[] | string;
+  readonly traces?: readonly ChatTrace[] | string | null;
   readonly compacted_summary?: string | null;
   readonly compacted_up_to_message_id?: string | null;
   readonly updated_at: number | string | bigint;
@@ -162,19 +169,21 @@ export class ChatDbService {
     const sanitized = sanitizeMessagesForStorage(thread.messages);
     const searchText = buildSearchText(sanitized);
     const messagesJson = JSON.stringify(sanitized);
+    const tracesJson = JSON.stringify(sanitizeTracesForStorage(thread.traces));
     const compactedSummary = thread.compactedSummary ?? null;
     const compactedUpToMessageId = thread.compactedUpToMessageId ?? null;
 
     await db.query(
       `INSERT INTO chats (
-         id, title, model_id, messages, search_text,
+         id, title, model_id, messages, traces, search_text,
          compacted_summary, compacted_up_to_message_id, created_at, updated_at
        )
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10)
        ON CONFLICT (id) DO UPDATE SET
          title = EXCLUDED.title,
          model_id = EXCLUDED.model_id,
          messages = EXCLUDED.messages,
+         traces = EXCLUDED.traces,
          search_text = EXCLUDED.search_text,
          compacted_summary = EXCLUDED.compacted_summary,
          compacted_up_to_message_id = EXCLUDED.compacted_up_to_message_id,
@@ -184,6 +193,7 @@ export class ChatDbService {
         thread.title,
         thread.modelId,
         messagesJson,
+        tracesJson,
         searchText,
         compactedSummary,
         compactedUpToMessageId,
@@ -302,7 +312,7 @@ export class ChatDbService {
     if (!db) return null;
 
     const result = await db.query<ChatDetailRow>(
-      `SELECT id, title, model_id, messages, compacted_summary, compacted_up_to_message_id, updated_at
+      `SELECT id, title, model_id, messages, traces, compacted_summary, compacted_up_to_message_id, updated_at
        FROM chats
        WHERE id = $1
        LIMIT 1`,
@@ -317,12 +327,18 @@ export class ChatDbService {
         ? (JSON.parse(row.messages) as readonly ChatMessage[])
         : (row.messages ?? []);
 
+    const rawTraces: readonly ChatTrace[] =
+      typeof row.traces === 'string'
+        ? (JSON.parse(row.traces) as readonly ChatTrace[])
+        : (row.traces ?? []);
+
     return {
       id: row.id,
       title: row.title,
       modelId: row.model_id ?? '',
       updatedAt: formatRelativeTimestamp(Number(row.updated_at)),
       messages,
+      traces: normalizeLoadedTraces(rawTraces),
       ...(row.compacted_summary ? { compactedSummary: row.compacted_summary } : {}),
       ...(row.compacted_up_to_message_id
         ? { compactedUpToMessageId: row.compacted_up_to_message_id }
