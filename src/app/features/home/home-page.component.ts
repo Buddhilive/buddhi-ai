@@ -1,12 +1,14 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { LucideMoon, LucideSun } from '@lucide/angular';
 import { LkButton } from '../../components/ui/button';
+import { LkIcon } from '../../components/ui/icon/icon';
 import { ThemeService } from '../../services/theme.service';
 import { LogoParticlesComponent } from './logo-particles.component';
 
 @Component({
   selector: 'app-home-page',
-  imports: [RouterLink, LkButton, LogoParticlesComponent],
+  imports: [RouterLink, LkButton, LkIcon, LogoParticlesComponent],
   host: {
     class: 'block min-h-dvh w-full bg-background text-foreground selection:bg-primary/25 selection:text-foreground',
   },
@@ -35,42 +37,35 @@ import { LogoParticlesComponent } from './logo-particles.component';
           <span class="text-base font-semibold tracking-tight">BuddhiAI</span>
         </a>
 
-        <nav aria-label="Primary navigation" class="hidden items-center gap-1 md:flex">
-          <a
-            href="#architecture"
-            class="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Architecture
-          </a>
-          <a
-            href="#rag"
-            class="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            In-Browser RAG
-          </a>
-          <a
-            href="#capabilities"
-            class="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Traceability &amp; Humanizer
-          </a>
-          <a
-            href="#tech-stack"
-            class="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Tech Stack
-          </a>
-        </nav>
-
         <div class="flex items-center gap-2">
+          <a
+            href="https://github.com/Buddhilive/buddhi-ai"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="BuddhiAI GitHub repository"
+            title="GitHub"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-card text-foreground transition-colors hover:border-primary/50 hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+              class="size-4"
+            >
+              <path
+                d="M12 1.27a11 11 0 0 0-3.48 21.46c.55.09.73-.24.73-.53v-1.85c-3.03.66-3.67-1.45-3.67-1.45-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.07-.67.07-.67 1.09.08 1.67 1.12 1.67 1.12.97 1.66 2.54 1.18 3.16.9.1-.7.38-1.18.69-1.45-2.42-.27-4.96-1.21-4.96-5.39 0-1.19.42-2.16 1.12-2.92-.11-.28-.49-1.39.11-2.89 0 0 .92-.29 3 1.12a10.4 10.4 0 0 1 5.46 0c2.08-1.41 3-1.12 3-1.12.6 1.5.22 2.61.11 2.89.7.76 1.12 1.73 1.12 2.92 0 4.19-2.54 5.12-4.97 5.38.39.34.74 1.01.74 2.03v3.01c0 .29.18.63.74.53A11 11 0 0 0 12 1.27Z"
+              />
+            </svg>
+          </a>
+
           <button
             type="button"
             (click)="toggleColorMode()"
             [attr.aria-label]="isDark() ? 'Switch to light theme' : 'Switch to dark theme'"
             [attr.aria-pressed]="isDark()"
-            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-card text-foreground transition-colors hover:border-primary/50 hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
-            {{ isDark() ? 'Light' : 'Dark' }}
+            <lk-icon [icon]="isDark() ? SunIcon : MoonIcon" class="size-4" aria-hidden="true" />
           </button>
 
           <a
@@ -103,38 +98,13 @@ import { LogoParticlesComponent } from './logo-particles.component';
           <ul class="flex flex-col gap-1">
             <li>
               <a
-                href="#architecture"
+                href="https://github.com/Buddhilive/buddhi-ai"
+                target="_blank"
+                rel="noopener noreferrer"
                 (click)="closeMobileMenu()"
                 class="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
-                Architecture
-              </a>
-            </li>
-            <li>
-              <a
-                href="#rag"
-                (click)="closeMobileMenu()"
-                class="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              >
-                In-Browser RAG
-              </a>
-            </li>
-            <li>
-              <a
-                href="#capabilities"
-                (click)="closeMobileMenu()"
-                class="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              >
-                Traceability &amp; Humanizer
-              </a>
-            </li>
-            <li>
-              <a
-                href="#tech-stack"
-                (click)="closeMobileMenu()"
-                class="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              >
-                Tech Stack
+                GitHub
               </a>
             </li>
             <li class="pt-1">
@@ -210,10 +180,12 @@ import { LogoParticlesComponent } from './logo-particles.component';
               </a>
 
               <a
-                href="#architecture"
+                href="https://www.buddhilive.com/docs/"
+                target="_blank"
+                rel="noopener noreferrer"
                 class="inline-flex min-h-12 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
-                Read local architecture
+                View Docs
               </a>
             </div>
           </div>
@@ -563,6 +535,9 @@ import { LogoParticlesComponent } from './logo-particles.component';
 })
 export class HomePageComponent {
   private readonly themeService = inject(ThemeService);
+
+  protected readonly SunIcon = LucideSun;
+  protected readonly MoonIcon = LucideMoon;
 
   readonly isDark = computed(() => this.themeService.resolvedMode() === 'dark');
   readonly mobileMenuOpen = signal(false);
