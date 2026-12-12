@@ -30,7 +30,7 @@ import { LkIcon } from '../../components/ui/icon/icon';
 import { LkProgress } from '../../components/ui/progress';
 import { LkTabs, LkTabsContent, LkTabsList, LkTabsTrigger } from '../../components/ui/tabs';
 import { ModelManagementService } from '../../services/model-management.service';
-import type { ManagedModelView } from '../../services/model-management.types';
+import type { CompatibilityStatus, ManagedModelView } from '../../services/model-management.types';
 import { SettingsService } from '../../services/settings.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
 
@@ -179,20 +179,33 @@ function formatBytes(bytes: number | null | undefined): string {
                     System Compatibility &amp; Recommendation
                   </h2>
                 </div>
-                @if (recommendedModelName(); as bestName) {
-                  <span lkBadge variant="default" data-testid="recommended-summary-badge">
-                    <lk-icon [icon]="SparklesIcon" class="size-3" />
-                    Best for your system: {{ bestName }}
-                  </span>
-                }
+                <div class="flex flex-wrap items-center gap-2">
+                  @if (recommendedModelName(); as bestName) {
+                    <span lkBadge variant="default" data-testid="recommended-summary-badge">
+                      <lk-icon [icon]="SparklesIcon" class="size-3" />
+                      Best for your system: {{ bestName }}
+                    </span>
+                  }
+                  <a
+                    routerLink="/app/system-info"
+                    lkButton
+                    variant="outline"
+                    size="sm"
+                    data-testid="open-system-info-link"
+                  >
+                    Full System Info
+                  </a>
+                </div>
               </div>
               <p lkCardDescription>{{ profile().recommendationReason }}</p>
             </div>
             <div lkCardContent>
               <dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
                 <div class="rounded-lg border border-border bg-muted/40 p-3">
-                  <dt class="text-xs text-muted-foreground">Prompt API</dt>
-                  <dd class="mt-1 font-medium capitalize">{{ profile().promptApiStatus }}</dd>
+                  <dt class="text-xs text-muted-foreground">Active Backend</dt>
+                  <dd class="mt-1 font-medium uppercase" data-testid="summary-active-backend">
+                    {{ profile().activeBackend ?? 'wasm' }}
+                  </dd>
                 </div>
                 <div class="rounded-lg border border-border bg-muted/40 p-3">
                   <dt class="text-xs text-muted-foreground">WebGPU</dt>
@@ -203,7 +216,13 @@ function formatBytes(bytes: number | null | undefined): string {
                 <div class="rounded-lg border border-border bg-muted/40 p-3">
                   <dt class="text-xs text-muted-foreground">Device Memory</dt>
                   <dd class="mt-1 font-medium">
-                    {{ profile().deviceMemoryGb !== null ? profile().deviceMemoryGb + ' GB' : 'Unknown' }}
+                    {{
+                      profile().deviceMemoryGb !== null
+                        ? (profile().hardwareProfile?.memory?.isDeviceMemoryCapped
+                            ? profile().deviceMemoryGb + '+ GB'
+                            : profile().deviceMemoryGb + ' GB')
+                        : 'Unknown'
+                    }}
                   </dd>
                 </div>
                 <div class="rounded-lg border border-border bg-muted/40 p-3">
@@ -243,6 +262,9 @@ function formatBytes(bytes: number | null | undefined): string {
               </button>
               <button lkTabsTrigger value="web-llm" data-testid="tab-web-llm">
                 <span>Web LLM</span>
+              </button>
+              <button lkTabsTrigger value="embeddings" data-testid="tab-embeddings">
+                <span>Embeddings</span>
               </button>
             </lk-tabs-list>
 
@@ -420,6 +442,16 @@ function formatBytes(bytes: number | null | undefined): string {
                 }
               </div>
             </lk-tabs-content>
+
+            <lk-tabs-content value="embeddings" class="mt-4 space-y-4">
+              <div class="grid gap-4 md:grid-cols-2">
+                @for (model of modelService.embeddingModels(); track model.id) {
+                  <ng-container
+                    *ngTemplateOutlet="modelCardTemplate; context: { $implicit: model }"
+                  />
+                }
+              </div>
+            </lk-tabs-content>
           </lk-tabs>
 
           <ng-template #modelCardTemplate let-model>
@@ -446,6 +478,16 @@ function formatBytes(bytes: number | null | undefined): string {
                     >
                       {{ statusLabel(model) }}
                     </span>
+                    @if (model.compatibility; as compat) {
+                      <span
+                        lkBadge
+                        [variant]="compatibilityBadgeVariant(compat.status)"
+                        [attr.data-testid]="'compatibility-badge-' + model.id"
+                        class="capitalize"
+                      >
+                        {{ compat.status }}
+                      </span>
+                    }
                   </div>
                 </div>
                 <p lkCardDescription class="pt-1">{{ displayModelDescription(model) }}</p>
@@ -458,10 +500,27 @@ function formatBytes(bytes: number | null | undefined): string {
                     {{ model.sourceType === 'built-in' ? 'Chrome Managed' : 'Cache API' }}
                   </span>
                   <span>Est. size: {{ formatBytes(model.estimatedSizeBytes) }}</span>
+                  @if (model.compatibility; as compat) {
+                    <span lkBadge variant="outline" class="uppercase">
+                      {{ compat.recommendedAccelerator }}
+                    </span>
+                    <span>Est. RAM: {{ compat.estimatedMemoryMB }} MB</span>
+                  }
                   @if (model.cachedBytes !== undefined) {
                     <span>Cached: {{ formatBytes(model.cachedBytes) }}</span>
                   }
                 </div>
+
+                @if (model.compatibility?.warnings?.length) {
+                  <ul
+                    class="list-disc space-y-1 pl-4 text-xs text-muted-foreground"
+                    [attr.data-testid]="'compatibility-warnings-' + model.id"
+                  >
+                    @for (warning of model.compatibility?.warnings; track warning) {
+                      <li>{{ warning }}</li>
+                    }
+                  </ul>
+                }
 
                 <div class="flex flex-wrap gap-1.5">
                   @for (cap of model.capabilities; track cap) {
@@ -601,7 +660,7 @@ export class ModelsPageComponent implements OnInit {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   protected readonly profile = this.modelService.systemProfile;
-  protected readonly activeTab = signal<'built-in' | 'web-llm'>('built-in');
+  protected readonly activeTab = signal<'built-in' | 'web-llm' | 'embeddings'>('built-in');
   protected readonly copiedSnippet = signal<string | null>(null);
   protected readonly liveAnnouncement = signal<string>('');
 
@@ -723,6 +782,19 @@ export class ModelsPageComponent implements OnInit {
         return 'Error';
       default:
         return 'Unavailable';
+    }
+  }
+
+  protected compatibilityBadgeVariant(status: CompatibilityStatus): BadgeVariant {
+    switch (status) {
+      case 'optimal':
+        return 'default';
+      case 'supported':
+        return 'secondary';
+      case 'marginal':
+        return 'outline';
+      case 'unsupported':
+        return 'destructive';
     }
   }
 

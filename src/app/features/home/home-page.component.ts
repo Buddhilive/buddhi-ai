@@ -11,7 +11,7 @@ import { LkButton } from '../../components/ui/button';
   template: `
     <main class="flex max-w-md flex-col items-center gap-6 text-center">
       <img
-        src="/logo-small.png"
+        src="/assets/logo/logo-small.png"
         alt="BuddhiAI logo"
         class="size-16 rounded-2xl object-contain"
       />
@@ -25,4 +25,4 @@ import { LkButton } from '../../components/ui/button';
     </main>
   `,
 })
-export class HomePageComponent {}
+export class HomePageComponent { }

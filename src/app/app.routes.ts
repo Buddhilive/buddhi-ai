@@ -52,6 +52,13 @@ export const routes: Routes = [
         loadComponent: () =>
           import('./features/usage/usage-page.component').then((m) => m.UsagePageComponent),
       },
+      {
+        path: 'system-info',
+        loadComponent: () =>
+          import('./features/system-info/system-info-page.component').then(
+            (m) => m.SystemInfoPageComponent,
+          ),
+      },
     ],
   },
   {

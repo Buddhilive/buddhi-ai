@@ -61,6 +61,7 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     description:
       'On-device general-purpose language model managed by Chrome for private chat, reasoning, and Q&A.',
     sourceType: 'built-in',
+    category: 'built-in',
     apiKind: 'language-model',
     estimatedSizeBytes: 1_700_000_000,
     minMemoryGb: 4,
@@ -74,6 +75,7 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     description:
       'Task-tuned on-device summarization model for condensing papers, notes, and long transcripts.',
     sourceType: 'built-in',
+    category: 'built-in',
     apiKind: 'summarizer',
     estimatedSizeBytes: 1_700_000_000,
     minMemoryGb: 4,
@@ -86,6 +88,7 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     description:
       'On-device language translation model managed by Chrome for fast, private multilingual text translation.',
     sourceType: 'built-in',
+    category: 'built-in',
     apiKind: 'translator',
     estimatedSizeBytes: 500_000_000,
     minMemoryGb: 4,
@@ -98,11 +101,15 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     description:
       'High-capability 4B instruction-tuned Gemma 4 LiteRT-LM model cached locally from Hugging Face for WebGPU inference.',
     sourceType: 'cache-api',
+    category: 'llm',
     huggingfaceRepo: 'litert-community/gemma-4-E4B-it-litert-lm',
     downloadUrl:
       'https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm',
     estimatedSizeBytes: 4_500_000_000,
     minMemoryGb: 8,
+    minMaxBufferSizeBytes: 256 * 1024 * 1024,
+    supportsWebNn: false,
+    estimatedRuntimeOverheadMb: 1200,
     requiresWebGpu: true,
     capabilities: ['Chat', 'WebGPU', 'LiteRT-LM'],
     modalityCapabilities: LITERT_MULTIMODAL_CAPABILITIES,
@@ -114,11 +121,15 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     description:
       'Balanced 2B instruction-tuned Gemma 4 LiteRT-LM model cached locally from Hugging Face for responsive browser chat.',
     sourceType: 'cache-api',
+    category: 'llm',
     huggingfaceRepo: 'litert-community/gemma-4-E2B-it-litert-lm',
     downloadUrl:
       'https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm',
     estimatedSizeBytes: 2_500_000_000,
     minMemoryGb: 4,
+    minMaxBufferSizeBytes: 256 * 1024 * 1024,
+    supportsWebNn: false,
+    estimatedRuntimeOverheadMb: 800,
     requiresWebGpu: true,
     capabilities: ['Chat', 'WebGPU', 'LiteRT-LM'],
     modalityCapabilities: LITERT_MULTIMODAL_CAPABILITIES,
@@ -130,11 +141,15 @@ export const MODEL_CATALOG: readonly ManagedModelDefinition[] = [
     description:
       'Compact 740M LiteRT-LM embedding model from Hugging Face for local semantic search and document retrieval.',
     sourceType: 'cache-api',
+    category: 'embedding',
     huggingfaceRepo: 'litert-community/embeddinggemma-2-740m-litert-lm',
     downloadUrl:
       'https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm',
     estimatedSizeBytes: 750_000_000,
     minMemoryGb: 2,
+    minMaxBufferSizeBytes: 128 * 1024 * 1024,
+    supportsWebNn: true,
+    estimatedRuntimeOverheadMb: 350,
     requiresWebGpu: false,
     capabilities: ['Embeddings', 'Semantic Search', 'LiteRT-LM'],
   },

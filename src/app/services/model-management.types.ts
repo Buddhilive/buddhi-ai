@@ -7,9 +7,69 @@ export type ModelAvailabilityStatus =
 
 export type ModelSourceType = 'built-in' | 'cache-api';
 
+export type ModelCategory = 'built-in' | 'llm' | 'embedding';
+
 export type BuiltInApiKind = 'language-model' | 'summarizer' | 'translator';
 
 export type ModalityKind = 'text' | 'image' | 'audio';
+
+export type AcceleratorBackend = 'webgpu' | 'webnn' | 'wasm';
+
+export type CompatibilityStatus = 'optimal' | 'supported' | 'marginal' | 'unsupported';
+
+export interface WebGpuProbeResult {
+  readonly available: boolean;
+  readonly isFallbackAdapter: boolean;
+  readonly vendor: string | null;
+  readonly architecture: string | null;
+  readonly device: string | null;
+  readonly description: string | null;
+  readonly maxBufferSize: number | null;
+  readonly maxStorageBufferBindingSize: number | null;
+  readonly maxComputeWorkgroupStorageSize: number | null;
+  readonly shaderF16Supported: boolean;
+  readonly webglFallbackRenderer: string | null;
+}
+
+export interface WebNnProbeResult {
+  readonly supported: boolean;
+  readonly npuAvailable: boolean;
+  readonly gpuAvailable: boolean;
+}
+
+export interface MemoryProbeResult {
+  readonly deviceMemoryGb: number | null;
+  readonly isDeviceMemoryCapped: boolean;
+  readonly jsHeapSizeLimitBytes: number | null;
+}
+
+export interface StorageProbeResult {
+  readonly quotaBytes: number | null;
+  readonly usageBytes: number | null;
+  readonly availableBytes: number | null;
+}
+
+export interface CpuProbeResult {
+  readonly hardwareConcurrency: number | null;
+  readonly architecture: string | null;
+  readonly bitness: string | null;
+}
+
+export interface HardwareProfile {
+  readonly isBrowser: boolean;
+  readonly webgpu: WebGpuProbeResult;
+  readonly webnn: WebNnProbeResult;
+  readonly memory: MemoryProbeResult;
+  readonly storage: StorageProbeResult;
+  readonly cpu: CpuProbeResult;
+}
+
+export interface ModelCompatibilityDiagnostic {
+  readonly status: CompatibilityStatus;
+  readonly recommendedAccelerator: AcceleratorBackend;
+  readonly estimatedMemoryMB: number;
+  readonly warnings: readonly string[];
+}
 
 export interface EngineModalityCapabilities {
   readonly modalities: readonly ModalityKind[];
@@ -23,11 +83,15 @@ export interface ManagedModelDefinition {
   readonly provider: string;
   readonly description: string;
   readonly sourceType: ModelSourceType;
+  readonly category?: ModelCategory;
   readonly apiKind?: BuiltInApiKind;
   readonly huggingfaceRepo?: string;
   readonly downloadUrl?: string;
   readonly estimatedSizeBytes: number;
   readonly minMemoryGb?: number;
+  readonly minMaxBufferSizeBytes?: number;
+  readonly supportsWebNn?: boolean;
+  readonly estimatedRuntimeOverheadMb?: number;
   readonly requiresWebGpu?: boolean;
   readonly capabilities: readonly string[];
   readonly modalityCapabilities?: EngineModalityCapabilities;
@@ -57,6 +121,7 @@ export interface ManagedModelView extends ManagedModelDefinition {
   readonly downloadState: ModelDownloadState;
   readonly isRecommended: boolean;
   readonly cachedBytes?: number;
+  readonly compatibility?: ModelCompatibilityDiagnostic;
 }
 
 export interface SystemCapabilityProfile {
@@ -76,6 +141,8 @@ export interface SystemCapabilityProfile {
   readonly online: boolean;
   readonly recommendedModelId: string | null;
   readonly recommendationReason: string;
+  readonly activeBackend?: AcceleratorBackend;
+  readonly hardwareProfile?: HardwareProfile;
 }
 
 export interface DownloadProgressEventLike extends Event {

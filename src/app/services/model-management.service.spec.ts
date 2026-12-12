@@ -256,6 +256,8 @@ describe('ModelManagementService', () => {
     expect(service.webLlmModels().map((m) => m.huggingfaceRepo)).toEqual([
       'litert-community/gemma-4-E4B-it-litert-lm',
       'litert-community/gemma-4-E2B-it-litert-lm',
+    ]);
+    expect(service.embeddingModels().map((m) => m.huggingfaceRepo)).toEqual([
       'litert-community/embeddinggemma-2-740m-litert-lm',
     ]);
     expect(service.systemProfile().translatorSupported).toBe(true);

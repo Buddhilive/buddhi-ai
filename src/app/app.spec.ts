@@ -42,7 +42,7 @@ describe('App', () => {
     expect(compiled.querySelector('app-chat-shell')).toBeTruthy();
     expect(compiled.querySelector('app-chat-workspace')).toBeTruthy();
 
-    const headerLogo = compiled.querySelector('lk-sidebar-header img[src="/logo-small.png"]');
+    const headerLogo = compiled.querySelector('lk-sidebar-header img[src="/assets/logo/logo-small.png"]');
     expect(headerLogo).toBeTruthy();
     expect(compiled.querySelector('lk-sidebar-header')?.textContent).toContain('BuddhiAI');
     expect(compiled.querySelector('lk-sidebar-header')?.textContent).toContain('Web AI Platform');

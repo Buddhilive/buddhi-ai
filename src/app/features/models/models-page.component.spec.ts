@@ -245,4 +245,50 @@ describe('ModelsPageComponent', () => {
     resolveCreate({ destroy: vi.fn() });
     await fixture.whenStable();
   });
+
+  it('links to /app/system-info, moves EmbeddingGemma to Embeddings tab, and shows Web LLM compatibility', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ModelsPageComponent],
+      providers: [LkSidebarService, provideRouter(routes)],
+    }).compileComponents();
+
+    const modelService = TestBed.inject(ModelManagementService);
+    const fixture = TestBed.createComponent(ModelsPageComponent);
+    fixture.detectChanges();
+    await modelService.refreshStatus();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const sysInfoLink = el.querySelector('[data-testid="open-system-info-link"]') as HTMLAnchorElement | null;
+    expect(sysInfoLink).toBeTruthy();
+    expect(sysInfoLink?.getAttribute('href')).toBe('/app/system-info');
+
+    // Switch to Web LLM tab
+    const webLlmTab = el.querySelector('[data-testid="tab-web-llm"]') as HTMLButtonElement;
+    webLlmTab.click();
+    fixture.detectChanges();
+
+    expect(
+      el.querySelector('lk-tabs-content[value="web-llm"] [data-testid="model-card-litert-gemma-4-e4b-it"]'),
+    ).toBeTruthy();
+    expect(
+      el.querySelector('lk-tabs-content[value="web-llm"] [data-testid="model-card-litert-gemma-4-e2b-it"]'),
+    ).toBeTruthy();
+    expect(
+      el.querySelector('[data-testid="compatibility-badge-litert-gemma-4-e2b-it"]'),
+    ).toBeTruthy();
+    expect(
+      el.querySelector('lk-tabs-content[value="web-llm"] [data-testid="model-card-litert-embeddinggemma-2-740m"]'),
+    ).toBeFalsy();
+
+    // Switch to Embeddings tab
+    const embeddingsTab = el.querySelector('[data-testid="tab-embeddings"]') as HTMLButtonElement;
+    embeddingsTab.click();
+    fixture.detectChanges();
+
+    expect(
+      el.querySelector('lk-tabs-content[value="embeddings"] [data-testid="model-card-litert-embeddinggemma-2-740m"]'),
+    ).toBeTruthy();
+  });
 });

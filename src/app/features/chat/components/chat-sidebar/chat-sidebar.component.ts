@@ -85,7 +85,7 @@ import type { ChatThread } from '../../chat.models';
               class="flex h-12 w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-0!"
             >
               <img
-                src="/logo-small.png"
+                src="/assets/logo/logo-small.png"
                 alt="BuddhiAI logo"
                 class="size-8 shrink-0 rounded-lg object-contain"
               />
@@ -310,21 +310,12 @@ import type { ChatThread } from '../../chat.models';
                 <lk-dropdown-menu-separator />
                 <a
                   lkDropdownMenuItem
-                  routerLink="/app/chat"
-                  (click)="navigateHome.emit()"
+                  routerLink="/app/system-info"
+                  data-testid="sidebar-system-info-link"
                 >
-                  <lk-icon [icon]="MessageSquareIcon" class="size-4 text-muted-foreground" />
-                  <span>Chat Workspace</span>
+                  <lk-icon [icon]="CpuIcon" class="size-4 text-muted-foreground" />
+                  <span>System Info</span>
                 </a>
-                <button
-                  type="button"
-                  lkDropdownMenuItem
-                  (click)="newChat.emit()"
-                >
-                  <lk-icon [icon]="PlusCircleIcon" class="size-4 text-muted-foreground" />
-                  <span>New Chat</span>
-                </button>
-                <lk-dropdown-menu-separator />
                 <a
                   lkDropdownMenuItem
                   routerLink="/app/usage"

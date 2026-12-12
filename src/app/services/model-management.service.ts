@@ -8,6 +8,13 @@ import {
   PLATFORM_ID,
   signal,
 } from '@angular/core';
+import { createEmptyHardwareProfile, probeSystemHardware } from './hardware-profiler';
+import {
+  evaluateModelCompatibility,
+  isHardwareWebGpuReady,
+  selectActiveBackend,
+  STORAGE_QUOTA_HEADROOM_FACTOR,
+} from './litert-compatibility';
 import { MODEL_CACHE_NAME, MODEL_CATALOG } from './model-catalog';
 import { SettingsService } from './settings.service';
 import type {
@@ -53,6 +60,8 @@ const INITIAL_SYSTEM_PROFILE: SystemCapabilityProfile = {
   online: true,
   recommendedModelId: null,
   recommendationReason: 'Checking system capabilities…',
+  activeBackend: 'wasm',
+  hardwareProfile: createEmptyHardwareProfile(false),
 };
 
 @Injectable({ providedIn: 'root' })
@@ -102,6 +111,10 @@ export class ModelManagementService {
       const status: ModelAvailabilityStatus =
         downloadState.status === 'downloading' ? 'downloading' : baseStatus;
       const isSupported = this.isModelSupported(effectiveModel, profile);
+      const compatibility =
+        effectiveModel.sourceType === 'cache-api' && profile.hardwareProfile
+          ? evaluateModelCompatibility(effectiveModel, profile.hardwareProfile)
+          : undefined;
 
       return {
         ...effectiveModel,
@@ -111,6 +124,7 @@ export class ModelManagementService {
         downloadState,
         isRecommended: profile.recommendedModelId === effectiveModel.id,
         cachedBytes: cachedRecord[effectiveModel.id],
+        compatibility,
       };
     });
   });
@@ -124,7 +138,11 @@ export class ModelManagementService {
   });
 
   readonly webLlmModels = computed<readonly ManagedModelView[]>(() =>
-    this.models().filter((m) => m.sourceType === 'cache-api'),
+    this.models().filter((m) => m.sourceType === 'cache-api' && m.category !== 'embedding'),
+  );
+
+  readonly embeddingModels = computed<readonly ManagedModelView[]>(() =>
+    this.models().filter((m) => m.sourceType === 'cache-api' && m.category === 'embedding'),
   );
 
   readonly activeModels = computed<readonly ManagedModelView[]>(() =>
@@ -192,22 +210,21 @@ export class ModelManagementService {
         promptStatus,
         summarizerStatus,
         translatorStatus,
-        webGpuAvailable,
-        storageEstimate,
+        hardwareProfile,
         cachedMap,
       ] = await Promise.all([
         this.probeBuiltInAvailability('language-model'),
         this.probeBuiltInAvailability('summarizer'),
         this.probeBuiltInAvailability('translator'),
-        this.probeWebGpu(),
-        this.probeStorage(),
+        probeSystemHardware(this.isBrowser),
         this.probeCacheEntries(),
       ]);
 
-      const nav = globalThis.navigator as Navigator & { deviceMemory?: number };
-      const deviceMemoryGb = typeof nav?.deviceMemory === 'number' ? nav.deviceMemory : null;
-      const hardwareConcurrency =
-        typeof nav?.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : null;
+      const nav = globalThis.navigator as Navigator;
+      const webGpuAvailable = isHardwareWebGpuReady(hardwareProfile);
+      const activeBackend = selectActiveBackend(hardwareProfile);
+      const deviceMemoryGb = hardwareProfile.memory.deviceMemoryGb;
+      const hardwareConcurrency = hardwareProfile.cpu.hardwareConcurrency;
       const online = typeof nav?.onLine === 'boolean' ? nav.onLine : true;
 
       const nextStatuses: Record<string, ModelAvailabilityStatus> = {};
@@ -230,7 +247,8 @@ export class ModelManagementService {
           promptApiStatus: promptStatus,
           webGpuAvailable,
           deviceMemoryGb,
-          availableStorageBytes: storageEstimate.availableBytes,
+          availableStorageBytes: hardwareProfile.storage.availableBytes,
+          hardwareProfile,
         },
         nextStatuses,
       );
@@ -253,11 +271,13 @@ export class ModelManagementService {
         webGpuAvailable,
         deviceMemoryGb,
         hardwareConcurrency,
-        availableStorageBytes: storageEstimate.availableBytes,
-        storageQuotaBytes: storageEstimate.quotaBytes,
+        availableStorageBytes: hardwareProfile.storage.availableBytes,
+        storageQuotaBytes: hardwareProfile.storage.quotaBytes,
         online,
         recommendedModelId: recommendation.modelId,
         recommendationReason: recommendation.reason,
+        activeBackend,
+        hardwareProfile,
       });
 
       this.syncBackgroundBuiltInDownloads(nextStatuses);
@@ -305,7 +325,9 @@ export class ModelManagementService {
 
     if (
       profile.availableStorageBytes !== null &&
-      profile.availableStorageBytes < model.estimatedSizeBytes
+      (model.sourceType === 'cache-api'
+        ? profile.availableStorageBytes <= model.estimatedSizeBytes * STORAGE_QUOTA_HEADROOM_FACTOR
+        : profile.availableStorageBytes < model.estimatedSizeBytes)
     ) {
       reasons.push('Insufficient browser storage quota for this model.');
     }
@@ -646,6 +668,7 @@ export class ModelManagementService {
       webGpuAvailable: boolean;
       deviceMemoryGb: number | null;
       availableStorageBytes: number | null;
+      hardwareProfile?: SystemCapabilityProfile['hardwareProfile'];
     },
     statuses: Record<string, ModelAvailabilityStatus>,
   ): { modelId: string | null; reason: string } {
@@ -662,12 +685,26 @@ export class ModelManagementService {
       };
     }
 
+    const llmCandidates = this.catalog().filter((m) => m.category === 'llm');
+    if (signals.hardwareProfile) {
+      for (const candidate of llmCandidates) {
+        if (statuses[candidate.id] === 'unavailable') continue;
+        const diag = evaluateModelCompatibility(candidate, signals.hardwareProfile);
+        if (diag.status === 'optimal' || diag.status === 'supported') {
+          return {
+            modelId: candidate.id,
+            reason: `Built-in AI is unavailable; ${candidate.name} is ${diag.status} on ${diag.recommendedAccelerator.toUpperCase()} (~${diag.estimatedMemoryMB} MB est. memory).`,
+          };
+        }
+      }
+    }
+
     const hasRam4 = signals.deviceMemoryGb === null || signals.deviceMemoryGb >= 4;
     const hasRam8 = signals.deviceMemoryGb === null || signals.deviceMemoryGb >= 8;
     const hasStorage45 =
-      signals.availableStorageBytes === null || signals.availableStorageBytes >= 4_500_000_000;
+      signals.availableStorageBytes === null || signals.availableStorageBytes > 4_500_000_000 * 1.2;
     const hasStorage25 =
-      signals.availableStorageBytes === null || signals.availableStorageBytes >= 2_500_000_000;
+      signals.availableStorageBytes === null || signals.availableStorageBytes > 2_500_000_000 * 1.2;
 
     if (
       signals.webGpuAvailable &&
@@ -724,38 +761,6 @@ export class ModelManagementService {
       });
     } catch {
       return 'unavailable';
-    }
-  }
-
-  private async probeWebGpu(): Promise<boolean> {
-    try {
-      const nav = globalThis.navigator as Navigator & {
-        gpu?: { requestAdapter?: () => Promise<unknown | null> };
-      };
-      if (!nav?.gpu?.requestAdapter) return false;
-      const adapter = await nav.gpu.requestAdapter();
-      return adapter !== null && adapter !== undefined;
-    } catch {
-      return false;
-    }
-  }
-
-  private async probeStorage(): Promise<{
-    availableBytes: number | null;
-    quotaBytes: number | null;
-  }> {
-    try {
-      const estimate = await globalThis.navigator?.storage?.estimate?.();
-      if (!estimate || typeof estimate.quota !== 'number') {
-        return { availableBytes: null, quotaBytes: null };
-      }
-      const usage = typeof estimate.usage === 'number' ? estimate.usage : 0;
-      return {
-        availableBytes: Math.max(0, estimate.quota - usage),
-        quotaBytes: estimate.quota,
-      };
-    } catch {
-      return { availableBytes: null, quotaBytes: null };
     }
   }
 
