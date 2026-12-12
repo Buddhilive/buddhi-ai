@@ -392,6 +392,7 @@ import type {
 
                             <lk-message-response
                               [content]="branch.content"
+                              [sources]="branch.sources"
                               [streaming]="!!branch.isStreaming"
                             />
                           </lk-message-branch-item>
