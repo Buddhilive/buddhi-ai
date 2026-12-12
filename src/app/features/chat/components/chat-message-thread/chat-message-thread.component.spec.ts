@@ -307,4 +307,70 @@ describe('ChatMessageThreadComponent', () => {
     expect(playBtn).toBeTruthy();
     expect(el.textContent).toContain('0:12');
   });
+
+  it('formats markdown RAG snippets inside the inline citation popover and strips [Doc: ...] and unsafe HTML', () => {
+    const snippet = [
+      '[Doc: edukopathways]',
+      '* **Page / Area:** Site-wide \\- legal pages  ',
+      '* **Issue:** One legal document carries three different names.',
+      '',
+      '---',
+      '',
+      '**13\\. EPB-022**<script>alert(1)</script>',
+    ].join('\n');
+
+    const messages: readonly ChatMessage[] = [
+      { id: 'u1', role: 'user', timestamp: '10:00', content: 'What are the legal issues?' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        timestamp: '10:00',
+        modelId: 'litert-gemma-4-e2b-it',
+        activeBranchIndex: 0,
+        branches: [
+          {
+            id: 'b1',
+            sources: [
+              {
+                title: 'edukopathways',
+                href: '#citation-1',
+                citationIndex: 1,
+                snippet,
+              },
+            ],
+            content: 'Legal naming is inconsistent across the site [1].',
+          },
+        ],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(ChatMessageThreadComponent);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('fallbackModelName', 'Local AI');
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const trigger = el.querySelector(
+      'button[aria-label="View inline citation sources"]',
+    ) as HTMLButtonElement | null;
+    expect(trigger).toBeTruthy();
+    trigger!.click();
+    fixture.detectChanges();
+
+    const quoteEl = document.querySelector('lk-inline-citation-quote') as HTMLElement | null;
+    expect(quoteEl).toBeTruthy();
+    expect(quoteEl!.className).toContain('wrap-anywhere');
+    expect(quoteEl!.className).toContain('overflow-x-hidden');
+    expect(quoteEl!.textContent).not.toContain('[Doc: edukopathways]');
+    expect(quoteEl!.textContent).toContain('Site-wide - legal pages');
+    expect(quoteEl!.textContent).toContain('13. EPB-022');
+    expect(quoteEl!.querySelectorAll('ul > li').length).toBe(2);
+    expect(quoteEl!.querySelector('strong')?.textContent).toContain('Page / Area:');
+    expect(quoteEl!.querySelector('hr')).toBeTruthy();
+    expect(quoteEl!.querySelector('script')).toBeNull();
+
+    trigger!.click();
+    fixture.detectChanges();
+  });
 });

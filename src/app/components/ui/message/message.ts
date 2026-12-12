@@ -17,6 +17,7 @@ import {
   ViewContainerRef,
 } from '@angular/core';
 import { LucideChevronLeft, LucideChevronRight } from '@lucide/angular';
+import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import { AiMarkdownService } from '../../../services/ai-markdown.service';
 import { ThemeService } from '../../../services/theme.service';
 import { cn } from '../../../lib/utils/cn';
@@ -291,6 +292,18 @@ function injectCitationSlots(
   return parsed.body.innerHTML;
 }
 
+const CITATION_DOC_PREFIX_RE = /^\s*\[Doc:\s*[^\]]+\]\s*/i;
+
+/**
+ * Normalizes a raw RAG snippet for Markdown rendering by stripping redundant
+ * `[Doc: ...]` prefixes and collapsing excessive blank lines.
+ */
+export function formatCitationSnippetMarkdown(snippet: string): string {
+  const stripped = snippet.replace(CITATION_DOC_PREFIX_RE, '').trim();
+  if (!stripped) return '';
+  return stripped.replace(/\n{3,}/g, '\n\n');
+}
+
 /**
  * Inline citation badge + hover/click card rendered inside assistant markdown paragraphs.
  */
@@ -340,9 +353,11 @@ function injectCitationSlots(
                     [description]="formatCitationMeta(source)"
                   />
                   @if (source.snippet) {
-                    <lk-inline-citation-quote>
-                      {{ source.snippet }}
-                    </lk-inline-citation-quote>
+                    <lk-inline-citation-quote
+                      tabindex="0"
+                      aria-label="Citation excerpt"
+                      [innerHTML]="renderSnippetHtml(source.snippet)"
+                    />
                   }
                 </lk-inline-citation-carousel-item>
               }
@@ -354,11 +369,21 @@ function injectCitationSlots(
   `,
 })
 export class LkMessageInlineCitation {
+  private readonly markdown = inject(AiMarkdownService);
+  private readonly sanitizer = inject(DomSanitizer);
+
   readonly sources = input<readonly MessageCitationSource[]>([]);
 
   protected readonly citationLabels = computed(() =>
     this.sources().map((s) => (s.pageNumber ? `${s.title} (p. ${s.pageNumber})` : s.title)),
   );
+
+  protected renderSnippetHtml(snippet: string): SafeHtml {
+    const normalized = formatCitationSnippetMarkdown(snippet);
+    if (!normalized) return '';
+    const html = this.markdown.renderMarkdownSync(normalized, false);
+    return this.sanitizer.bypassSecurityTrustHtml(html);
+  }
 
   protected formatCitationMeta(source: MessageCitationSource): string {
     const parts: string[] = [];

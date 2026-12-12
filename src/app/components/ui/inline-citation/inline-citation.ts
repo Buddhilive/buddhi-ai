@@ -184,7 +184,7 @@ export class LkInlineCitationCardTrigger {
 export class LkInlineCitationCardBody {
   readonly class = input<string>('');
   protected readonly bodyClass = computed(() =>
-    cn('relative w-80 overflow-hidden p-0', this.class()),
+    cn('relative w-96 max-w-[calc(100vw-2rem)] overflow-hidden p-0', this.class()),
   );
 }
 
@@ -471,7 +471,7 @@ export class LkInlineCitationQuote {
   readonly class = input<string>('');
   protected readonly hostClass = computed(() =>
     cn(
-      'block border-l-2 border-muted pl-3 text-xs italic text-muted-foreground',
+      'block min-w-0 max-w-full max-h-64 overflow-x-hidden overflow-y-auto wrap-anywhere border-l-2 border-muted pl-3 pr-2 text-xs leading-relaxed not-italic text-foreground/90 space-y-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&>h1]:text-xs [&>h1]:font-semibold [&>h2]:text-xs [&>h2]:font-semibold [&>h3]:text-xs [&>h3]:font-semibold [&>ol]:list-decimal [&>ol]:space-y-1 [&>ol]:pl-4 [&>p]:leading-relaxed [&>ul]:list-disc [&>ul]:space-y-1 [&>ul]:pl-4 [&>hr]:my-2.5 [&>hr]:border-border [&_strong]:font-semibold [&_strong]:text-foreground [&_code]:rounded-sm [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[11px]',
       this.class(),
     ),
   );
