@@ -13,6 +13,16 @@
 
 `buddhi-ai` is the Angular frontend for BuddhiAI. It provides a privacy-first AI chat workspace, local model management, in-browser RAG (`PGlite` + `pgvector`), source-traced citations, and prose humanization running entirely on your device.
 
+## Tech Stack
+
+| | Technology | Role |
+| :---: | :--- | :--- |
+| <img src="./public/assets/vendors/angular.png" alt="Angular" width="32" /> | **Angular** | Client-side web framework |
+| <img src="./public/assets/vendors/chrome.png" alt="Chrome Built-in AI" width="32" /> | **Chrome Built-in AI** | On-device browser AI APIs |
+| <img src="./public/assets/vendors/gemma.png" alt="Gemma" width="32" /> | **Gemma** | Local open-weights language model |
+| <img src="./public/assets/vendors/litert.png" alt="LiteRT LM" width="32" /> | **LiteRT LM** | WebAssembly and WebGPU inference runtime |
+| <img src="./public/assets/vendors/pglite.png" alt="PGlite" width="32" /> | **PGlite** | In-browser PostgreSQL and `pgvector` storage |
+
 ## Local setup
 
 ### Prerequisites

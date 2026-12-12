@@ -54,6 +54,12 @@ import { LogoParticlesComponent } from './logo-particles.component';
           >
             Traceability &amp; Humanizer
           </a>
+          <a
+            href="#tech-stack"
+            class="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            Tech Stack
+          </a>
         </nav>
 
         <div class="flex items-center gap-2">
@@ -120,6 +126,15 @@ import { LogoParticlesComponent } from './logo-particles.component';
                 class="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 Traceability &amp; Humanizer
+              </a>
+            </li>
+            <li>
+              <a
+                href="#tech-stack"
+                (click)="closeMobileMenu()"
+                class="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                Tech Stack
               </a>
             </li>
             <li class="pt-1">
@@ -425,8 +440,58 @@ import { LogoParticlesComponent } from './logo-particles.component';
         </div>
       </section>
 
+      <!-- Section 4: Local Tech Stack Strip -->
+      <section
+        id="tech-stack"
+        aria-labelledby="tech-stack-heading"
+        class="border-t border-border/70 bg-card/30 py-14 md:py-20"
+      >
+        <div class="mx-auto max-w-6xl px-4 sm:px-6">
+          <div class="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+            <div>
+              <p class="font-mono text-xs font-medium uppercase tracking-widest text-[#a83b16] dark:text-[#f28749]">
+                Tech Stack
+              </p>
+              <h2
+                id="tech-stack-heading"
+                class="mt-2 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl"
+              >
+                Powered by open, browser-native runtimes.
+              </h2>
+            </div>
+            <p class="max-w-md text-sm leading-relaxed text-muted-foreground">
+              Five core technologies power local inference, vector storage, and client-side
+              rendering without external APIs.
+            </p>
+          </div>
+
+          <ul class="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            @for (item of techStack; track item.name) {
+              <li
+                class="flex items-center gap-3.5 rounded-xl border border-border bg-card p-4 lg:flex-col lg:items-start lg:gap-3 lg:p-5"
+              >
+                <img
+                  [src]="item.logo"
+                  [alt]="item.name + ' mark'"
+                  width="40"
+                  height="40"
+                  loading="lazy"
+                  class="size-10 shrink-0 rounded-lg object-contain"
+                />
+                <div class="min-w-0">
+                  <h3 class="text-sm font-semibold text-foreground">{{ item.name }}</h3>
+                  <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    {{ item.role }}
+                  </p>
+                </div>
+              </li>
+            }
+          </ul>
+        </div>
+      </section>
+
       <!-- Closing Launch Band -->
-      <section class="mx-auto max-w-6xl px-4 pb-16 sm:px-6 md:pb-24">
+      <section class="mx-auto max-w-6xl px-4 py-16 sm:px-6 md:py-24">
         <div
           class="flex flex-col items-start justify-between gap-6 rounded-2xl border border-primary/30 bg-gradient-to-r from-primary/15 via-primary/8 to-card p-8 sm:flex-row sm:items-center sm:p-10"
         >
@@ -503,6 +568,34 @@ export class HomePageComponent {
   readonly mobileMenuOpen = signal(false);
   readonly pointerX = signal<number | null>(null);
   readonly pointerY = signal<number | null>(null);
+
+  readonly techStack = [
+    {
+      name: 'Angular',
+      logo: '/assets/vendors/angular.png',
+      role: 'Client-side web framework',
+    },
+    {
+      name: 'Chrome Built-in AI',
+      logo: '/assets/vendors/chrome.png',
+      role: 'On-device browser AI APIs',
+    },
+    {
+      name: 'Gemma',
+      logo: '/assets/vendors/gemma.png',
+      role: 'Local open-weights language model',
+    },
+    {
+      name: 'LiteRT LM',
+      logo: '/assets/vendors/litert.png',
+      role: 'WebGPU & WebAssembly runtime',
+    },
+    {
+      name: 'PGlite',
+      logo: '/assets/vendors/pglite.png',
+      role: 'In-browser PostgreSQL & pgvector',
+    },
+  ] as const;
 
   readonly heroGradient = computed(() =>
     this.isDark()

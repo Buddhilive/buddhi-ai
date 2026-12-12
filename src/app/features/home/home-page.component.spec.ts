@@ -23,6 +23,46 @@ describe('HomePageComponent', () => {
     expect(text).toContain('In-Browser RAG');
     expect(text).toContain('Traceability');
     expect(text).toContain('Humanizer');
+    expect(text).toContain('Tech Stack');
+  });
+
+  it('renders tech stack logos and labels for all core technologies', async () => {
+    await TestBed.configureTestingModule({
+      imports: [HomePageComponent],
+      providers: [provideRouter([])],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(HomePageComponent);
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const section = el.querySelector('#tech-stack');
+    expect(section).toBeTruthy();
+
+    const expectedItems = [
+      { name: 'Angular', src: '/assets/vendors/angular.png' },
+      { name: 'Chrome Built-in AI', src: '/assets/vendors/chrome.png' },
+      { name: 'Gemma', src: '/assets/vendors/gemma.png' },
+      { name: 'LiteRT LM', src: '/assets/vendors/litert.png' },
+      { name: 'PGlite', src: '/assets/vendors/pglite.png' },
+    ];
+
+    const images = Array.from(section?.querySelectorAll('img') ?? []).map((img) => ({
+      alt: img.getAttribute('alt'),
+      src: img.getAttribute('src'),
+    }));
+
+    expect(images).toEqual(
+      expectedItems.map((item) => ({
+        alt: `${item.name} mark`,
+        src: item.src,
+      })),
+    );
+
+    const sectionText = section?.textContent ?? '';
+    for (const item of expectedItems) {
+      expect(sectionText).toContain(item.name);
+    }
   });
 
   it('toggles color mode and mobile navigation menu', async () => {
