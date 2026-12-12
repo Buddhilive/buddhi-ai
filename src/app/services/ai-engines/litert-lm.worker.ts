@@ -32,6 +32,7 @@ export type LiteRtWorkerRequest =
       readonly payload: OpenAiChatCompletionRequest;
     }
   | { readonly id: number; readonly type: 'cancel'; readonly targetId: number }
+  | { readonly id: number; readonly type: 'resetConversation' }
   | { readonly id: number; readonly type: 'destroy' };
 
 export type LiteRtWorkerResponse =
@@ -53,11 +54,23 @@ async function resolveModelInput(payload: LiteRtWorkerInitPayload): Promise<Mode
   return resolveLiteRtModelInput(payload);
 }
 
-async function cleanupResources(): Promise<void> {
+async function closeConversationSafely(conversation: Conversation | null | undefined): Promise<void> {
+  if (!conversation) return;
+  const closable = conversation as Conversation & { close?: () => Promise<void> | void };
   try {
-    await activeConversation?.delete();
+    if (typeof closable.close === 'function') {
+      await closable.close();
+    } else {
+      await conversation.delete();
+    }
   } catch {
     // Ignore cleanup errors during teardown
+  }
+}
+
+async function cleanupResources(): Promise<void> {
+  try {
+    await closeConversationSafely(activeConversation);
   } finally {
     activeConversation = null;
   }
@@ -130,10 +143,23 @@ async function createConfiguredConversation(
   const enableThinking = req.reasoning?.enabled ?? false;
 
   const prefaceMessages: { role: 'system' | 'user' | 'assistant'; content: Awaited<ReturnType<typeof toLiteRtContentParts>> }[] = [];
-  for (const m of systemMessages) {
+  if (req.litertConfig?.systemInstruction) {
     prefaceMessages.push({
       role: 'system',
-      content: [{ type: 'text', text: extractTextFromContent(m.content) }],
+      content: [{ type: 'text', text: req.litertConfig.systemInstruction }],
+    });
+  } else {
+    for (const m of systemMessages) {
+      prefaceMessages.push({
+        role: 'system',
+        content: [{ type: 'text', text: extractTextFromContent(m.content) }],
+      });
+    }
+  }
+  for (const turn of req.litertConfig?.fewShotTurns ?? []) {
+    prefaceMessages.push({
+      role: turn.role,
+      content: [{ type: 'text', text: turn.text }],
     });
   }
   for (const m of priorMessages) {
@@ -144,6 +170,9 @@ async function createConfiguredConversation(
   }
 
   return engine.createConversation({
+    ...(req.litertConfig?.samplerParams
+      ? { sessionConfig: { samplerParams: req.litertConfig.samplerParams } }
+      : {}),
     preface: {
       ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
       extra_context: { enable_thinking: enableThinking },
@@ -261,7 +290,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
         };
         postMessage({ id, type: 'ok', payload: response } satisfies LiteRtWorkerResponse);
       } finally {
-        await conversation.delete().catch(() => {});
+        await closeConversationSafely(conversation);
       }
       return;
     }
@@ -361,8 +390,15 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
           activeStreamConversation = null;
           activeStreamReader = null;
         }
-        await conversation.delete().catch(() => {});
+        await closeConversationSafely(conversation);
       }
+      return;
+    }
+
+    if (type === 'resetConversation') {
+      await closeConversationSafely(activeConversation);
+      activeConversation = activeEngine ? await activeEngine.createConversation() : null;
+      postMessage({ id, type: 'ok' } satisfies LiteRtWorkerResponse);
       return;
     }
 

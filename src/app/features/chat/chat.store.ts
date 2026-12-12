@@ -1,5 +1,5 @@
 import { isPlatformBrowser } from '@angular/common';
-import { computed, DestroyRef, inject, Injectable, OnDestroy, PLATFORM_ID, signal } from '@angular/core';
+import { computed, DestroyRef, effect, inject, Injectable, OnDestroy, PLATFORM_ID, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import type { ConversationMessageExport } from '../../components/ui/conversation';
@@ -8,7 +8,9 @@ import type {
   PromptAttachmentFile,
 } from '../../components/ui/prompt-input';
 import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
+import { getDefaultThinkingForModel } from '../../services/ai-persona';
 import { ChatDbService } from '../../services/chat-db.service';
+import { SettingsService } from '../../services/settings.service';
 import { UsageAnalyticsService } from '../../services/usage-analytics.service';
 import type { ChatThreadSummary } from '../../services/chat-db.types';
 import { ModelManagementService } from '../../services/model-management.service';
@@ -108,6 +110,7 @@ export class ChatStore implements OnDestroy {
   private readonly engineCoordinator = inject(ModelEngineCoordinatorService);
   private readonly compaction = inject(ChatCompactionService);
   private readonly chatDb = inject(ChatDbService);
+  private readonly settings = inject(SettingsService);
   private readonly usageAnalytics = inject(UsageAnalyticsService);
   private readonly router = inject(Router);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
@@ -144,8 +147,23 @@ export class ChatStore implements OnDestroy {
   private compactionAbortController: AbortController | null = null;
   private pendingSelectThread: { id: string; promise: Promise<boolean> } | null = null;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
+  private reasoningOverriddenInSession = false;
+  private lastAppliedSettingsVersion = -1;
 
   constructor() {
+    effect(() => {
+      const modelId = this.activeModel()?.id ?? '';
+      const overrides = this.settings.engineOverrides();
+      const version = this.settings.aiSettingsVersion();
+      if (this.lastAppliedSettingsVersion !== version) {
+        this.lastAppliedSettingsVersion = version;
+        this.reasoningOverriddenInSession = false;
+      }
+      if (!this.reasoningOverriddenInSession) {
+        this.reasoningEnabled.set(getDefaultThinkingForModel(modelId, overrides));
+      }
+    });
+
     this.engineCoordinator.errors$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((err) => {
@@ -255,7 +273,11 @@ export class ChatStore implements OnDestroy {
   }
 
   selectModel(modelId: string): void {
+    this.reasoningOverriddenInSession = false;
     this.selectedModelId.set(modelId);
+    this.reasoningEnabled.set(
+      getDefaultThinkingForModel(modelId, this.settings.engineOverrides()),
+    );
     const currentId = this.activeThreadId();
     if (!currentId) {
       void this.engineCoordinator.switchModel(modelId);
@@ -294,6 +316,7 @@ export class ChatStore implements OnDestroy {
   }
 
   toggleReasoning(): void {
+    this.reasoningOverriddenInSession = true;
     this.reasoningEnabled.update((prev) => !prev);
   }
 
@@ -354,6 +377,10 @@ export class ChatStore implements OnDestroy {
     this.cancelActiveStream();
     this.chatStatus.set('ready');
     this.activeThreadId.set(null);
+    this.reasoningOverriddenInSession = false;
+    this.reasoningEnabled.set(
+      getDefaultThinkingForModel(this.activeModel()?.id ?? '', this.settings.engineOverrides()),
+    );
   }
 
   async renameThread(threadId: string, newTitle: string): Promise<void> {

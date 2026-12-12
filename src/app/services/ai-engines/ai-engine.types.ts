@@ -39,6 +39,16 @@ export interface OpenAiChatMessage {
   readonly name?: string;
 }
 
+export interface LiteRtRequestConfig {
+  readonly systemInstruction?: string;
+  readonly fewShotTurns?: readonly { readonly role: 'user' | 'assistant'; readonly text: string }[];
+  readonly samplerParams?: {
+    readonly temperature?: number;
+    readonly k?: number;
+    readonly p?: number;
+  };
+}
+
 export interface OpenAiChatCompletionRequest {
   readonly model: string;
   readonly messages: readonly OpenAiChatMessage[];
@@ -50,6 +60,7 @@ export interface OpenAiChatCompletionRequest {
   readonly reasoning?: {
     readonly enabled: boolean;
   };
+  readonly litertConfig?: LiteRtRequestConfig;
 }
 
 export interface OpenAiChatCompletionChoice {

@@ -2,6 +2,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, PLATFORM_ID, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 import type { LanguageModelApiLike, LanguageModelSessionLike } from '../model-management.types';
+import { buildBuiltInAiCreateOptions } from '../ai-persona';
 import { SettingsService } from '../settings.service';
 import type {
   EngineCallOptions,
@@ -94,6 +95,7 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
   readonly errors$ = this.errorSubject.asObservable();
 
   private baseSession: PromptApiSession | null = null;
+  private appliedSettingsVersion = -1;
 
   readonly chat = {
     completion: (
@@ -148,11 +150,16 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       }
 
       this.destroySession();
-      this.baseSession = await this.createSessionWithSamplingFallback(api, {
+      const createOpts = buildBuiltInAiCreateOptions({
+        persona: this.settings.persona(),
+        humanizer: this.settings.humanizer(),
+        overrides: this.settings.engineOverrides().builtInAi,
         expectedInputs: [{ type: 'text', languages: ['en'] }],
         expectedOutputs: [{ type: 'text', languages: ['en'] }],
         signal,
       });
+      this.baseSession = await this.createSessionWithSamplingFallback(api, createOpts);
+      this.appliedSettingsVersion = this.settings.aiSettingsVersion();
 
       this.activeModelId.set(modelId);
       this.status.set('ready');
@@ -182,7 +189,11 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     request: OpenAiChatCompletionRequest,
     options?: EngineStreamOptions,
   ): Promise<OpenAiChatCompletionResponse> {
-    if (!this.baseSession || this.status() !== 'ready') {
+    if (
+      !this.baseSession ||
+      this.status() !== 'ready' ||
+      this.appliedSettingsVersion !== this.settings.aiSettingsVersion()
+    ) {
       await this.initialize(request.model, options?.signal);
     }
 
@@ -309,16 +320,20 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
             signal: options?.signal,
           });
         } else {
-          executionSession = await this.createSessionWithThinkingFallback(api, {
+          const adapted = buildBuiltInAiCreateOptions({
+            persona: this.settings.persona(),
+            humanizer: this.settings.humanizer(),
+            overrides: this.settings.engineOverrides().builtInAi,
+            extraSystemPrompts: systemMessages.map((m) => extractTextFromContent(m.content)),
             expectedInputs,
-            initialPrompts:
-              systemMessages.length > 0
-                ? systemMessages.map((m) => ({
-                    role: 'system',
-                    content: extractTextFromContent(m.content),
-                  }))
-                : undefined,
             temperature: request.temperature,
+            signal: options?.signal,
+          });
+          executionSession = await this.createSessionWithThinkingFallback(api, {
+            expectedInputs: adapted.expectedInputs,
+            initialPrompts: adapted.initialPrompts,
+            samplingMode: adapted.samplingMode,
+            temperature: adapted.temperature,
             signal: options?.signal,
             thinkingEnabled,
           });
@@ -442,9 +457,12 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       signal: params.signal,
     };
 
-    const samplingOptions = this.settings.experimentalGemma4BuiltIn()
-      ? ({ samplingMode: 'most-predictable' } as const)
-      : {};
+    const samplingMode =
+      params.samplingMode ??
+      (this.settings.experimentalGemma4BuiltIn()
+        ? 'most-predictable'
+        : this.settings.engineOverrides().builtInAi.samplingMode);
+    const samplingOptions = { samplingMode } as const;
 
     const effort = params.thinkingEnabled ? 'medium' : 'none';
     const expectedOutputs: { type: 'text' | 'thought'; languages?: readonly string[] }[] =
@@ -484,14 +502,21 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     api: PromptApiGlobal,
     options: PromptApiCreateOptions,
   ): Promise<PromptApiSession> {
-    if (!this.settings.experimentalGemma4BuiltIn()) {
-      return await api.create(options);
+    const preferredSamplingMode =
+      options.samplingMode ??
+      (this.settings.experimentalGemma4BuiltIn()
+        ? 'most-predictable'
+        : this.settings.engineOverrides().builtInAi.samplingMode);
+
+    if (preferredSamplingMode === 'default' && !this.settings.experimentalGemma4BuiltIn()) {
+      const { samplingMode: _ignored, ...plainOptions } = options;
+      return await api.create(plainOptions);
     }
 
     try {
       return await api.create({
         ...options,
-        samplingMode: 'most-predictable',
+        samplingMode: preferredSamplingMode,
       });
     } catch (err) {
       if (this.isAbortError(err)) throw err;
@@ -503,7 +528,8 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
           '[BuiltInAiEngine] samplingMode rejected by browser; falling back to default Prompt API sampling.',
           err,
         );
-        return await api.create(options);
+        const { samplingMode: _ignored, ...plainOptions } = options;
+        return await api.create(plainOptions);
       }
       throw err;
     }

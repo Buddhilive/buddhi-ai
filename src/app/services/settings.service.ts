@@ -1,11 +1,22 @@
 import { isPlatformBrowser } from '@angular/common';
 import { computed, inject, Injectable, PLATFORM_ID, signal } from '@angular/core';
+import {
+  DEFAULT_AGENT_PERSONA,
+  DEFAULT_ENGINE_OVERRIDES,
+  DEFAULT_HUMANIZER_CONFIG,
+  type AgentPersona,
+  type EngineOverridesConfig,
+  type HumanizerConfig,
+} from './ai-persona';
 
 const SETTINGS_DB_NAME = 'buddhi-ai-settings';
 const SETTINGS_DB_VERSION = 1;
 const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
 const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
+const PERSONA_CONFIG_KEY = 'persona_config';
+const HUMANIZER_CONFIG_KEY = 'humanizer_config';
+const ENGINE_OVERRIDES_KEY = 'engine_overrides';
 
 /**
  * Persists user configuration (such as the Hugging Face access token) in browser IndexedDB.
@@ -17,6 +28,10 @@ export class SettingsService {
   readonly hfToken = signal<string>('');
   readonly hasHfToken = computed(() => this.hfToken().trim().length > 0);
   readonly experimentalGemma4BuiltIn = signal<boolean>(false);
+  readonly persona = signal<AgentPersona>(DEFAULT_AGENT_PERSONA);
+  readonly humanizer = signal<HumanizerConfig>(DEFAULT_HUMANIZER_CONFIG);
+  readonly engineOverrides = signal<EngineOverridesConfig>(DEFAULT_ENGINE_OVERRIDES);
+  readonly aiSettingsVersion = signal<number>(0);
   readonly isLoaded = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
   readonly error = signal<string | null>(null);
@@ -32,12 +47,19 @@ export class SettingsService {
     }
 
     try {
-      const [tokenValue, gemma4Value] = await Promise.all([
-        this.readFromStore<string>(HF_TOKEN_KEY),
-        this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
-      ]);
+      const [tokenValue, gemma4Value, personaValue, humanizerValue, overridesValue] =
+        await Promise.all([
+          this.readFromStore<string>(HF_TOKEN_KEY),
+          this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
+          this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
+          this.readFromStore<Partial<HumanizerConfig>>(HUMANIZER_CONFIG_KEY),
+          this.readFromStore<Partial<EngineOverridesConfig>>(ENGINE_OVERRIDES_KEY),
+        ]);
       this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
       this.experimentalGemma4BuiltIn.set(gemma4Value === true);
+      this.persona.set(this.mergePersona(personaValue));
+      this.humanizer.set(this.mergeHumanizer(humanizerValue));
+      this.engineOverrides.set(this.mergeEngineOverrides(overridesValue));
       this.error.set(null);
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to load settings from IndexedDB.');
@@ -93,6 +115,115 @@ export class SettingsService {
     } finally {
       this.isSaving.set(false);
     }
+  }
+
+  async savePersona(next: AgentPersona): Promise<void> {
+    const normalized = this.mergePersona(next);
+    await this.persistSetting(PERSONA_CONFIG_KEY, normalized, 'Failed to save agent persona.');
+    this.persona.set(normalized);
+    this.aiSettingsVersion.update((v) => v + 1);
+  }
+
+  async saveHumanizer(next: HumanizerConfig): Promise<void> {
+    const normalized = this.mergeHumanizer(next);
+    await this.persistSetting(HUMANIZER_CONFIG_KEY, normalized, 'Failed to save humanizer config.');
+    this.humanizer.set(normalized);
+    this.aiSettingsVersion.update((v) => v + 1);
+  }
+
+  async saveEngineOverrides(next: EngineOverridesConfig): Promise<void> {
+    const normalized = this.mergeEngineOverrides(next);
+    await this.persistSetting(
+      ENGINE_OVERRIDES_KEY,
+      normalized,
+      'Failed to save engine overrides.',
+    );
+    this.engineOverrides.set(normalized);
+    this.aiSettingsVersion.update((v) => v + 1);
+  }
+
+  async resetEngineOverrides(): Promise<void> {
+    await this.saveEngineOverrides(DEFAULT_ENGINE_OVERRIDES);
+  }
+
+  async resetAllCustomizations(): Promise<void> {
+    this.isSaving.set(true);
+    this.error.set(null);
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        await Promise.all([
+          this.writeToStore(PERSONA_CONFIG_KEY, DEFAULT_AGENT_PERSONA),
+          this.writeToStore(HUMANIZER_CONFIG_KEY, DEFAULT_HUMANIZER_CONFIG),
+          this.writeToStore(ENGINE_OVERRIDES_KEY, DEFAULT_ENGINE_OVERRIDES),
+        ]);
+      }
+      this.persona.set(DEFAULT_AGENT_PERSONA);
+      this.humanizer.set(DEFAULT_HUMANIZER_CONFIG);
+      this.engineOverrides.set(DEFAULT_ENGINE_OVERRIDES);
+      this.aiSettingsVersion.update((v) => v + 1);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to reset customizations in IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  private async persistSetting(key: string, value: unknown, fallbackError: string): Promise<void> {
+    this.isSaving.set(true);
+    this.error.set(null);
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        await this.writeToStore(key, value);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : fallbackError;
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  private mergePersona(raw?: Partial<AgentPersona>): AgentPersona {
+    if (!raw || typeof raw !== 'object') return DEFAULT_AGENT_PERSONA;
+    return {
+      name: raw.name?.trim() || DEFAULT_AGENT_PERSONA.name,
+      role: raw.role?.trim() || DEFAULT_AGENT_PERSONA.role,
+      identityStatement:
+        raw.identityStatement?.trim() || DEFAULT_AGENT_PERSONA.identityStatement,
+    };
+  }
+
+  private mergeHumanizer(raw?: Partial<HumanizerConfig>): HumanizerConfig {
+    if (!raw || typeof raw !== 'object') return DEFAULT_HUMANIZER_CONFIG;
+    return {
+      ...DEFAULT_HUMANIZER_CONFIG,
+      ...raw,
+      bannedPhrases: Array.isArray(raw.bannedPhrases)
+        ? raw.bannedPhrases
+        : DEFAULT_HUMANIZER_CONFIG.bannedPhrases,
+    };
+  }
+
+  private mergeEngineOverrides(raw?: Partial<EngineOverridesConfig>): EngineOverridesConfig {
+    if (!raw || typeof raw !== 'object') return DEFAULT_ENGINE_OVERRIDES;
+    return {
+      builtInAi: {
+        ...DEFAULT_ENGINE_OVERRIDES.builtInAi,
+        ...(raw.builtInAi ?? {}),
+      },
+      litertE2b: {
+        ...DEFAULT_ENGINE_OVERRIDES.litertE2b,
+        ...(raw.litertE2b ?? {}),
+      },
+      litertE4b: {
+        ...DEFAULT_ENGINE_OVERRIDES.litertE4b,
+        ...(raw.litertE4b ?? {}),
+      },
+    };
   }
 
   private hasIndexedDb(): boolean {

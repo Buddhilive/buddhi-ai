@@ -14,6 +14,7 @@ import {
   LucidePlus,
   LucidePlusCircle,
   LucideSettings,
+  LucideSlidersHorizontal,
   LucideTrash2,
 } from '@lucide/angular';
 import { LkAvatar, LkAvatarFallback } from '../../../../components/ui/avatar';
@@ -177,6 +178,21 @@ import type { ChatThread } from '../../chat.models';
               >
                 <lk-icon [icon]="DatabaseIcon" class="size-4" />
                 <span>Knowledge Base</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem>
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/customizations"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #customizationsLink="routerLinkActive"
+                [isActive]="customizationsLink.isActive"
+                [attr.aria-current]="customizationsLink.isActive ? 'page' : null"
+                tooltip="Customizations"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="SlidersIcon" class="size-4" />
+                <span>Customizations</span>
               </a>
             </li>
           </ul>
@@ -367,6 +383,7 @@ export class ChatSidebarComponent {
   protected readonly PlusIcon = LucidePlus;
   protected readonly PlusCircleIcon = LucidePlusCircle;
   protected readonly SettingsIcon = LucideSettings;
+  protected readonly SlidersIcon = LucideSlidersHorizontal;
   protected readonly MoreIcon = LucideMoreHorizontal;
   protected readonly MessageSquareIcon = LucideMessageSquare;
   protected readonly MessageCircleIcon = LucideMessageCircle;

@@ -3,7 +3,9 @@ import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID, signal } f
 import { Subject } from 'rxjs';
 import type { Engine, ModelInput } from '@litert-lm/core';
 import { MODEL_CACHE_NAME, MODEL_CATALOG } from '../model-catalog';
+import { buildLiteRtAdapterConfig, trimConversationHistory } from '../ai-persona';
 import type { ManagedModelDefinition } from '../model-management.types';
+import { SettingsService } from '../settings.service';
 import type {
   EngineCallOptions,
   EngineErrorEvent,
@@ -46,7 +48,9 @@ interface PendingRpc {
 export class LiteRtLmEngineService implements ModelInferenceEngine {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly destroyRef = inject(DestroyRef);
+  private readonly settings = inject(SettingsService);
   private readonly customWorkerFactory = inject(LITERT_WORKER_FACTORY, { optional: true });
+  private appliedSettingsVersion = -1;
 
   readonly engineId = 'litert-lm' as const;
   readonly status = signal<EngineLifecycleStatus>('idle');
@@ -129,6 +133,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       }
 
       this.activeModelId.set(modelId);
+      this.appliedSettingsVersion = this.settings.aiSettingsVersion();
       this.status.set('ready');
     } catch (err) {
       await this.releaseResources();
@@ -152,6 +157,45 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     this.status.set('idle');
   }
 
+  private async prepareAdaptedRequest(
+    request: OpenAiChatCompletionRequest,
+    signal?: AbortSignal,
+  ): Promise<OpenAiChatCompletionRequest> {
+    const currentVersion = this.settings.aiSettingsVersion();
+    if (this.appliedSettingsVersion !== currentVersion && this.worker) {
+      await this.sendWorkerRpc({ id: 0, type: 'resetConversation' }, signal).catch(() => {});
+      this.appliedSettingsVersion = currentVersion;
+    }
+
+    const systemMessages = request.messages.filter((m) => m.role === 'system');
+    const nonSystem = request.messages.filter((m) => m.role !== 'system');
+    const adapted = buildLiteRtAdapterConfig({
+      modelId: request.model,
+      persona: this.settings.persona(),
+      humanizer: this.settings.humanizer(),
+      overrides: this.settings.engineOverrides(),
+      extraSystemPrompts: systemMessages.map((m) => extractTextFromContent(m.content)),
+      requestThinkingEnabled: request.reasoning?.enabled,
+      requestTemperature: request.temperature,
+      requestTopP: request.top_p,
+    });
+
+    const priorMessages = nonSystem.slice(0, -1);
+    const lastMessage = nonSystem.slice(-1);
+    const trimmedPrior = trimConversationHistory(priorMessages, adapted.maxHistoryMessages / 2);
+
+    return {
+      ...request,
+      messages: [...trimmedPrior, ...lastMessage],
+      reasoning: { enabled: adapted.enableThinking },
+      litertConfig: {
+        systemInstruction: adapted.systemInstruction,
+        fewShotTurns: adapted.fewShotTurns,
+        samplerParams: adapted.samplerParams,
+      },
+    };
+  }
+
   private async runCompletion(
     request: OpenAiChatCompletionRequest,
     options?: EngineCallOptions,
@@ -161,14 +205,15 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     }
 
     try {
+      const adaptedRequest = await this.prepareAdaptedRequest(request, options?.signal);
       if (this.worker) {
         const result = await this.sendWorkerRpc(
-          { id: 0, type: 'complete', payload: request },
+          { id: 0, type: 'complete', payload: adaptedRequest },
           options?.signal,
         );
         return result as OpenAiChatCompletionResponse;
       }
-      return await this.runMainThreadCompletion(request, options);
+      return await this.runMainThreadCompletion(adaptedRequest, options);
     } catch (err) {
       if (this.isAbortError(err)) {
         throw err;
@@ -191,15 +236,16 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     }
 
     try {
+      const adaptedRequest = await this.prepareAdaptedRequest(request, options?.signal);
       if (this.worker) {
         const result = await this.sendWorkerRpc(
-          { id: 0, type: 'completeStream', payload: request },
+          { id: 0, type: 'completeStream', payload: adaptedRequest },
           options?.signal,
           options?.onChunk,
         );
         return result as OpenAiChatCompletionResponse;
       }
-      return await this.runMainThreadCompletion(request, options);
+      return await this.runMainThreadCompletion(adaptedRequest, options);
     } catch (err) {
       if (this.isAbortError(err)) {
         throw err;
@@ -227,10 +273,23 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     const priorMessages = nonSystem.slice(0, -1);
 
     const prefaceMessages: { role: 'system' | 'user' | 'assistant'; content: Awaited<ReturnType<typeof toLiteRtContentParts>> }[] = [];
-    for (const m of systemMessages) {
+    if (request.litertConfig?.systemInstruction) {
       prefaceMessages.push({
         role: 'system',
-        content: [{ type: 'text', text: extractTextFromContent(m.content) }],
+        content: [{ type: 'text', text: request.litertConfig.systemInstruction }],
+      });
+    } else {
+      for (const m of systemMessages) {
+        prefaceMessages.push({
+          role: 'system',
+          content: [{ type: 'text', text: extractTextFromContent(m.content) }],
+        });
+      }
+    }
+    for (const turn of request.litertConfig?.fewShotTurns ?? []) {
+      prefaceMessages.push({
+        role: turn.role,
+        content: [{ type: 'text', text: turn.text }],
       });
     }
     for (const m of priorMessages) {
@@ -241,6 +300,9 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     }
 
     const conversation = await this.mainThreadEngine.createConversation({
+      ...(request.litertConfig?.samplerParams
+        ? { sessionConfig: { samplerParams: request.litertConfig.samplerParams } }
+        : {}),
       preface: {
         ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
         extra_context: { enable_thinking: enableThinking },

@@ -43,6 +43,13 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'customizations',
+        loadComponent: () =>
+          import('./features/customizations/customizations-page.component').then(
+            (m) => m.CustomizationsPageComponent,
+          ),
+      },
+      {
         path: 'settings',
         loadComponent: () =>
           import('./features/settings/settings-page.component').then((m) => m.SettingsPageComponent),

@@ -5,7 +5,13 @@ import type {
   OpenAiContentPart,
 } from '../../services/ai-engines/ai-engine.types';
 import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
+import {
+  buildTwoPassPolishPrompt,
+  createStreamSanitizer,
+  sanitizeAssistantOutput,
+} from '../../services/ai-persona';
 import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
+import { SettingsService } from '../../services/settings.service';
 import type { RetrievedContext } from '../../services/rag/knowledge-base.types';
 import type {
   ChatAttachmentItem,
@@ -182,6 +188,7 @@ function formatUserError(err: unknown, fallback: string): string {
 export class ChatEngineProvider implements ChatResponseProvider {
   private readonly coordinator = inject(ModelEngineCoordinatorService);
   private readonly knowledgeBase = inject(KnowledgeBaseService);
+  private readonly settings = inject(SettingsService);
 
   streamResponse(request: ChatResponseRequest, callbacks: ChatResponseCallbacks): () => void {
     const controller = new AbortController();
@@ -286,6 +293,9 @@ export class ChatEngineProvider implements ChatResponseProvider {
       }));
 
       const messages = buildConversationMessages(request);
+      const persona = this.settings.persona();
+      const humanizer = this.settings.humanizer();
+      const humanizerActive = humanizer.enabled && humanizer.level !== 'off';
 
       if (request.ragEnabled) {
         const embeddingAvailable = this.knowledgeBase.isEmbeddingModelAvailable?.() ?? true;
@@ -453,12 +463,40 @@ export class ChatEngineProvider implements ChatResponseProvider {
         },
       });
 
-      const onChunk = (chunk: OpenAiChatCompletionChunk) => {
-        if (signal.aborted) return;
+      const useTwoPassPolish = humanizerActive && humanizer.enableTwoPassPolish;
+      const streamSanitizer = humanizerActive ? createStreamSanitizer() : null;
+      let draftContent = '';
+
+      if (useTwoPassPolish) {
+        callbacks.onPatchBranch((b) => ({
+          ...b,
+          steps: upsertThoughtStep(b.steps, {
+            id: 'polish',
+            kind: 'reasoning',
+            label: 'Drafting response',
+            status: 'active',
+          }),
+        }));
+      }
+
+      const emitContentDelta = (rawDelta: string) => {
+        const sanitizedDelta = streamSanitizer ? streamSanitizer.push(rawDelta) : rawDelta;
+        if (!sanitizedDelta) return;
         if (!hasEmittedChunk) {
           hasEmittedChunk = true;
           callbacks.onStatusChange('streaming');
         }
+        fullContent += sanitizedDelta;
+        callbacks.onPatchBranch((b) => ({
+          ...b,
+          content: b.content + sanitizedDelta,
+          isPending: false,
+          isStreaming: true,
+        }));
+      };
+
+      const onChunk = (chunk: OpenAiChatCompletionChunk) => {
+        if (signal.aborted) return;
 
         const reasoningDelta = chunk.delta.reasoning ?? '';
         const contentDelta = chunk.delta.content ?? '';
@@ -489,31 +527,31 @@ export class ChatEngineProvider implements ChatResponseProvider {
               Math.round((reasoningEndMs - reasoningStartMs) / 1000),
             );
           }
-          fullContent += contentDelta;
-          callbacks.onPatchBranch((b) => ({
-            ...b,
-            content: b.content + contentDelta,
-            isPending: false,
-            isStreaming: true,
-            ...(closedReasoningDuration !== undefined
-              ? {
-                  isReasoningStreaming: false,
-                  reasoningDuration: closedReasoningDuration,
-                  steps: upsertThoughtStep(b.steps, {
-                    id: 'reasoning',
-                    kind: 'reasoning',
-                    label: 'Reasoning',
-                    description: `Thought for ${closedReasoningDuration}s`,
-                    status: 'complete',
-                    content: fullReasoning,
-                  }),
-                }
-              : {}),
-          }));
+          if (closedReasoningDuration !== undefined) {
+            callbacks.onPatchBranch((b) => ({
+              ...b,
+              isReasoningStreaming: false,
+              reasoningDuration: closedReasoningDuration,
+              steps: upsertThoughtStep(b.steps, {
+                id: 'reasoning',
+                kind: 'reasoning',
+                label: 'Reasoning',
+                description: `Thought for ${closedReasoningDuration}s`,
+                status: 'complete',
+                content: fullReasoning,
+              }),
+            }));
+          }
+
+          if (useTwoPassPolish) {
+            draftContent += contentDelta;
+          } else {
+            emitContentDelta(contentDelta);
+          }
         }
       };
 
-      const response = engine.chat.completionStream
+      let response = engine.chat.completionStream
         ? await engine.chat.completionStream(completionRequest, { signal, onChunk })
         : await engine.chat.completion(completionRequest, { signal }).then((res) => {
             const msg = res.choices[0]?.message;
@@ -529,6 +567,79 @@ export class ChatEngineProvider implements ChatResponseProvider {
             }
             return res;
           });
+
+      if (!signal.aborted && useTwoPassPolish) {
+        const draftToPolish =
+          draftContent.trim() || response.choices[0]?.message?.content?.trim() || '';
+        if (draftToPolish) {
+          callbacks.onPatchBranch((b) => ({
+            ...b,
+            steps: upsertThoughtStep(b.steps, {
+              id: 'polish',
+              kind: 'reasoning',
+              label: 'Polishing response',
+              status: 'active',
+            }),
+          }));
+
+          const polishRequest = {
+            model: request.model.id,
+            messages: [
+              {
+                role: 'user' as const,
+                content: buildTwoPassPolishPrompt(draftToPolish, persona, humanizer),
+              },
+            ],
+            stream: true,
+            reasoning: { enabled: false },
+          };
+
+          const onPolishChunk = (chunk: OpenAiChatCompletionChunk) => {
+            if (signal.aborted) return;
+            if (chunk.delta.content) {
+              emitContentDelta(chunk.delta.content);
+            }
+          };
+
+          response = engine.chat.completionStream
+            ? await engine.chat.completionStream(polishRequest, { signal, onChunk: onPolishChunk })
+            : await engine.chat.completion(polishRequest, { signal }).then((res) => {
+                const text = res.choices[0]?.message?.content;
+                if (text) emitContentDelta(text);
+                return res;
+              });
+        }
+
+        callbacks.onPatchBranch((b) => ({
+          ...b,
+          steps: upsertThoughtStep(b.steps, {
+            id: 'polish',
+            kind: 'reasoning',
+            label: 'Polished response',
+            status: 'complete',
+          }),
+        }));
+      }
+
+      if (!signal.aborted && streamSanitizer) {
+        const remaining = streamSanitizer.flush();
+        if (remaining) {
+          if (!hasEmittedChunk) {
+            hasEmittedChunk = true;
+            callbacks.onStatusChange('streaming');
+          }
+          fullContent += remaining;
+          callbacks.onPatchBranch((b) => ({
+            ...b,
+            content: b.content + remaining,
+            isPending: false,
+            isStreaming: true,
+          }));
+        }
+        if (fullContent) {
+          fullContent = sanitizeAssistantOutput(fullContent);
+        }
+      }
 
       if (signal.aborted) {
         const partialTokens = estimateTokens(fullReasoning + fullContent);

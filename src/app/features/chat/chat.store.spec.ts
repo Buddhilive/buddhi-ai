@@ -256,6 +256,24 @@ describe('ChatStore', () => {
     expect(provider.lastRequest?.reasoningEnabled).toBe(false);
   });
 
+  it('uses Customizations thinking default when selecting a LiteRT-LM model', async () => {
+    const { SettingsService } = await import('../../services/settings.service');
+    const { DEFAULT_ENGINE_OVERRIDES } = await import('../../services/ai-persona');
+    const settings = TestBed.inject(SettingsService);
+
+    await settings.saveEngineOverrides({
+      ...DEFAULT_ENGINE_OVERRIDES,
+      litertE2b: { ...DEFAULT_ENGINE_OVERRIDES.litertE2b, thinkingEnabled: false },
+      litertE4b: { ...DEFAULT_ENGINE_OVERRIDES.litertE4b, thinkingEnabled: true },
+    });
+
+    store.selectModel('litert-gemma-4-e2b-it');
+    expect(store.reasoningEnabled()).toBe(false);
+
+    store.selectModel('litert-gemma-4-e4b-it');
+    expect(store.reasoningEnabled()).toBe(true);
+  });
+
   it('syncs engine switching when selecting a thread with a different model', async () => {
     store.selectModel('litert-gemma-4-e4b-it');
     store.sendMessage('Thread one', []);
