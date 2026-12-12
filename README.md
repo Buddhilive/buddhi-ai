@@ -1,10 +1,10 @@
 # BuddhiAI Web App
 
-[![Deploy to GitHub Pages](https://github.com/Buddhilive/buddhi-ai-vibe/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Buddhilive/buddhi-ai-vibe/actions/workflows/deploy-pages.yml)
+[![Deploy to GitHub Pages](https://github.com/Buddhilive/buddhi-ai/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Buddhilive/buddhi-ai/actions/workflows/deploy-pages.yml)
 [![Live App](https://img.shields.io/badge/Live-ai.buddhilive.com-d97757?style=flat&logo=googlechrome&logoColor=white)](https://ai.buddhilive.com/)
-[![GitHub tag](https://img.shields.io/github/v/tag/Buddhilive/buddhi-ai-vibe?label=version&sort=semver)](https://github.com/Buddhilive/buddhi-ai-vibe/tags)
-[![GitHub last commit](https://img.shields.io/github/last-commit/Buddhilive/buddhi-ai-vibe)](https://github.com/Buddhilive/buddhi-ai-vibe/commits/main)
-[![GitHub commit activity](https://img.shields.io/github/commit-activity/m/Buddhilive/buddhi-ai-vibe)](https://github.com/Buddhilive/buddhi-ai-vibe/graphs/commit-activity)
+[![GitHub tag](https://img.shields.io/github/v/tag/Buddhilive/buddhi-ai?label=version&sort=semver)](https://github.com/Buddhilive/buddhi-ai/tags)
+[![GitHub last commit](https://img.shields.io/github/last-commit/Buddhilive/buddhi-ai)](https://github.com/Buddhilive/buddhi-ai/commits/main)
+[![GitHub commit activity](https://img.shields.io/github/commit-activity/m/Buddhilive/buddhi-ai)](https://github.com/Buddhilive/buddhi-ai/graphs/commit-activity)
 
 [![LiteRT-LM](https://img.shields.io/badge/LiteRT--LM-WebAssembly%20%26%20WebGPU-4285F4?logo=google&logoColor=white)](https://ai.google.dev/edge/litert)
 [![Chrome Built-in AI](https://img.shields.io/badge/Chrome-Built--in%20AI-34A853?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/ai/built-in)
@@ -39,3 +39,10 @@ Open `http://localhost:3000/` in your browser.
 Pushing a version tag matching `v*` on the `main` branch triggers [`.github/workflows/deploy-pages.yml`](../.github/workflows/deploy-pages.yml) to build `buddhi-ai` and deploy it to [`https://ai.buddhilive.com/`](https://ai.buddhilive.com/).
 
 See [`package.json`](./package.json) for all available scripts.
+
+## Community & License
+
+- [Contributing Guide](./CONTRIBUTING.md)
+- [Code of Conduct](./CODE_OF_CONDUCT.md)
+- [Security Policy](./SECURITY.md)
+- [MIT License](./LICENSE)
