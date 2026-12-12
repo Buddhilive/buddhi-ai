@@ -3,11 +3,11 @@
 ## Validation Context
 - **Feature/Epic:** Multi-Modal Chat for Images and Audio (`006-implement-multi-modal`)
 - **Test Date:** 2026-12-12
-- **Covers interface as of:** Home Page launch redesign + Multi-Modal Chat (`006-implement-multi-modal`)
+- **Covers interface as of:** PWA Support & Version Chip (`ChatHeaderComponent`, `PwaUpdateService`) + Multi-Modal Chat (`006-implement-multi-modal`)
 - **Standard version:** 2.5.0
 - **Compliance Status:** CONDITIONAL (automated unit/component checks & static contrast verified; live browser/screen-reader checkpoints pending human QA)
-- **Verification Independence:** fresh-context — *unprimed verification pending final `/verify` pass over `buddhi-ai/src/app/components/ui/attachment/attachment.ts`, `buddhi-ai/src/app/components/ui/prompt-input/prompt-input.ts`, `buddhi-ai/src/app/features/chat/components/chat-prompt-input/chat-prompt-input.component.ts`, and `buddhi-ai/src/app/features/chat/components/chat-message-thread/chat-message-thread.component.ts`*
-- **Static gate (`verify-a11y.py`):** PASS (0 code errors on modified files; re-verified on 2026-12-12)
+- **Verification Independence:** fresh-context — *unprimed verification pending final `/verify` pass*
+- **Static gate (`verify-a11y.py`):** PASS (0 code errors on modified files; re-verified 2026-12-12 after PWA build)
 
 ## 1. Technical Verification (Automated & Semantics)
 - [ ] **Axe-Core / Lighthouse:** Requires live browser session; not run in headless environment.

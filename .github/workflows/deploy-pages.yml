@@ -49,6 +49,13 @@ jobs:
         working-directory: buddhi-ai
         run: pnpm install --frozen-lockfile
 
+      - name: Stamp version from git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: buddhi-ai
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.argv[1];fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');" "$TAG_VERSION"
+
       - name: Build production bundle
         working-directory: buddhi-ai
         run: pnpm run build
@@ -75,3 +82,40 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Purge Cloudflare CDN cache
+        if: success()
+        env:
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_ZONE_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::Cloudflare cache purge skipped: CLOUDFLARE_ZONE_ID or CLOUDFLARE_API_TOKEN secret is not set."
+            exit 0
+          fi
+
+          RESPONSE_FILE=$(mktemp)
+          HTTP_STATUS=$(curl -sS -o "$RESPONSE_FILE" -w "%{http_code}" \
+            -X POST "https://api.cloudflare.com/client/v4/zones/${CLOUDFLARE_ZONE_ID}/purge_cache" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data '{"files":["https://ai.buddhilive.com/ngsw.json","https://ai.buddhilive.com/ngsw-worker.js","https://ai.buddhilive.com/index.html","https://ai.buddhilive.com/"]}' \
+            || echo "000")
+
+          BODY=$(cat "$RESPONSE_FILE" 2>/dev/null || true)
+          rm -f "$RESPONSE_FILE"
+
+          SUCCESS=$(printf '%s' "$BODY" | jq -r '.success // false' 2>/dev/null || echo "false")
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ] || [ "$SUCCESS" != "true" ]; then
+            echo "::warning::Cloudflare cache purge failed (HTTP ${HTTP_STATUS}): ${BODY}"
+            {
+              echo "### Cloudflare Cache Purge Warning"
+              echo "Cache purge did not succeed (HTTP \`${HTTP_STATUS}\`). Please purge manually if stale assets persist."
+              echo '```json'
+              echo "$BODY"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "Cloudflare cache purged successfully."

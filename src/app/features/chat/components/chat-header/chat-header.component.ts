@@ -1,6 +1,8 @@
-import { Component, input } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { LucideRefreshCw, LucideTriangleExclamationPoint } from '@lucide/angular';
 import { ModeToggleComponent } from '../../../../components/mode-toggle/mode-toggle.component';
+import { LkBadge, type BadgeVariant } from '../../../../components/ui/badge';
 import {
   LkBreadcrumb,
   LkBreadcrumbItem,
@@ -11,12 +13,17 @@ import {
 } from '../../../../components/ui/breadcrumb';
 import { LkSeparator } from '../../../../components/ui/separator';
 import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
+import { LkSpinner } from '../../../../components/ui/spinner';
+import { PwaUpdateService } from '../../../../services/pwa-update.service';
 
 @Component({
   selector: 'app-chat-header',
   imports: [
     RouterLink,
+    LucideRefreshCw,
+    LucideTriangleExclamationPoint,
     ModeToggleComponent,
+    LkBadge,
     LkBreadcrumb,
     LkBreadcrumbItem,
     LkBreadcrumbLink,
@@ -25,6 +32,7 @@ import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
     LkBreadcrumbSeparator,
     LkSeparator,
     LkSidebarTrigger,
+    LkSpinner,
   ],
   template: `
     <header
@@ -48,11 +56,77 @@ import { LkSidebarTrigger } from '../../../../components/ui/sidebar';
         </lk-breadcrumb>
       </div>
       <div class="ml-auto flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          lkBadge
+          [variant]="versionChipVariant()"
+          class="h-7 cursor-pointer gap-1.5 px-2.5 text-xs hover:bg-accent hover:text-accent-foreground"
+          [attr.aria-label]="versionChipAriaLabel()"
+          [attr.title]="versionChipAriaLabel()"
+          (click)="onVersionChipClick()"
+        >
+          @switch (pwaUpdate.status()) {
+            @case ('checking') {
+              <lk-spinner class="size-3" ariaLabel="Checking for updates" />
+              <span>Checking update</span>
+            }
+            @case ('updating') {
+              <lk-spinner class="size-3" ariaLabel="Updating application" />
+              <span>Updating</span>
+            }
+            @case ('ready') {
+              <svg lucideRefreshCw class="size-3 motion-safe:animate-pulse" aria-hidden="true" />
+              <span>Update ready</span>
+            }
+            @case ('error') {
+              <svg lucideTriangleExclamationPoint class="size-3 text-destructive" aria-hidden="true" />
+              <span>Update failed</span>
+            }
+            @default {
+              <span>v{{ pwaUpdate.version() }}</span>
+            }
+          }
+        </button>
+        <span class="sr-only" aria-live="polite">
+          @if (pwaUpdate.status() !== 'idle') {
+            {{ versionChipAriaLabel() }}
+          }
+        </span>
         <app-mode-toggle />
       </div>
     </header>
   `,
 })
 export class ChatHeaderComponent {
+  protected readonly pwaUpdate = inject(PwaUpdateService);
   readonly threadTitle = input.required<string>();
+
+  protected readonly versionChipVariant = computed<BadgeVariant>(() =>
+    this.pwaUpdate.status() === 'ready' ? 'default' : 'outline',
+  );
+
+  protected readonly versionChipAriaLabel = computed(() => {
+    switch (this.pwaUpdate.status()) {
+      case 'checking':
+        return 'Checking for application updates';
+      case 'updating':
+        return 'Updating application';
+      case 'ready':
+        return 'Update ready. Activate to reload BuddhiAI';
+      case 'error':
+        return 'Update check failed. Activate to retry';
+      case 'idle':
+        return this.pwaUpdate.isEnabled
+          ? `Application version ${this.pwaUpdate.version()}. Activate to check for updates`
+          : `Application version ${this.pwaUpdate.version()}`;
+    }
+  });
+
+  protected onVersionChipClick(): void {
+    if (this.pwaUpdate.status() === 'ready') {
+      this.pwaUpdate.reload();
+      return;
+    }
+    void this.pwaUpdate.checkForUpdate();
+  }
 }
