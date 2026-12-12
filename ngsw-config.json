@@ -28,6 +28,10 @@
           "/favicon/**",
           "/splash/**",
           "/litert-lm/wasm/**",
+          "/pglite.data",
+          "/pglite.wasm",
+          "/initdb.wasm",
+          "/vector.tar.gz",
           "/*.(svg|cur|jpg|jpeg|png|apng|webp|avif|gif|otf|ttf|woff|woff2)"
         ]
       }

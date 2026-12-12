@@ -2,7 +2,7 @@
   "name": "BuddhiAI",
   "short_name": "BuddhiAI",
   "description": "Local In-Browser AI & RAG Workspace powered by WebGPU and WebAssembly.",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "lang": "en",
   "dir": "auto",
   "start_url": "./",
