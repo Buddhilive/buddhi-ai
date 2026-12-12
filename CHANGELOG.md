@@ -1,0 +1,187 @@
+# Changelog
+
+All notable changes to `buddhi-ai` are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [3.0.0] - 2026-12-12
+
+### Added
+
+- Complete Angular v22 frontend architecture with `angular.lk` UI components, `@lucide/angular` icons, and a theme mode toggle.
+- On-device AI engines for Chrome Built-in AI (with Gemma 4 support) and `@litert-lm/core` (WebAssembly & WebGPU), alongside WebLLM model management.
+- Browser Hardware Profiler Engine and Model Usage Analytics UI.
+- Multi-modal AI Chat UI (including audio input), chat trace, Chat Compaction Service, and Buddhi Agent Persona Architecture.
+- Structure-aware Hybrid RAG powered by `@electric-sql/pglite`, `@electric-sql/pglite-pgvector`, `edgeparse-wasm`, and the EmbeddingGemma Multi-Modal Service.
+- Backup and Restore feature (`/backup` page, `BackupService`, and validation utilities) to export and restore PGlite data, knowledge base, settings, and theme preferences.
+- Progressive Web App (PWA) support via `@angular/service-worker`, `ngsw-config.json`, `manifest.webmanifest`, app icons/splash assets, and `PwaUpdateService`.
+- Build-time version synchronization (`scripts/sync-version.mjs` via `prebuild`) and GitHub Pages deployment workflow.
+- Project governance and documentation files (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `LICENSE`), SEO configuration, and updated homepage and `README.md`.
+
+### Changed
+
+- Replaced the Next.js / React codebase with the Angular v22 application.
+- Migrated chat history and vector storage to in-browser `PGlite` with `pgvector`.
+
+### Fixed
+
+- Thinking mode behavior, Chrome Built-in AI audio parsing, inline citation and RAG snippet formatting, and user popup menu active state.
+
+## [2.1.0] - 2026-10-05
+
+### Added
+
+- OPFS Recursive AI Architecture integration.
+- Chat Modes, Single-Paper Grounding, and Research Gap Analysis Chat mode.
+- Gemma Text Humanizer Studio.
+
+## [2.0.0] - 2026-09-28
+
+### Added
+
+- `@litert-lm/core` inference runtime integration.
+- New embeddings and chunking pipelines.
+- Inline citations in the Chat UI for RAG responses.
+- Recursive Language Models (RLM) and Automatic Chat Compression.
+- Tabular document list with pagination and search in the Library view.
+
+### Changed
+
+- Upgraded framework stack to Next.js `16.3.4` and React `19.2.8`.
+- Refactored platform architecture away from MediaPipe, Cytoscape, and MiniSearch.
+- Refactored library navigation and updated v2 documentation and website content.
+
+## [1.3.0] - 2026-08-16
+
+### Added
+
+- Open Knowledge Format (OKF) support using `gray-matter` and `minisearch`.
+- Knowledge Graph visualization powered by `cytoscape`.
+
+## [1.2.0] - 2026-07-06
+
+### Added
+
+- Prompt Template Selector.
+
+### Changed
+
+- Modularized the Chat Interface and updated the home page, `README.md`, and metadata.
+
+### Fixed
+
+- `ModelSelector` system prompt handling.
+
+## [1.1.0] - 2026-04-15
+
+### Added
+
+- Browser-based `ChatTransport` layer and LiteRT / MediaPipe migration.
+- Thinking mode, Naive RAG system, `MessageActions`, and memory system.
+
+### Changed
+
+- Rebuilt the Next.js project from scratch with refreshed UI components and base layout.
+- Migrated Model Manager, Chat Manager, Document Manager, and Chat History.
+
+### Removed
+
+- Temporarily removed media attachments for Gemma 4 compatibility.
+
+## [1.0.0] - 2026-03-27
+
+### Added
+
+- Model Manager and new knowledge store.
+
+### Changed
+
+- Updated chat history and documentation.
+
+### Fixed
+
+- Embeddings pipeline and RAG template issues.
+
+## [0.4.1] - 2025-12-12
+
+### Fixed
+
+- Turbopack build issue.
+
+### Security
+
+- Patched React2Shell security vulnerability.
+
+## [0.4.0] - 2025-12-05
+
+### Added
+
+- Text embeddings worker/provider and LlamaIndex provider with MediaPipe embeddings and PGlite vector store.
+- Document Management System and RAG for document-based chat.
+
+## [0.3.0] - 2025-11-24
+
+### Added
+
+- Multimodal image prompting with Gemma 3n E2B.
+- Privacy Policy and Terms pages.
+
+### Changed
+
+- Migrated local inference from WebLLM to MediaPipe Web Worker and Zustand store.
+
+## [0.1.0] - 2025-11-16
+
+### Added
+
+- Vercel AI Elements and WebLLM integration (`useWebLLMStore`) with loading state, progress tracking, and retry handling.
+- IndexedDB chat history persistence, chat manager, delete, and prompt regeneration.
+
+### Changed
+
+- Updated branding, icons, and web app manifest.
+
+### Removed
+
+- Legacy Buddhi AI language model references.
+
+## [0.1.0-beta.1] - 2025-11-06
+
+### Added
+
+- Dashboard page, sidebar navigation, dynamic breadcrumbs, theme provider, and enhanced homepage.
+- Chrome Built-in AI Summarizer and Writer pages with language detection, translation, settings dialogs, and API availability/installation checks.
+- Web Search integration, branding, manifest, SEO (`robots`/`sitemap`), and Google Analytics.
+
+### Removed
+
+- Initial embeddings experiment.
+
+## [0.1.0-alpha.2] - 2025-10-25
+
+### Added
+
+- Vercel AI SDK custom provider for Chrome Built-in AI.
+- Library page and file uploader UI.
+- Initial chunking, vectorizing, and sentence splitter utilities.
+
+## [0.1.0-alpha.1] - 2025-10-19
+
+### Added
+
+- Initial Next.js application layout and chat UI.
+- Chrome Built-in Prompt API integration and Origin Trials token.
+- Intent classification, web search function, tool calling, and React Markdown rendering.
+
+[3.0.0]: https://github.com/Buddhilive/buddhi-ai/compare/2.1.0...3.0.0
+[2.1.0]: https://github.com/Buddhilive/buddhi-ai/compare/2.0.0...2.1.0
+[2.0.0]: https://github.com/Buddhilive/buddhi-ai/compare/1.3.0...2.0.0
+[1.3.0]: https://github.com/Buddhilive/buddhi-ai/compare/1.2.0...1.3.0
+[1.2.0]: https://github.com/Buddhilive/buddhi-ai/compare/1.1.0...1.2.0
+[1.1.0]: https://github.com/Buddhilive/buddhi-ai/compare/1.0.0...1.1.0
+[1.0.0]: https://github.com/Buddhilive/buddhi-ai/compare/0.1.0...1.0.0
+[0.1.0]: https://github.com/Buddhilive/buddhi-ai/compare/0.1.0-beta.1...0.1.0
+[0.1.0-beta.1]: https://github.com/Buddhilive/buddhi-ai/compare/0.1.0-alpha.2...0.1.0-beta.1
+[0.1.0-alpha.2]: https://github.com/Buddhilive/buddhi-ai/compare/0.1.0-alpha.1...0.1.0-alpha.2
+[0.1.0-alpha.1]: https://github.com/Buddhilive/buddhi-ai/releases/tag/0.1.0-alpha.1
