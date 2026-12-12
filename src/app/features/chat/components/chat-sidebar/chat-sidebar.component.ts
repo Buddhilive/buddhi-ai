@@ -82,8 +82,10 @@ import type { ChatThread } from '../../chat.models';
               Header dropdown trigger disabled for now; will be used later.
               [lkDropdownMenuTrigger]="workspaceMenu"
             -->
-            <div
-              class="flex h-12 w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-0!"
+            <a
+              routerLink="/"
+              aria-label="BuddhiAI home"
+              class="flex h-12 w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sidebar-ring group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-0!"
             >
               <img
                 src="/assets/logo/logo-small.png"
@@ -95,7 +97,7 @@ import type { ChatThread } from '../../chat.models';
                 <span class="truncate text-xs text-muted-foreground">Web AI Platform</span>
               </div>
               <!-- <lk-icon [icon]="ChevronsIcon" class="ml-auto size-4" /> -->
-            </div>
+            </a>
             <!--
             <ng-template #workspaceMenu>
               <lk-dropdown-menu-content class="min-w-56 rounded-lg">

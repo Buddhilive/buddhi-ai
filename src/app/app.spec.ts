@@ -44,6 +44,8 @@ describe('App', () => {
 
     const headerLogo = compiled.querySelector('lk-sidebar-header img[src="/assets/logo/logo-small.png"]');
     expect(headerLogo).toBeTruthy();
+    const homeBrandLink = compiled.querySelector('lk-sidebar-header a[href="/"]');
+    expect(homeBrandLink).toBeTruthy();
     expect(compiled.querySelector('lk-sidebar-header')?.textContent).toContain('BuddhiAI');
     expect(compiled.querySelector('lk-sidebar-header')?.textContent).toContain('Web AI Platform');
   });

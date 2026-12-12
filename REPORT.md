@@ -2,12 +2,12 @@
 
 ## Validation Context
 - **Feature/Epic:** Multi-Modal Chat for Images and Audio (`006-implement-multi-modal`)
-- **Test Date:** 2026-12-10
-- **Covers interface as of:** Branch `006-implement-multi-modal`
+- **Test Date:** 2026-12-12
+- **Covers interface as of:** Home Page launch redesign + Multi-Modal Chat (`006-implement-multi-modal`)
 - **Standard version:** 2.5.0
 - **Compliance Status:** CONDITIONAL (automated unit/component checks & static contrast verified; live browser/screen-reader checkpoints pending human QA)
 - **Verification Independence:** fresh-context — *unprimed verification pending final `/verify` pass over `buddhi-ai/src/app/components/ui/attachment/attachment.ts`, `buddhi-ai/src/app/components/ui/prompt-input/prompt-input.ts`, `buddhi-ai/src/app/features/chat/components/chat-prompt-input/chat-prompt-input.component.ts`, and `buddhi-ai/src/app/features/chat/components/chat-message-thread/chat-message-thread.component.ts`*
-- **Static gate (`verify-a11y.py`):** PASS (0 code errors on modified files; re-verified on 2026-12-10)
+- **Static gate (`verify-a11y.py`):** PASS (0 code errors on modified files; re-verified on 2026-12-12)
 
 ## 1. Technical Verification (Automated & Semantics)
 - [ ] **Axe-Core / Lighthouse:** Requires live browser session; not run in headless environment.
@@ -37,6 +37,10 @@
   | Primary text (dark) | #fafafa | #09090b | 19.06:1 | 4.5:1 | PASS |
   | Destructive alert text (light) | #991b1b | #e9dadc | 6.14:1 | 4.5:1 | PASS |
   | Destructive alert text (dark) | #fecaca | #462a36 | 8.82:1 | 4.5:1 | PASS |
+  | Home launch CTA text | #ffffff | #c44a21 | 4.83:1 | 4.5:1 | PASS |
+  | Home launch CTA text (dark end) | #ffffff | #b8431c | 5.44:1 | 4.5:1 | PASS |
+  | Home accent label (light) | #a83b16 | #e8ecef | 5.35:1 | 4.5:1 | PASS |
+  | Home accent label (dark) | #f28749 | #202430 | 6.15:1 | 4.5:1 | PASS |
 - [x] **Redundancy:** Error alerts and file failures pair destructive color with `AlertCircleIcon` (`aria-hidden="true"`) and explicit error descriptions.
 - [ ] **Scale / Zoom:** 200% / 320px reflow requires live browser verification.
 
