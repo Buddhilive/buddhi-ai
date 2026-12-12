@@ -1,6 +1,0 @@
-[WARN] Issue while reading "C:\Users\Buddhi\.npmrc". Access is denied. (os error 5)
-$ ng test -- --watch=false
-Option '--' has been specified multiple times. The value '--watch=false' will be used.
-Error: Schema validation failed with the following errors:
-  Unknown option "". Valid options are: buildTarget, tsConfig, runner, runnerConfig, browsers, browserViewport, include, exclude, filter, watch, headless, debug, ui, isolate, splitting, quiet, coverage, coverageInclude, coverageExclude, coverageReporters, coverageThresholds, coverageWatermarks, reporters, outputFile, providersFile, polyfills, setupFiles, progress, listTests, dumpVirtualFiles.
-[ELIFECYCLE] Test failed. See above for more details.
