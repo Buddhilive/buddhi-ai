@@ -240,6 +240,28 @@ function formatBytes(bytes: number | null | undefined): string {
           </div>
         </section>
 
+        @if (!settings.hasHfToken()) {
+          <lk-alert variant="default" data-testid="hf-token-missing-alert">
+            <lk-icon [icon]="KeyIcon" class="size-4" />
+            <div lkAlertTitle>Hugging Face token (HF_TOKEN) is not configured</div>
+            <div lkAlertDescription class="mt-1.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+              <span>
+                Configure your <code>HF_TOKEN</code> to download gated or rate-limited LiteRT-LM
+                models from Hugging Face.
+              </span>
+              <a
+                routerLink="/app/settings"
+                lkButton
+                variant="outline"
+                size="sm"
+                data-testid="configure-hf-token-link"
+              >
+                Configure HF_TOKEN in Settings
+              </a>
+            </div>
+          </lk-alert>
+        }
+
         <section aria-labelledby="model-catalog-heading" class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2 id="model-catalog-heading" class="text-lg font-medium">Available Models</h2>
@@ -412,28 +434,6 @@ function formatBytes(bytes: number | null | undefined): string {
             </lk-tabs-content>
 
             <lk-tabs-content value="web-llm" class="mt-4 space-y-4">
-              @if (!settings.hasHfToken()) {
-                <lk-alert variant="default" data-testid="hf-token-missing-alert">
-                  <lk-icon [icon]="KeyIcon" class="size-4" />
-                  <div lkAlertTitle>Hugging Face token (HF_TOKEN) is not configured</div>
-                  <div lkAlertDescription class="mt-1.5 flex flex-wrap items-center justify-between gap-3 text-sm">
-                    <span>
-                      Configure your <code>HF_TOKEN</code> to download gated or rate-limited
-                      LiteRT-LM models from Hugging Face.
-                    </span>
-                    <a
-                      routerLink="/app/settings"
-                      lkButton
-                      variant="outline"
-                      size="sm"
-                      data-testid="configure-hf-token-link"
-                    >
-                      Configure HF_TOKEN in Settings
-                    </a>
-                  </div>
-                </lk-alert>
-              }
-
               <div class="grid gap-4 md:grid-cols-2">
                 @for (model of modelService.webLlmModels(); track model.id) {
                   <ng-container

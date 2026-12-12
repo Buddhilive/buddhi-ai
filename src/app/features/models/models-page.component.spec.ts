@@ -291,4 +291,32 @@ describe('ModelsPageComponent', () => {
       el.querySelector('lk-tabs-content[value="embeddings"] [data-testid="model-card-litert-embeddinggemma-2-740m"]'),
     ).toBeTruthy();
   });
+
+  it('places the HF_TOKEN alert just below System Compatibility & Recommendation and hides it when configured', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ModelsPageComponent],
+      providers: [LkSidebarService, provideRouter(routes)],
+    }).compileComponents();
+
+    const settings = TestBed.inject(SettingsService);
+    const modelService = TestBed.inject(ModelManagementService);
+    settings.hfToken.set('');
+
+    const fixture = TestBed.createComponent(ModelsPageComponent);
+    fixture.detectChanges();
+    await modelService.refreshStatus();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const systemSection = el.querySelector('section[aria-labelledby="system-profile-heading"]');
+    const hfAlert = el.querySelector('[data-testid="hf-token-missing-alert"]');
+    expect(systemSection).toBeTruthy();
+    expect(hfAlert).toBeTruthy();
+    expect(systemSection?.nextElementSibling).toBe(hfAlert);
+
+    settings.hfToken.set('hf_configured_token');
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="hf-token-missing-alert"]')).toBeFalsy();
+  });
 });
