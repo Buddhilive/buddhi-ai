@@ -330,6 +330,9 @@ import type { ChatThread } from '../../chat.models';
                 <a
                   lkDropdownMenuItem
                   routerLink="/app/system-info"
+                  routerLinkActive="bg-accent text-accent-foreground font-medium"
+                  #systemInfoLink="routerLinkActive"
+                  [attr.aria-current]="systemInfoLink.isActive ? 'page' : null"
                   data-testid="sidebar-system-info-link"
                 >
                   <lk-icon [icon]="CpuIcon" class="size-4 text-muted-foreground" />
@@ -338,6 +341,9 @@ import type { ChatThread } from '../../chat.models';
                 <a
                   lkDropdownMenuItem
                   routerLink="/app/usage"
+                  routerLinkActive="bg-accent text-accent-foreground font-medium"
+                  #usageLink="routerLinkActive"
+                  [attr.aria-current]="usageLink.isActive ? 'page' : null"
                   data-testid="sidebar-usage-link"
                 >
                   <lk-icon [icon]="BarChart3Icon" class="size-4 text-muted-foreground" />
@@ -346,6 +352,9 @@ import type { ChatThread } from '../../chat.models';
                 <a
                   lkDropdownMenuItem
                   routerLink="/app/settings"
+                  routerLinkActive="bg-accent text-accent-foreground font-medium"
+                  #settingsLink="routerLinkActive"
+                  [attr.aria-current]="settingsLink.isActive ? 'page' : null"
                   data-testid="sidebar-settings-link"
                 >
                   <lk-icon [icon]="SettingsIcon" class="size-4 text-muted-foreground" />
@@ -354,6 +363,9 @@ import type { ChatThread } from '../../chat.models';
                 <a
                   lkDropdownMenuItem
                   routerLink="/app/backup"
+                  routerLinkActive="bg-accent text-accent-foreground font-medium"
+                  #backupLink="routerLinkActive"
+                  [attr.aria-current]="backupLink.isActive ? 'page' : null"
                   data-testid="sidebar-backup-link"
                 >
                   <lk-icon [icon]="ArchiveIcon" class="size-4 text-muted-foreground" />

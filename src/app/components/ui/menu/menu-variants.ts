@@ -11,13 +11,13 @@ export const menuContentVariants = cva(
  * Shared menu item classes supporting `default` and `destructive` variants plus `inset` padding.
  */
 export const menuItemVariants = cva(
-  "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+  "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
   {
     variants: {
       variant: {
         default: '',
         destructive:
-          'text-destructive hover:bg-destructive/10 dark:hover:bg-destructive/20 hover:text-destructive focus:bg-destructive/10 dark:focus:bg-destructive/20 focus:text-destructive *:[svg]:!text-destructive',
+          'text-destructive hover:bg-destructive/10 dark:hover:bg-destructive/20 hover:text-destructive focus-visible:bg-destructive/10 dark:focus-visible:bg-destructive/20 focus-visible:text-destructive *:[svg]:!text-destructive',
       },
       inset: {
         true: 'pl-8',

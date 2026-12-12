@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { describe, expect, it } from 'vitest';
 import { routes } from '../../../../app.routes';
 import { LkSidebarService } from '../../../../services/sidebar.service';
@@ -47,5 +47,45 @@ describe('ChatSidebarComponent', () => {
     const viewMoreLink = el.querySelector('a[href="/app/history"]');
     expect(viewMoreLink).toBeTruthy();
     expect(viewMoreLink?.textContent).toContain('View more');
+  });
+
+  it('marks user popup menu items active only when their route is active', async () => {
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/app/chat');
+
+    const fixture = TestBed.createComponent(ChatSidebarComponent);
+    fixture.componentRef.setInput('threads', makeThreads(2));
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const footerTrigger = el.querySelector('lk-sidebar-footer button') as HTMLButtonElement;
+    expect(footerTrigger).toBeTruthy();
+    footerTrigger.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const getLinks = () => ({
+      systemInfo: document.querySelector('[data-testid="sidebar-system-info-link"]') as HTMLElement,
+      usage: document.querySelector('[data-testid="sidebar-usage-link"]') as HTMLElement,
+      settings: document.querySelector('[data-testid="sidebar-settings-link"]') as HTMLElement,
+      backup: document.querySelector('[data-testid="sidebar-backup-link"]') as HTMLElement,
+    });
+
+    let links = getLinks();
+    expect(links.systemInfo.getAttribute('aria-current')).toBeNull();
+    expect(links.systemInfo.classList.contains('bg-accent')).toBe(false);
+    expect(links.usage.getAttribute('aria-current')).toBeNull();
+    expect(links.settings.getAttribute('aria-current')).toBeNull();
+    expect(links.backup.getAttribute('aria-current')).toBeNull();
+
+    await router.navigateByUrl('/app/usage');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    links = getLinks();
+    expect(links.systemInfo.getAttribute('aria-current')).toBeNull();
+    expect(links.systemInfo.classList.contains('bg-accent')).toBe(false);
+    expect(links.usage.getAttribute('aria-current')).toBe('page');
+    expect(links.usage.classList.contains('bg-accent')).toBe(true);
   });
 });
