@@ -15,6 +15,8 @@ import { FONT_DEFINITIONS, type FontName } from '../lib/tokens/fonts';
 import { STYLE_PRESETS, type StyleName } from '../lib/tokens/styles';
 import { THEMES, type ThemeName } from '../lib/tokens/themes';
 
+import type { RestoreMode, ThemeBackupPreferences } from './backup.types';
+
 export type ColorMode = 'light' | 'dark' | 'system';
 
 export interface LkThemeConfig {
@@ -132,6 +134,67 @@ export class ThemeService {
     this._style.set(this.defaultStyle);
     this._bodyFont.set(this.defaultBodyFont);
     this._headingFont.set(this.defaultHeadingFont);
+    this.saveToStorage();
+  }
+
+  exportPreferences(): ThemeBackupPreferences {
+    return {
+      mode: this._mode(),
+      theme: this._theme(),
+      style: this._style(),
+      bodyFont: this._bodyFont(),
+      headingFont: this._headingFont(),
+    };
+  }
+
+  restorePreferences(prefs: ThemeBackupPreferences | undefined, mode: RestoreMode): void {
+    if (!prefs) {
+      if (mode === 'replace') {
+        this.reset();
+      }
+      return;
+    }
+
+    if (mode === 'replace') {
+      this._mode.set(
+        prefs.mode === 'light' || prefs.mode === 'dark' || prefs.mode === 'system'
+          ? prefs.mode
+          : this.defaultMode,
+      );
+      this._theme.set(
+        typeof prefs.theme === 'string' ? this.sanitizeTheme(prefs.theme) : this.defaultTheme,
+      );
+      this._style.set(
+        typeof prefs.style === 'string' ? this.sanitizeStyle(prefs.style) : this.defaultStyle,
+      );
+      this._bodyFont.set(
+        typeof prefs.bodyFont === 'string'
+          ? this.sanitizeFont(prefs.bodyFont)
+          : this.defaultBodyFont,
+      );
+      this._headingFont.set(
+        typeof prefs.headingFont === 'string'
+          ? this.sanitizeFont(prefs.headingFont)
+          : this.defaultHeadingFont,
+      );
+    } else {
+      if (prefs.mode === 'light' || prefs.mode === 'dark' || prefs.mode === 'system') {
+        this._mode.set(prefs.mode);
+      }
+      if (typeof prefs.theme === 'string') {
+        this._theme.set(this.sanitizeTheme(prefs.theme));
+      }
+      if (typeof prefs.style === 'string') {
+        this._style.set(this.sanitizeStyle(prefs.style));
+      }
+      if (typeof prefs.bodyFont === 'string') {
+        this._bodyFont.set(this.sanitizeFont(prefs.bodyFont));
+      }
+      if (typeof prefs.headingFont === 'string') {
+        this._headingFont.set(this.sanitizeFont(prefs.headingFont));
+      }
+    }
+
     this.saveToStorage();
   }
 

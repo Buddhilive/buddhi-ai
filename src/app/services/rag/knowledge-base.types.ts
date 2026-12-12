@@ -1,3 +1,5 @@
+import type { KnowledgeBaseBackup, RestoreMode } from '../backup.types';
+
 export type KnowledgeDocumentStatus = 'indexing' | 'ready' | 'failed';
 
 export type IngestionStage =
@@ -135,7 +137,13 @@ export type KbWorkerRequest =
   | { readonly id: number; readonly type: 'listDocuments'; readonly payload: ListDocumentsPayload }
   | { readonly id: number; readonly type: 'getDocumentContent'; readonly payload: GetDocumentContentPayload }
   | { readonly id: number; readonly type: 'deleteDocument'; readonly payload: { readonly documentId: string } }
-  | { readonly id: number; readonly type: 'countReadyDocuments' };
+  | { readonly id: number; readonly type: 'countReadyDocuments' }
+  | { readonly id: number; readonly type: 'exportAll' }
+  | {
+      readonly id: number;
+      readonly type: 'restoreAll';
+      readonly payload: { readonly backup: KnowledgeBaseBackup; readonly mode: RestoreMode };
+    };
 
 export type KbWorkerResponse =
   | { readonly id: number; readonly ok: true; readonly result: unknown }

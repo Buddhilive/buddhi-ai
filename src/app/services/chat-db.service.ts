@@ -3,6 +3,7 @@ import { inject, Injectable, InjectionToken, PLATFORM_ID, signal } from '@angula
 import type { PGlite } from '@electric-sql/pglite';
 import { nanoid } from 'nanoid';
 import type { ChatMessage, ChatThread, ChatTrace } from '../features/chat/chat.models';
+import type { ChatBackupRecord, RestoreMode } from './backup.types';
 import {
   normalizeLoadedTraces,
   sanitizeTracesForStorage,
@@ -362,6 +363,104 @@ export class ChatDbService {
       }
     }
     return all;
+  }
+
+  async exportAllChats(): Promise<readonly ChatBackupRecord[]> {
+    const db = await this.ensureDb();
+    if (!db) return [];
+
+    const result = await db.query<{
+      readonly id: string;
+      readonly title: string;
+      readonly model_id: string;
+      readonly messages: readonly ChatMessage[] | string;
+      readonly traces: readonly ChatTrace[] | string | null;
+      readonly compacted_summary: string | null;
+      readonly compacted_up_to_message_id: string | null;
+      readonly created_at: number | string | bigint;
+      readonly updated_at: number | string | bigint;
+    }>(
+      `SELECT
+         id, title, model_id, messages, traces,
+         compacted_summary, compacted_up_to_message_id,
+         created_at, updated_at
+       FROM chats
+       ORDER BY updated_at DESC`,
+    );
+
+    return result.rows.map((row) => {
+      const messages: readonly ChatMessage[] =
+        typeof row.messages === 'string'
+          ? (JSON.parse(row.messages) as readonly ChatMessage[])
+          : (row.messages ?? []);
+      const rawTraces: readonly ChatTrace[] =
+        typeof row.traces === 'string'
+          ? (JSON.parse(row.traces) as readonly ChatTrace[])
+          : (row.traces ?? []);
+
+      return {
+        id: row.id,
+        title: row.title,
+        modelId: row.model_id ?? '',
+        messages,
+        traces: normalizeLoadedTraces(rawTraces),
+        compactedSummary: row.compacted_summary ?? null,
+        compactedUpToMessageId: row.compacted_up_to_message_id ?? null,
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at),
+      };
+    });
+  }
+
+  async restoreChats(records: readonly ChatBackupRecord[], mode: RestoreMode): Promise<number> {
+    const db = await this.ensureDb();
+    if (!db) return 0;
+
+    return db.transaction(async (tx) => {
+      if (mode === 'replace') {
+        await tx.query('DELETE FROM chats');
+      }
+
+      let restored = 0;
+      for (const record of records) {
+        const searchText = buildSearchText(record.messages);
+        const traces = sanitizeTracesForStorage(record.traces);
+        const res = await tx.query<{ id: string }>(
+          `INSERT INTO chats (
+             id, title, model_id, messages, traces, search_text,
+             compacted_summary, compacted_up_to_message_id, created_at, updated_at
+           )
+           VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10)
+           ON CONFLICT (id) DO UPDATE SET
+             title = EXCLUDED.title,
+             model_id = EXCLUDED.model_id,
+             messages = EXCLUDED.messages,
+             traces = EXCLUDED.traces,
+             search_text = EXCLUDED.search_text,
+             compacted_summary = EXCLUDED.compacted_summary,
+             compacted_up_to_message_id = EXCLUDED.compacted_up_to_message_id,
+             updated_at = EXCLUDED.updated_at
+           WHERE EXCLUDED.updated_at >= chats.updated_at
+           RETURNING id`,
+          [
+            record.id,
+            record.title,
+            record.modelId,
+            JSON.stringify(record.messages),
+            JSON.stringify(traces),
+            searchText,
+            record.compactedSummary ?? null,
+            record.compactedUpToMessageId ?? null,
+            record.createdAt,
+            record.updatedAt,
+          ],
+        );
+        if (res.rows.length > 0) {
+          restored += 1;
+        }
+      }
+      return restored;
+    });
   }
 
   private async ensureDb(): Promise<PGlite | null> {

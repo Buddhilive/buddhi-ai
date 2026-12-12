@@ -63,6 +63,12 @@ export const routes: Routes = [
           import('./features/settings/settings-page.component').then((m) => m.SettingsPageComponent),
       },
       {
+        path: 'backup',
+        title: 'Backup & Restore | BuddhiAI',
+        loadComponent: () =>
+          import('./features/backup/backup-page.component').then((m) => m.BackupPageComponent),
+      },
+      {
         path: 'usage',
         title: 'Usage | BuddhiAI',
         loadComponent: () =>

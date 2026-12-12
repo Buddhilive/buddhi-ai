@@ -13,6 +13,7 @@ import {
   LIST_DOCUMENTS_SQL,
   serializeVectorLiteral,
 } from './knowledge-base-db.sql';
+import type { KbChunkBackupRecord, KnowledgeBaseBackup, RestoreMode } from '../backup.types';
 import type {
   DocumentListPage,
   HybridSearchPayload,
@@ -359,6 +360,191 @@ async function handleCountReadyDocuments(): Promise<number> {
   return Number(res.rows[0]?.count ?? 0);
 }
 
+function parseVectorLiteral(raw: string): number[] {
+  const trimmed = raw.trim();
+  const inner = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  if (!inner) return [];
+  return inner.split(',').map((part) => Number(part.trim()));
+}
+
+async function handleExportAll(): Promise<KnowledgeBaseBackup> {
+  const db = await ensureDb();
+
+  return db.transaction(async (tx) => {
+    const docsRes = await tx.query<{
+      readonly id: string;
+      readonly title: string;
+      readonly filename: string;
+      readonly mime_type: string;
+      readonly size_bytes: number | string;
+      readonly status: KnowledgeDocument['status'];
+      readonly error_message: string | null;
+      readonly parent_count: number | string;
+      readonly chunk_count: number | string;
+      readonly created_at: number | string | bigint;
+      readonly updated_at: number | string | bigint;
+    }>(
+      `SELECT id, title, filename, mime_type, size_bytes, status, error_message,
+              parent_count, chunk_count, created_at, updated_at
+       FROM documents
+       ORDER BY created_at DESC`,
+    );
+
+    const parentsRes = await tx.query<{
+      readonly id: string;
+      readonly document_id: string;
+      readonly heading_path: string;
+      readonly page_start: number | string;
+      readonly page_end: number | string;
+      readonly content: string;
+      readonly token_count: number | string;
+      readonly section_order: number | string;
+    }>(
+      `SELECT id, document_id, heading_path, page_start, page_end, content, token_count, section_order
+       FROM parent_sections
+       ORDER BY document_id, section_order ASC`,
+    );
+
+    const chunksRes = await tx.query<{
+      readonly id: string;
+      readonly document_id: string;
+      readonly parent_id: string;
+      readonly breadcrumb: string;
+      readonly content: string;
+      readonly page_number: number | string;
+      readonly bbox: Record<string, unknown> | string | null;
+      readonly embedding_text: string;
+    }>(
+      `SELECT id, document_id, parent_id, breadcrumb, content, page_number, bbox,
+              embedding::text AS embedding_text
+       FROM chunks`,
+    );
+
+    const documents: KnowledgeDocument[] = docsRes.rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      filename: row.filename,
+      mimeType: row.mime_type,
+      sizeBytes: Number(row.size_bytes),
+      status: row.status,
+      errorMessage: row.error_message,
+      parentCount: Number(row.parent_count),
+      chunkCount: Number(row.chunk_count),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    }));
+
+    const parentSections: ParentSectionInput[] = parentsRes.rows.map((row) => ({
+      id: row.id,
+      documentId: row.document_id,
+      headingPath: row.heading_path,
+      pageStart: Number(row.page_start),
+      pageEnd: Number(row.page_end),
+      content: row.content,
+      tokenCount: Number(row.token_count),
+      sectionOrder: Number(row.section_order),
+    }));
+
+    const chunks: KbChunkBackupRecord[] = chunksRes.rows.map((row) => ({
+      id: row.id,
+      documentId: row.document_id,
+      parentId: row.parent_id,
+      breadcrumb: row.breadcrumb,
+      content: row.content,
+      pageNumber: Number(row.page_number),
+      bbox:
+        typeof row.bbox === 'string'
+          ? (JSON.parse(row.bbox) as Record<string, unknown>)
+          : (row.bbox ?? null),
+      embedding: parseVectorLiteral(row.embedding_text),
+    }));
+
+    return { documents, parentSections, chunks };
+  });
+}
+
+async function handleRestoreAll(payload: {
+  readonly backup: KnowledgeBaseBackup;
+  readonly mode: RestoreMode;
+}): Promise<number> {
+  const db = await ensureDb();
+  const { backup, mode } = payload;
+
+  return db.transaction(async (tx) => {
+    if (mode === 'replace') {
+      await tx.query('DELETE FROM documents');
+    }
+
+    let restoredDocs = 0;
+    for (const doc of backup.documents) {
+      const res = await tx.query<{ id: string }>(
+        `INSERT INTO documents (
+           id, title, filename, mime_type, size_bytes, status, error_message,
+           parent_count, chunk_count, created_at, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (id) DO NOTHING
+         RETURNING id`,
+        [
+          doc.id,
+          doc.title,
+          doc.filename,
+          doc.mimeType,
+          doc.sizeBytes,
+          doc.status,
+          doc.errorMessage,
+          doc.parentCount,
+          doc.chunkCount,
+          doc.createdAt,
+          doc.updatedAt,
+        ],
+      );
+      if (res.rows.length > 0) {
+        restoredDocs += 1;
+      }
+    }
+
+    for (const parent of backup.parentSections) {
+      await tx.query(
+        `INSERT INTO parent_sections (
+           id, document_id, heading_path, page_start, page_end, content, token_count, section_order
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          parent.id,
+          parent.documentId,
+          parent.headingPath,
+          parent.pageStart,
+          parent.pageEnd,
+          parent.content,
+          parent.tokenCount,
+          parent.sectionOrder,
+        ],
+      );
+    }
+
+    for (const chunk of backup.chunks) {
+      await tx.query(
+        `INSERT INTO chunks (
+           id, document_id, parent_id, breadcrumb, content, page_number, bbox, embedding
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::vector)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          chunk.id,
+          chunk.documentId,
+          chunk.parentId,
+          chunk.breadcrumb,
+          chunk.content,
+          chunk.pageNumber,
+          chunk.bbox ? JSON.stringify(chunk.bbox) : null,
+          serializeVectorLiteral(chunk.embedding),
+        ],
+      );
+    }
+
+    return restoredDocs;
+  });
+}
+
 addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
   const req = event.data;
   try {
@@ -389,6 +575,12 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
         break;
       case 'countReadyDocuments':
         result = await handleCountReadyDocuments();
+        break;
+      case 'exportAll':
+        result = await handleExportAll();
+        break;
+      case 'restoreAll':
+        result = await handleRestoreAll(req.payload);
         break;
     }
 

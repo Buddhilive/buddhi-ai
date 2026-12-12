@@ -1,5 +1,6 @@
 import { isPlatformBrowser } from '@angular/common';
 import { computed, inject, Injectable, PLATFORM_ID, signal } from '@angular/core';
+import type { RestoreMode, SettingsBackup } from './backup.types';
 import {
   DEFAULT_AGENT_PERSONA,
   DEFAULT_ENGINE_OVERRIDES,
@@ -187,6 +188,82 @@ export class SettingsService {
     }
   }
 
+  async exportSettings(): Promise<Omit<SettingsBackup, 'theme'>> {
+    if (!this.isLoaded()) {
+      await this.loadSettings();
+    }
+    return {
+      experimentalGemma4BuiltIn: this.experimentalGemma4BuiltIn(),
+      persona: this.persona(),
+      humanizer: this.humanizer(),
+      engineOverrides: this.engineOverrides(),
+    };
+  }
+
+  async restoreSettings(
+    backup: Omit<SettingsBackup, 'theme'> | undefined,
+    mode: RestoreMode,
+  ): Promise<void> {
+    if (!backup && mode === 'merge') {
+      return;
+    }
+
+    const nextExperimental =
+      backup?.experimentalGemma4BuiltIn !== undefined
+        ? backup.experimentalGemma4BuiltIn === true
+        : mode === 'replace'
+          ? false
+          : this.experimentalGemma4BuiltIn();
+
+    const nextPersona =
+      backup?.persona !== undefined
+        ? this.mergePersona(backup.persona)
+        : mode === 'replace'
+          ? DEFAULT_AGENT_PERSONA
+          : this.persona();
+
+    const nextHumanizer =
+      backup?.humanizer !== undefined
+        ? this.mergeHumanizer(backup.humanizer)
+        : mode === 'replace'
+          ? DEFAULT_HUMANIZER_CONFIG
+          : this.humanizer();
+
+    const nextEngineOverrides =
+      backup?.engineOverrides !== undefined
+        ? this.mergeEngineOverrides(backup.engineOverrides)
+        : mode === 'replace'
+          ? DEFAULT_ENGINE_OVERRIDES
+          : this.engineOverrides();
+
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        await this.writeEntriesToStore([
+          [EXPERIMENTAL_GEMMA4_KEY, nextExperimental],
+          [PERSONA_CONFIG_KEY, nextPersona],
+          [HUMANIZER_CONFIG_KEY, nextHumanizer],
+          [ENGINE_OVERRIDES_KEY, nextEngineOverrides],
+        ]);
+      }
+
+      this.experimentalGemma4BuiltIn.set(nextExperimental);
+      this.persona.set(nextPersona);
+      this.humanizer.set(nextHumanizer);
+      this.engineOverrides.set(nextEngineOverrides);
+      this.aiSettingsVersion.update((v) => v + 1);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to restore settings to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
   private mergePersona(raw?: Partial<AgentPersona>): AgentPersona {
     if (!raw || typeof raw !== 'object') return DEFAULT_AGENT_PERSONA;
     return {
@@ -271,6 +348,25 @@ export class SettingsService {
         const req = store.put(value, key);
         req.onsuccess = () => resolve();
         req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed.'));
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  private async writeEntriesToStore(entries: readonly (readonly [string, unknown])[]): Promise<void> {
+    const db = await this.openDatabase();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(SETTINGS_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(SETTINGS_STORE_NAME);
+        for (const [key, value] of entries) {
+          if (key === HF_TOKEN_KEY) continue;
+          store.put(value, key);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB batch write failed.'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB batch write aborted.'));
       });
     } finally {
       db.close();

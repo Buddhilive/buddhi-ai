@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { nanoid } from 'nanoid';
+import type { KnowledgeBaseBackup, RestoreMode } from '../backup.types';
 import { LiteRtEmbeddingEngineService } from '../ai-engines/litert-embedding-engine.service';
 import { ModelManagementService } from '../model-management.service';
 import { LkToastService } from '../toast.service';
@@ -453,6 +454,32 @@ export class KnowledgeBaseService {
     const count = await this.callWorker<number>({ id: 0, type: 'countReadyDocuments' });
     this.readyDocumentCount.set(count);
     return count;
+  }
+
+  async exportKnowledgeBase(): Promise<KnowledgeBaseBackup> {
+    if (!this.isBrowser) {
+      return { documents: [], parentSections: [], chunks: [] };
+    }
+    if (this.isActive()) {
+      throw new Error('Cannot export Knowledge Base while document ingestion is active.');
+    }
+    await this.ensureInitialized();
+    return this.callWorker<KnowledgeBaseBackup>({ id: 0, type: 'exportAll' });
+  }
+
+  async restoreKnowledgeBase(backup: KnowledgeBaseBackup, mode: RestoreMode): Promise<number> {
+    if (!this.isBrowser) return 0;
+    if (this.isActive()) {
+      throw new Error('Cannot restore Knowledge Base while document ingestion is active.');
+    }
+    await this.ensureInitialized();
+    const restored = await this.callWorker<number>({
+      id: 0,
+      type: 'restoreAll',
+      payload: { backup, mode },
+    });
+    await this.refreshReadyCount();
+    return restored;
   }
 
   clearCompletedJob(): void {

@@ -2,6 +2,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { inject, Injectable, InjectionToken, PLATFORM_ID } from '@angular/core';
 import type { PGlite } from '@electric-sql/pglite';
 import type { ChatTrace } from '../features/chat/chat.models';
+import type { RestoreMode } from './backup.types';
 import type { EngineKind } from './ai-engines/ai-engine.types';
 import type {
   UsageEventRecord,
@@ -274,5 +275,63 @@ export class UsageDbService {
     } catch {
       // Ignore storage access errors.
     }
+  }
+
+  async exportAllEvents(): Promise<readonly UsageEventRecord[]> {
+    return this.listEvents();
+  }
+
+  async restoreEvents(events: readonly UsageEventRecord[], mode: RestoreMode): Promise<number> {
+    const db = await this.ensureDb();
+    if (!db) return 0;
+
+    const restored = await db.transaction(async (tx) => {
+      if (mode === 'replace') {
+        await tx.query(`DELETE FROM usage_events`);
+      }
+
+      let count = 0;
+      for (const event of events) {
+        const res = await tx.query<{ id: string }>(
+          `INSERT INTO usage_events (
+             id, timestamp_iso, timestamp_ms, model_id, model_name, engine_kind,
+             operation, status, input_tokens, output_tokens, total_tokens,
+             duration_ms, error_message, thread_id, trace_id
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+           ON CONFLICT DO NOTHING
+           RETURNING id`,
+          [
+            event.id,
+            event.timestamp,
+            event.timestampMs,
+            event.modelId,
+            event.modelName,
+            event.engineKind,
+            event.operation,
+            event.status,
+            event.inputTokens,
+            event.outputTokens,
+            event.totalTokens,
+            event.durationMs,
+            event.errorMessage ?? null,
+            event.threadId ?? null,
+            event.traceId ?? null,
+          ],
+        );
+        if (res.rows.length > 0) {
+          count += 1;
+        }
+      }
+      return count;
+    });
+
+    try {
+      globalThis.localStorage?.setItem(BACKFILL_FLAG_KEY, 'done');
+    } catch {
+      // Ignore storage access errors.
+    }
+
+    return restored;
   }
 }

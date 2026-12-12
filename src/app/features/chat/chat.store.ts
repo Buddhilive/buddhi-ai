@@ -259,6 +259,12 @@ export class ChatStore implements OnDestroy {
     }
   }
 
+  async resetAfterRestore(): Promise<void> {
+    this.loadedThreadIds.clear();
+    this.threads.set([]);
+    await this.hydrateRecentChats();
+  }
+
   hasThread(threadId: string): boolean {
     return this.threads().some((t) => t.id === threadId);
   }

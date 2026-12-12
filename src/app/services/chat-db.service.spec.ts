@@ -198,4 +198,53 @@ describe('ChatDbService', () => {
     expect(loaded?.traces?.[1].status).toBe('aborted');
     expect(loaded?.traces?.[1].spans[0].status).toBe('aborted');
   });
+
+  it('exports all chats and restores in merge and replace modes', async () => {
+    await service.upsertChat(makeThread({ id: 'c-existing', title: 'Existing Chat' }), 1000);
+
+    const exported = await service.exportAllChats();
+    expect(exported).toHaveLength(1);
+    expect(exported[0].id).toBe('c-existing');
+
+    await service.restoreChats(
+      [
+        {
+          id: 'c-imported',
+          title: 'Imported Chat',
+          modelId: 'gemini-nano',
+          messages: [],
+          traces: [],
+          compactedSummary: null,
+          compactedUpToMessageId: null,
+          createdAt: 2000,
+          updatedAt: 2500,
+        },
+      ],
+      'merge',
+    );
+
+    const afterMerge = await service.exportAllChats();
+    expect(afterMerge.map((c) => c.id)).toEqual(['c-imported', 'c-existing']);
+
+    await service.restoreChats(
+      [
+        {
+          id: 'c-only',
+          title: 'Only Chat',
+          modelId: 'gemini-nano',
+          messages: [],
+          traces: [],
+          compactedSummary: null,
+          compactedUpToMessageId: null,
+          createdAt: 3000,
+          updatedAt: 3500,
+        },
+      ],
+      'replace',
+    );
+
+    const afterReplace = await service.exportAllChats();
+    expect(afterReplace).toHaveLength(1);
+    expect(afterReplace[0].id).toBe('c-only');
+  });
 });
