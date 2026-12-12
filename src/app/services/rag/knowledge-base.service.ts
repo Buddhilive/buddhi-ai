@@ -19,6 +19,7 @@ import type {
   KbWorkerRequest,
   KbWorkerResponse,
   KnowledgeDocument,
+  KnowledgeDocumentContent,
   ParseAndChunkResult,
   RetrievedContext,
 } from './knowledge-base.types';
@@ -370,6 +371,58 @@ export class KnowledgeBaseService {
       type: 'listDocuments',
       payload: { query, page, pageSize },
     });
+  }
+
+  /**
+   * Loads a Knowledge Base document and its ordered parent sections for viewing.
+   */
+  async getDocumentContent(
+    documentId: string,
+    options?: { readonly silent?: boolean },
+  ): Promise<KnowledgeDocumentContent | null> {
+    const trimmedId = documentId.trim();
+    if (!this.isBrowser || !trimmedId) {
+      return null;
+    }
+
+    try {
+      await this.ensureInitialized();
+      const result = await this.callWorker<KnowledgeDocumentContent | null>({
+        id: 0,
+        type: 'getDocumentContent',
+        payload: { documentId: trimmedId },
+      });
+
+      if (!result) {
+        if (!options?.silent) {
+          this.toast.warning('Document not found', {
+            description: 'The requested document is no longer in the Knowledge Base.',
+          });
+        }
+        return null;
+      }
+
+      if (result.document.status !== 'ready') {
+        if (!options?.silent) {
+          const msg =
+            result.document.status === 'failed'
+              ? result.document.errorMessage || 'Document indexing failed.'
+              : 'Document is still being indexed. Please try again once it is ready.';
+          this.toast.warning('Document not ready', { description: msg });
+        }
+        return null;
+      }
+
+      return result;
+    } catch (error) {
+      console.error('[KnowledgeBaseService] Failed to fetch document content:', error);
+      if (!options?.silent) {
+        this.toast.error('Failed to load document', {
+          description: this.formatFriendlyError(error),
+        });
+      }
+      return null;
+    }
   }
 
   async deleteDocument(documentId: string): Promise<boolean> {

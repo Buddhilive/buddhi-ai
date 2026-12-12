@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { vi } from 'vitest';
 import type { ChatMessage, ChatModelOption } from '../../chat.models';
 import { ChatMessageThreadComponent } from './chat-message-thread.component';
@@ -18,6 +19,7 @@ describe('ChatMessageThreadComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [ChatMessageThreadComponent],
+      providers: [provideRouter([])],
     }).compileComponents();
   });
 
@@ -372,5 +374,134 @@ describe('ChatMessageThreadComponent', () => {
 
     trigger!.click();
     fixture.detectChanges();
+  });
+
+  it('renders internal Knowledge Base router links without target="_blank" for grounded sources and preserves target="_blank" for external links', () => {
+    const messages: readonly ChatMessage[] = [
+      { id: 'u1', role: 'user', timestamp: '10:00', content: 'Explain entropy' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        timestamp: '10:00',
+        modelId: 'litert-gemma-4-e2b-it',
+        activeBranchIndex: 0,
+        branches: [
+          {
+            id: 'b1',
+            sources: [
+              {
+                title: 'Physics 101',
+                href: '/app/knowledge-base?doc=doc-1&page=12&section=Thermodynamics',
+                citationIndex: 1,
+                documentId: 'doc-1',
+                pageNumber: 12,
+                sectionTitle: 'Thermodynamics',
+              },
+              {
+                title: 'External Reference',
+                href: 'https://example.com/paper',
+                citationIndex: 2,
+              },
+            ],
+            content: 'Entropy increases [1]. See also [2].',
+          },
+        ],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(ChatMessageThreadComponent);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('fallbackModelName', 'Local AI');
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const trigger = el.querySelector('[data-slot="sources-trigger"]') as HTMLButtonElement | null;
+    expect(trigger).toBeTruthy();
+    trigger!.click();
+    fixture.detectChanges();
+
+    const sourceAnchors = Array.from(el.querySelectorAll('lk-source a')) as HTMLAnchorElement[];
+    expect(sourceAnchors).toHaveLength(2);
+
+    const kbAnchor = sourceAnchors[0];
+    expect(kbAnchor.getAttribute('target')).toBeNull();
+    const kbHref = kbAnchor.getAttribute('href') ?? '';
+    expect(kbHref).toContain('/app/knowledge-base');
+    expect(kbHref).toContain('doc=doc-1');
+    expect(kbHref).toContain('page=12');
+    expect(kbHref).toContain('section=Thermodynamics');
+
+    const extAnchor = sourceAnchors[1];
+    expect(extAnchor.getAttribute('target')).toBe('_blank');
+    expect(extAnchor.getAttribute('href')).toBe('https://example.com/paper');
+  });
+
+  it('makes inline citation sources and legacy #citation links clickable toward Knowledge Base', () => {
+    const messages: readonly ChatMessage[] = [
+      { id: 'u1', role: 'user', timestamp: '10:00', content: 'Explain entropy' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        timestamp: '10:00',
+        modelId: 'litert-gemma-4-e2b-it',
+        activeBranchIndex: 0,
+        branches: [
+          {
+            id: 'b1',
+            sources: [
+              {
+                title: 'Physics 101',
+                href: '/app/knowledge-base?doc=doc-1&page=12&section=Thermodynamics',
+                citationIndex: 1,
+                documentId: 'doc-1',
+                pageNumber: 12,
+                sectionTitle: 'Thermodynamics',
+                snippet: 'Entropy increases.',
+              },
+              {
+                title: 'Legacy Paper',
+                href: '#citation-2',
+                citationIndex: 2,
+                pageNumber: 3,
+                sectionTitle: 'Intro',
+              },
+            ],
+            content: 'Entropy increases [1].',
+          },
+        ],
+      },
+    ];
+
+    const fixture = TestBed.createComponent(ChatMessageThreadComponent);
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('models', MODELS);
+    fixture.componentRef.setInput('fallbackModelName', 'Local AI');
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const inlineTrigger = el.querySelector(
+      'button[aria-label="View inline citation sources"]',
+    ) as HTMLButtonElement | null;
+    expect(inlineTrigger).toBeTruthy();
+    inlineTrigger?.click();
+    fixture.detectChanges();
+
+    const inlineAnchor = document.querySelector('lk-inline-citation-source a') as HTMLAnchorElement | null;
+    expect(inlineAnchor).toBeTruthy();
+    expect(inlineAnchor?.getAttribute('target')).toBeNull();
+    expect(inlineAnchor?.getAttribute('href')).toContain('/app/knowledge-base');
+    expect(inlineAnchor?.getAttribute('href')).toContain('doc=doc-1');
+    inlineTrigger?.click();
+    fixture.detectChanges();
+
+    const trigger = el.querySelector('[data-slot="sources-trigger"]') as HTMLButtonElement | null;
+    trigger?.click();
+    fixture.detectChanges();
+
+    const sourceAnchors = Array.from(el.querySelectorAll('lk-source a')) as HTMLAnchorElement[];
+    expect(sourceAnchors).toHaveLength(2);
+    expect(sourceAnchors[1].getAttribute('href')).toContain('/app/knowledge-base');
+    expect(sourceAnchors[1].getAttribute('href')).toContain('q=Legacy%20Paper');
   });
 });

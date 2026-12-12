@@ -119,6 +119,26 @@ function buildConversationMessages(request: ChatResponseRequest): OpenAiChatMess
 
 const MAX_RAG_CONTEXT_TOKENS = 2500;
 
+export function buildKnowledgeBaseSourceUrl(ctx: {
+  readonly citationIndex: number;
+  readonly documentId?: string;
+  readonly headingPath?: string;
+  readonly pageNumber?: number;
+}): string {
+  const docId = ctx.documentId?.trim();
+  if (!docId) {
+    return `#citation-${ctx.citationIndex}`;
+  }
+  const params = new URLSearchParams();
+  params.set('doc', docId);
+  if (ctx.pageNumber != null && Number.isFinite(ctx.pageNumber) && ctx.pageNumber > 0) {
+    params.set('page', String(ctx.pageNumber));
+  }
+  const section = ctx.headingPath?.trim() || 'Document Body';
+  params.set('section', section);
+  return `/app/knowledge-base?${params.toString()}`;
+}
+
 const GROUNDED_SYSTEM_INSTRUCTION =
   'Answer exclusively using the provided context blocks. Cite the source heading/page. If the answer is not in the context, say so.';
 
@@ -360,7 +380,7 @@ export class ChatEngineProvider implements ChatResponseProvider {
               }),
               sources: usedContexts.map((ctx) => ({
                 title: ctx.documentTitle,
-                href: `#citation-${ctx.citationIndex}`,
+                href: buildKnowledgeBaseSourceUrl(ctx),
                 citationIndex: ctx.citationIndex,
                 documentId: ctx.documentId,
                 sectionTitle: ctx.headingPath || 'Document Body',

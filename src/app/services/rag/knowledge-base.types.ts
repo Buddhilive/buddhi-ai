@@ -67,6 +67,11 @@ export interface DocumentListPage {
   readonly pageSize: number;
 }
 
+export interface KnowledgeDocumentContent {
+  readonly document: KnowledgeDocument;
+  readonly sections: readonly ParentSectionInput[];
+}
+
 export interface IngestionFileProgress {
   readonly fileId: string;
   readonly filename: string;
@@ -118,12 +123,17 @@ export interface ListDocumentsPayload {
   readonly pageSize: number;
 }
 
+export interface GetDocumentContentPayload {
+  readonly documentId: string;
+}
+
 export type KbWorkerRequest =
   | { readonly id: number; readonly type: 'init' }
   | { readonly id: number; readonly type: 'parseAndChunk'; readonly payload: ParseAndChunkPayload }
   | { readonly id: number; readonly type: 'persistDocument'; readonly payload: PersistDocumentPayload }
   | { readonly id: number; readonly type: 'hybridSearch'; readonly payload: HybridSearchPayload }
   | { readonly id: number; readonly type: 'listDocuments'; readonly payload: ListDocumentsPayload }
+  | { readonly id: number; readonly type: 'getDocumentContent'; readonly payload: GetDocumentContentPayload }
   | { readonly id: number; readonly type: 'deleteDocument'; readonly payload: { readonly documentId: string } }
   | { readonly id: number; readonly type: 'countReadyDocuments' };
 

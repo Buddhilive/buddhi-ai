@@ -10,8 +10,9 @@ import {
   type OnDestroy,
   signal,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { LucideArrowLeft, LucideArrowRight } from '@lucide/angular';
-import { isSafeUrl } from '../../../services/ai-markdown.service';
+import { isSafeUrl, parseInternalRoute } from '../../../services/ai-markdown.service';
 import { cn } from '../../../lib/utils/cn';
 import { badgeVariants } from '../badge';
 import {
@@ -423,6 +424,7 @@ export class LkInlineCitationCarouselItem {
 
 @Component({
   selector: 'lk-inline-citation-source',
+  imports: [RouterLink],
   host: {
     'data-slot': 'inline-citation-source',
     '[class]': 'hostClass()',
@@ -431,7 +433,16 @@ export class LkInlineCitationCarouselItem {
     @if (title()) {
       <h4 class="truncate text-sm font-medium leading-tight text-foreground">{{ title() }}</h4>
     }
-    @if (safeUrl(); as link) {
+    @if (internalRoute(); as nav) {
+      <a
+        [routerLink]="nav.path"
+        [queryParams]="nav.queryParams"
+        [fragment]="nav.fragment"
+        class="block truncate text-xs text-primary underline decoration-border underline-offset-2 hover:text-primary/80"
+      >
+        Open in Knowledge Base
+      </a>
+    } @else if (externalUrl(); as link) {
       <a
         [href]="link"
         target="_blank"
@@ -454,9 +465,13 @@ export class LkInlineCitationSource {
   readonly class = input<string>('');
 
   protected readonly hostClass = computed(() => cn('block space-y-1', this.class()));
-  protected readonly safeUrl = computed(() => {
+  protected readonly internalRoute = computed(() => parseInternalRoute(this.url()));
+  protected readonly externalUrl = computed(() => {
     const u = this.url().trim();
-    return u && isSafeUrl(u) ? u : null;
+    if (!u || !isSafeUrl(u) || u.startsWith('/') || u.startsWith('#')) {
+      return null;
+    }
+    return u;
   });
 }
 

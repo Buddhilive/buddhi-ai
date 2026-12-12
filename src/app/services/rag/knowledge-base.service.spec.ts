@@ -8,6 +8,8 @@ import { ModelManagementService } from '../model-management.service';
 import { LkToastService } from '../toast.service';
 import {
   escapeKbLikePattern,
+  GET_DOCUMENT_BY_ID_SQL,
+  GET_DOCUMENT_PARENT_SECTIONS_SQL,
   HYBRID_SEARCH_RRF_SQL,
   KB_SCHEMA_SQL,
   LIST_DOCUMENTS_SQL,
@@ -214,6 +216,36 @@ describe('PGlite KB Schema, RRF Hybrid Search, Pagination & Cascade', () => {
     expect(remainingParents.rows[0].count).toBe(0);
     expect(remainingChunks.rows[0].count).toBe(0);
   });
+
+  it('fetches document metadata and parent sections ordered by section_order ASC', async () => {
+    await db.query(
+      `INSERT INTO documents (id, title, filename, mime_type, size_bytes, status, parent_count, chunk_count, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, 'ready', 3, 0, $6, $6)`,
+      ['doc-ord', 'Ordered Paper', 'ordered.pdf', 'application/pdf', 2048, 1700000000000],
+    );
+
+    const insertSection = `
+      INSERT INTO parent_sections (id, document_id, heading_path, page_start, page_end, content, token_count, section_order)
+      VALUES ($1, 'doc-ord', $2, $3, $4, $5, 10, $6)
+    `;
+    await db.query(insertSection, ['sec-2', 'Conclusion', 5, 6, 'End text', 2]);
+    await db.query(insertSection, ['sec-0', 'Abstract', 1, 1, 'Start text', 0]);
+    await db.query(insertSection, ['sec-1', 'Methods', 2, 4, 'Middle text', 1]);
+
+    const docRes = await db.query<{ id: string; title: string }>(GET_DOCUMENT_BY_ID_SQL, ['doc-ord']);
+    expect(docRes.rows).toHaveLength(1);
+    expect(docRes.rows[0].title).toBe('Ordered Paper');
+
+    const secRes = await db.query<{ id: string; section_order: number; heading_path: string }>(
+      GET_DOCUMENT_PARENT_SECTIONS_SQL,
+      ['doc-ord'],
+    );
+    expect(secRes.rows.map((r) => r.section_order)).toEqual([0, 1, 2]);
+    expect(secRes.rows.map((r) => r.heading_path)).toEqual(['Abstract', 'Methods', 'Conclusion']);
+
+    const missingRes = await db.query(GET_DOCUMENT_BY_ID_SQL, ['missing-doc']);
+    expect(missingRes.rows).toHaveLength(0);
+  });
 });
 
 describe('KnowledgeBaseService', () => {
@@ -288,6 +320,65 @@ describe('KnowledgeBaseService', () => {
           };
         case 'persistDocument':
           return req.payload.document;
+        case 'getDocumentContent':
+          if (req.payload.documentId === 'doc-ready') {
+            return {
+              document: {
+                id: 'doc-ready',
+                title: 'Ready Doc',
+                filename: 'ready.md',
+                mimeType: 'text/markdown',
+                sizeBytes: 512,
+                status: 'ready',
+                errorMessage: null,
+                parentCount: 2,
+                chunkCount: 2,
+                createdAt: 1700000000000,
+                updatedAt: 1700000000000,
+              },
+              sections: [
+                {
+                  id: 's-1',
+                  documentId: 'doc-ready',
+                  headingPath: 'Intro',
+                  pageStart: 1,
+                  pageEnd: 1,
+                  content: 'Hello world',
+                  tokenCount: 4,
+                  sectionOrder: 0,
+                },
+                {
+                  id: 's-2',
+                  documentId: 'doc-ready',
+                  headingPath: 'Details',
+                  pageStart: 2,
+                  pageEnd: 3,
+                  content: 'More details',
+                  tokenCount: 5,
+                  sectionOrder: 1,
+                },
+              ],
+            };
+          }
+          if (req.payload.documentId === 'doc-indexing') {
+            return {
+              document: {
+                id: 'doc-indexing',
+                title: 'Indexing Doc',
+                filename: 'indexing.pdf',
+                mimeType: 'application/pdf',
+                sizeBytes: 512,
+                status: 'indexing',
+                errorMessage: null,
+                parentCount: 0,
+                chunkCount: 0,
+                createdAt: 1700000000000,
+                updatedAt: 1700000000000,
+              },
+              sections: [],
+            };
+          }
+          return null;
         default:
           return [];
       }
@@ -440,5 +531,22 @@ describe('KnowledgeBaseService', () => {
     expect(ready).toBe(true);
     expect(embeddingSpy.initialize).toHaveBeenCalledWith(KB_EMBEDDING_MODEL_ID);
     expect(toastSpy.error).not.toHaveBeenCalled();
+  });
+
+  it('loads document content and ordered sections via worker RPC and handles missing/non-ready docs', async () => {
+    const service = TestBed.inject(KnowledgeBaseService);
+
+    const readyDoc = await service.getDocumentContent('doc-ready');
+    expect(readyDoc?.document.title).toBe('Ready Doc');
+    expect(readyDoc?.sections.map((s) => s.sectionOrder)).toEqual([0, 1]);
+    expect(toastSpy.warning).not.toHaveBeenCalled();
+
+    const missingSilent = await service.getDocumentContent('does-not-exist', { silent: true });
+    expect(missingSilent).toBeNull();
+    expect(toastSpy.warning).not.toHaveBeenCalled();
+
+    const indexingDoc = await service.getDocumentContent('doc-indexing');
+    expect(indexingDoc).toBeNull();
+    expect(toastSpy.warning).toHaveBeenCalled();
   });
 });

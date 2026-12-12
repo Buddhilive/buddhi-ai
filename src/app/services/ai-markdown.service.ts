@@ -130,6 +130,36 @@ export function isSafeUrl(url: string): boolean {
   return !trimmed.includes(':');
 }
 
+export interface InternalRouteTarget {
+  readonly path: string;
+  readonly queryParams: Record<string, string>;
+  readonly fragment?: string;
+}
+
+/**
+ * Parses a safe app-relative URL (e.g. `/app/knowledge-base?doc=123`) into
+ * `RouterLink` inputs, returning `null` for external URLs or `#` anchors.
+ */
+export function parseInternalRoute(url: string): InternalRouteTarget | null {
+  const trimmed = url.trim();
+  if (!trimmed || !isSafeUrl(trimmed) || !trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    return null;
+  }
+  const [pathWithQuery, fragment] = trimmed.split('#');
+  const [path, query] = pathWithQuery.split('?');
+  const queryParams: Record<string, string> = {};
+  if (query) {
+    for (const [k, v] of new URLSearchParams(query).entries()) {
+      queryParams[k] = v;
+    }
+  }
+  return {
+    path: path || '/',
+    queryParams,
+    fragment: fragment || undefined,
+  };
+}
+
 /**
  * Shared Angular service providing Shiki syntax highlighting and XSS-sanitized
  * Marked markdown rendering for AI Elements (`MessageResponse`, `CodeBlock`,

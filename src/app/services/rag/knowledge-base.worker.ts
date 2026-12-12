@@ -5,6 +5,8 @@ import { vector } from '@electric-sql/pglite-pgvector';
 import initEdgeParse, { convert, convert_to_string, init as initPanicHook } from 'edgeparse-wasm';
 import {
   escapeKbLikePattern,
+  GET_DOCUMENT_BY_ID_SQL,
+  GET_DOCUMENT_PARENT_SECTIONS_SQL,
   HYBRID_SEARCH_RRF_SQL,
   KB_DB_DATA_DIR,
   KB_SCHEMA_SQL,
@@ -17,7 +19,9 @@ import type {
   KbWorkerRequest,
   KbWorkerResponse,
   KnowledgeDocument,
+  KnowledgeDocumentContent,
   ListDocumentsPayload,
+  ParentSectionInput,
   ParseAndChunkPayload,
   ParseAndChunkResult,
   PersistDocumentPayload,
@@ -280,6 +284,73 @@ async function handleDeleteDocument(documentId: string): Promise<void> {
   await db.query('DELETE FROM documents WHERE id = $1', [documentId]);
 }
 
+async function handleGetDocumentContent(
+  documentId: string,
+): Promise<KnowledgeDocumentContent | null> {
+  const db = await ensureDb();
+
+  const docRes = await db.query<{
+    id: string;
+    title: string;
+    filename: string;
+    mime_type: string;
+    size_bytes: number | string | bigint;
+    status: KnowledgeDocument['status'];
+    error_message: string | null;
+    parent_count: number;
+    chunk_count: number;
+    created_at: number | string | bigint;
+    updated_at: number | string | bigint;
+  }>(GET_DOCUMENT_BY_ID_SQL, [documentId]);
+
+  const row = docRes.rows[0];
+  if (!row) {
+    return null;
+  }
+
+  const document: KnowledgeDocument = {
+    id: row.id,
+    title: row.title,
+    filename: row.filename,
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    status: row.status,
+    errorMessage: row.error_message,
+    parentCount: Number(row.parent_count),
+    chunkCount: Number(row.chunk_count),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+
+  if (document.status !== 'ready') {
+    return { document, sections: [] };
+  }
+
+  const secRes = await db.query<{
+    id: string;
+    document_id: string;
+    heading_path: string;
+    page_start: number;
+    page_end: number;
+    content: string;
+    token_count: number;
+    section_order: number;
+  }>(GET_DOCUMENT_PARENT_SECTIONS_SQL, [documentId]);
+
+  const sections: ParentSectionInput[] = secRes.rows.map((sec) => ({
+    id: sec.id,
+    documentId: sec.document_id,
+    headingPath: sec.heading_path,
+    pageStart: Number(sec.page_start),
+    pageEnd: Number(sec.page_end),
+    content: sec.content,
+    tokenCount: Number(sec.token_count),
+    sectionOrder: Number(sec.section_order),
+  }));
+
+  return { document, sections };
+}
+
 async function handleCountReadyDocuments(): Promise<number> {
   const db = await ensureDb();
   const res = await db.query<{ count: number | string }>(
@@ -308,6 +379,9 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
         break;
       case 'listDocuments':
         result = await handleListDocuments(req.payload);
+        break;
+      case 'getDocumentContent':
+        result = await handleGetDocumentContent(req.payload.documentId);
         break;
       case 'deleteDocument':
         await handleDeleteDocument(req.payload.documentId);

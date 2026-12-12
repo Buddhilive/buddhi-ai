@@ -18,6 +18,7 @@ export {
   LkMessageInlineCitation,
   LkMessageResponse,
   LkMessageToolbar,
+  resolveSourceHref,
   type LkMessageBranchContext,
   type MessageAlign,
   type MessageCitationSource,

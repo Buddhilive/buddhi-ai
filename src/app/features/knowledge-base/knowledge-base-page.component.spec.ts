@@ -39,6 +39,7 @@ describe('KnowledgeBasePageComponent', () => {
     validateBatch: ReturnType<typeof vi.fn>;
     ingestFiles: ReturnType<typeof vi.fn>;
     listDocuments: ReturnType<typeof vi.fn>;
+    getDocumentContent: ReturnType<typeof vi.fn>;
     deleteDocument: ReturnType<typeof vi.fn>;
     clearCompletedJob: ReturnType<typeof vi.fn>;
   };
@@ -63,6 +64,34 @@ describe('KnowledgeBasePageComponent', () => {
         page,
         pageSize: 10,
       })),
+      getDocumentContent: vi.fn(async (docId: string) => {
+        if (docId !== 'd1') return null;
+        return {
+          document: makeDoc('d1', 'Physics 101'),
+          sections: [
+            {
+              id: 's1',
+              documentId: 'd1',
+              headingPath: 'Chapter 1 > Mechanics',
+              pageStart: 1,
+              pageEnd: 5,
+              content: 'Newtonian mechanics overview.',
+              tokenCount: 12,
+              sectionOrder: 0,
+            },
+            {
+              id: 's2',
+              documentId: 'd1',
+              headingPath: 'Chapter 3 > Thermodynamics',
+              pageStart: 10,
+              pageEnd: 14,
+              content: '## Laws\n\n**Entropy** in a closed system.\n\n- Second law',
+              tokenCount: 15,
+              sectionOrder: 1,
+            },
+          ],
+        };
+      }),
       deleteDocument: vi.fn(async () => true),
       clearCompletedJob: vi.fn(() => jobStateSig.set(null)),
     };
@@ -133,5 +162,54 @@ describe('KnowledgeBasePageComponent', () => {
     fixture.detectChanges();
     await component.confirmDelete();
     expect(kbMock.deleteDocument).toHaveBeenCalledWith('d1');
+  });
+
+  it('opens document viewer from list, highlights cited section on queryParams, and handles missing documents', async () => {
+    const { Router } = await import('@angular/router');
+    const router = TestBed.inject(Router);
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    component.onTabChange('documents');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const openBtn = fixture.nativeElement.querySelector(
+      'button[aria-label="Open Physics 101"]',
+    ) as HTMLButtonElement | null;
+    expect(openBtn).toBeTruthy();
+
+    await router.navigate([], {
+      queryParams: {
+        doc: 'd1',
+        page: '12',
+        section: 'Chapter 3 > Thermodynamics',
+      },
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(kbMock.getDocumentContent).toHaveBeenCalledWith('d1', { silent: true });
+    expect(component.activeTab()).toBe('documents');
+    expect(fixture.nativeElement.textContent).toContain('Entropy in a closed system.');
+    const highlighted = fixture.nativeElement.querySelector('[aria-current="location"]') as HTMLElement | null;
+    expect(highlighted?.id).toBe('kb-section-s2');
+    expect(highlighted?.querySelector('h2')?.textContent).toContain('Laws');
+    expect(highlighted?.querySelector('strong')?.textContent).toBe('Entropy');
+    expect(highlighted?.querySelector('li')?.textContent).toContain('Second law');
+    expect(highlighted?.textContent).not.toContain('**Entropy**');
+    expect(scrollSpy).toHaveBeenCalled();
+
+    await router.navigate([], { queryParams: { doc: 'missing-id' } });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const alertEl = fixture.nativeElement.querySelector('[role="alert"]');
+    expect(alertEl?.textContent).toContain('Document not found');
+
+    component.closeDocumentViewer();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(component.activeDocId()).toBeNull();
   });
 });

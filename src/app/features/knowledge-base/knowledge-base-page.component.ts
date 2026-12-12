@@ -1,6 +1,10 @@
 import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   LucideAlertCircle,
+  LucideArrowLeft,
+  LucideBookOpen,
   LucideCheckCircle2,
   LucideDatabase,
   LucideFileText,
@@ -31,6 +35,7 @@ import {
 } from '../../components/ui/card';
 import { LkIcon } from '../../components/ui/icon/icon';
 import { LkInput } from '../../components/ui/input';
+import { LkMessageResponse } from '../../components/ui/message';
 import {
   LkPagination,
   LkPaginationContent,
@@ -45,8 +50,15 @@ import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service'
 import type {
   IngestionStage,
   KnowledgeDocument,
+  ParentSectionInput,
 } from '../../services/rag/knowledge-base.types';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
+import {
+  LkTooltip,
+  LkTooltipContent,
+  LkTooltipProvider,
+  LkTooltipTrigger,
+} from '../../components/ui/tooltip';
 
 const PAGE_SIZE = 10;
 
@@ -82,6 +94,7 @@ function formatBytes(bytes: number): string {
     LkCardContent,
     LkIcon,
     LkInput,
+    LkMessageResponse,
     LkPagination,
     LkPaginationContent,
     LkPaginationItem,
@@ -93,6 +106,11 @@ function formatBytes(bytes: number): string {
     LkTabsList,
     LkTabsTrigger,
     LkTabsContent,
+    LkTooltip,
+    LkTooltipProvider,
+    LkTooltipTrigger,
+    LkTooltipContent,
+    RouterLink,
   ],
   host: {
     class: 'flex h-full min-h-0 flex-col bg-background text-foreground',
@@ -278,6 +296,103 @@ function formatBytes(bytes: number): string {
 
           <!-- Tab 2: Documents Table -->
           <lk-tabs-content value="documents" class="mt-4 space-y-4">
+            <div class="sr-only" role="status" aria-live="polite">
+              {{ viewerAnnouncement() }}
+            </div>
+
+            @if (activeDocId()) {
+              <div class="space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+                  <button
+                    id="kb-viewer-back"
+                    lkButton
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    (click)="closeDocumentViewer()"
+                  >
+                    <lk-icon [icon]="ArrowLeftIcon" class="size-4" aria-hidden="true" />
+                    Back to Documents
+                  </button>
+
+                  @if (viewerDocument(); as doc) {
+                    <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span>{{ doc.filename }}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{{ formatSize(doc.sizeBytes) }}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{{ viewerSections().length }} sections</span>
+                    </div>
+                  }
+                </div>
+
+                @if (isLoadingViewer()) {
+                  <div class="flex items-center gap-2 rounded-lg border border-border p-8 text-sm text-muted-foreground">
+                    <lk-icon [icon]="Loader2Icon" class="size-4 animate-spin" aria-hidden="true" />
+                    <span>Loading document sections...</span>
+                  </div>
+                } @else if (viewerError(); as err) {
+                  <lk-alert variant="destructive" role="alert">
+                    <lk-icon [icon]="AlertCircleIcon" class="size-4" aria-hidden="true" />
+                    <lk-alert-title>Unable to open document</lk-alert-title>
+                    <lk-alert-description>{{ err }}</lk-alert-description>
+                  </lk-alert>
+                } @else if (viewerDocument(); as doc) {
+                  <div class="space-y-4">
+                    <div class="space-y-1">
+                      <h2
+                        id="kb-viewer-heading"
+                        tabindex="-1"
+                        class="text-xl font-semibold tracking-tight focus:outline-none"
+                      >
+                        {{ doc.title }}
+                      </h2>
+                      @if (viewerNote(); as note) {
+                        <p class="text-xs text-muted-foreground">{{ note }}</p>
+                      }
+                    </div>
+
+                    @if (viewerSections().length === 0) {
+                      <div class="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+                        No parsed sections are stored for this document.
+                      </div>
+                    } @else {
+                      <div class="space-y-4">
+                        @for (section of viewerSections(); track section.id) {
+                          <article
+                            [id]="'kb-section-' + section.id"
+                            tabindex="-1"
+                            [attr.aria-current]="highlightedSectionId() === section.id ? 'location' : null"
+                            [class]="
+                              highlightedSectionId() === section.id
+                                ? 'rounded-lg border border-primary bg-primary/5 p-5 ring-2 ring-primary/40 focus:outline-none'
+                                : 'rounded-lg border border-border bg-card p-5 focus:outline-none'
+                            "
+                          >
+                            <header class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+                              <h3 class="text-sm font-semibold text-foreground">
+                                {{ section.headingPath || 'Section ' + (section.sectionOrder + 1) }}
+                              </h3>
+                              <lk-badge variant="secondary">
+                                {{
+                                  section.pageStart === section.pageEnd
+                                    ? 'p. ' + section.pageStart
+                                    : 'pp. ' + section.pageStart + '–' + section.pageEnd
+                                }}
+                              </lk-badge>
+                            </header>
+                            <lk-message-response
+                              class="text-foreground/90"
+                              [content]="section.content"
+                            />
+                          </article>
+                        }
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+            } @else {
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div class="relative w-full max-w-sm">
                 <label for="kb-doc-search" class="sr-only">Search uploaded documents</label>
@@ -345,7 +460,18 @@ function formatBytes(bytes: number): string {
                     @for (doc of documents(); track doc.id) {
                       <tr class="hover:bg-muted/30">
                         <td class="px-4 py-3">
-                          <div class="font-medium text-foreground">{{ doc.title }}</div>
+                          @if (doc.status === 'ready') {
+                            <a
+                              [routerLink]="[]"
+                              [queryParams]="{ doc: doc.id }"
+                              class="rounded-sm font-medium text-foreground hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              (click)="rememberViewerTrigger($event)"
+                            >
+                              {{ doc.title }}
+                            </a>
+                          } @else {
+                            <div class="font-medium text-foreground">{{ doc.title }}</div>
+                          }
                           <div class="text-xs text-muted-foreground">{{ doc.filename }}</div>
                         </td>
                         <td class="px-4 py-3 text-muted-foreground">
@@ -360,16 +486,40 @@ function formatBytes(bytes: number): string {
                           </lk-badge>
                         </td>
                         <td class="px-4 py-3 text-right">
-                          <button
-                            lkButton
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            [attr.aria-label]="'Delete ' + doc.title"
-                            (click)="requestDelete(doc, $event)"
-                          >
-                            <lk-icon [icon]="Trash2Icon" class="size-4 text-destructive" aria-hidden="true" />
-                          </button>
+                          <div class="inline-flex items-center justify-end gap-1">
+                          <lk-tooltip-provider [delayDuration]="150">
+                            @if (doc.status === 'ready') {
+                            <lk-tooltip>
+                              <button
+                                lkButton
+                                lkTooltipTrigger
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                [attr.aria-label]="'Open ' + doc.title"
+                                (click)="openDocumentFromList(doc, $event)"
+                              >
+                                <lk-icon [icon]="BookOpenIcon" class="size-4" aria-hidden="true" />
+                              </button>
+                              <lk-tooltip-content>Open Document</lk-tooltip-content>
+                            </lk-tooltip>
+                            }
+                            <lk-tooltip>
+                              <button
+                                lkButton
+                                lkTooltipTrigger
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                [attr.aria-label]="'Delete ' + doc.title"
+                                (click)="requestDelete(doc, $event)"
+                              >
+                                <lk-icon [icon]="Trash2Icon" class="size-4 text-destructive" aria-hidden="true" />
+                              </button>
+                              <lk-tooltip-content>Delete</lk-tooltip-content>
+                            </lk-tooltip>
+                            </lk-tooltip-provider>
+                          </div>
                         </td>
                       </tr>
                     }
@@ -412,6 +562,7 @@ function formatBytes(bytes: number): string {
                 </lk-pagination>
               }
             }
+            }
           </lk-tabs-content>
         </lk-tabs>
       </div>
@@ -446,6 +597,8 @@ function formatBytes(bytes: number): string {
 export class KnowledgeBasePageComponent implements OnInit {
   protected readonly kb = inject(KnowledgeBaseService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
 
   readonly activeTab = signal<'upload' | 'documents'>('upload');
   readonly isDragOver = signal<boolean>(false);
@@ -458,8 +611,19 @@ export class KnowledgeBasePageComponent implements OnInit {
   readonly isLoadingDocs = signal<boolean>(false);
   readonly pendingDeleteDoc = signal<KnowledgeDocument | null>(null);
 
+  readonly activeDocId = signal<string | null>(null);
+  readonly viewerDocument = signal<KnowledgeDocument | null>(null);
+  readonly viewerSections = signal<readonly ParentSectionInput[]>([]);
+  readonly isLoadingViewer = signal<boolean>(false);
+  readonly viewerError = signal<string | null>(null);
+  readonly viewerNote = signal<string | null>(null);
+  readonly highlightedSectionId = signal<string | null>(null);
+  readonly viewerAnnouncement = signal<string>('');
+
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDeleteTriggerEl: HTMLElement | null = null;
+  private lastViewerTriggerEl: HTMLElement | null = null;
+  private viewerRequestSeq = 0;
 
   readonly totalPages = computed(() => Math.max(1, Math.ceil(this.totalCount() / PAGE_SIZE)));
   readonly pageNumbers = computed(() =>
@@ -475,6 +639,8 @@ export class KnowledgeBasePageComponent implements OnInit {
   });
 
   protected readonly AlertCircleIcon = LucideAlertCircle;
+  protected readonly ArrowLeftIcon = LucideArrowLeft;
+  protected readonly BookOpenIcon = LucideBookOpen;
   protected readonly CheckCircle2Icon = LucideCheckCircle2;
   protected readonly DatabaseIcon = LucideDatabase;
   protected readonly FileTextIcon = LucideFileText;
@@ -491,6 +657,177 @@ export class KnowledgeBasePageComponent implements OnInit {
 
   ngOnInit(): void {
     void this.loadDocuments();
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const docId = params.get('doc')?.trim() ?? '';
+        const queryFilter = params.get('q')?.trim() ?? '';
+        const pageRaw = params.get('page');
+        const parsedPage = pageRaw ? Number.parseInt(pageRaw, 10) : NaN;
+        const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : null;
+        const section = params.get('section')?.trim() || null;
+
+        if (docId) {
+          this.activeTab.set('documents');
+          void this.openDocumentViewer(docId, { page, section });
+        } else if (queryFilter) {
+          this.clearViewerState();
+          this.activeTab.set('documents');
+          this.searchQuery.set(queryFilter);
+          this.currentPage.set(1);
+          void this.loadDocuments();
+        } else {
+          this.clearViewerState();
+        }
+      });
+  }
+
+  rememberViewerTrigger(event: Event): void {
+    this.lastViewerTriggerEl = (event.currentTarget as HTMLElement | null) ?? null;
+  }
+
+  openDocumentFromList(doc: KnowledgeDocument, event?: Event): void {
+    this.lastViewerTriggerEl = (event?.currentTarget as HTMLElement | null) ?? null;
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { doc: doc.id },
+    });
+  }
+
+  closeDocumentViewer(): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: {},
+    });
+    this.restoreViewerFocus();
+  }
+
+  private clearViewerState(): void {
+    this.viewerRequestSeq += 1;
+    this.activeDocId.set(null);
+    this.viewerDocument.set(null);
+    this.viewerSections.set([]);
+    this.isLoadingViewer.set(false);
+    this.viewerError.set(null);
+    this.viewerNote.set(null);
+    this.highlightedSectionId.set(null);
+    this.viewerAnnouncement.set('');
+  }
+
+  private async openDocumentViewer(
+    docId: string,
+    target: { readonly page: number | null; readonly section: string | null },
+  ): Promise<void> {
+    const seq = ++this.viewerRequestSeq;
+    this.activeDocId.set(docId);
+    this.isLoadingViewer.set(true);
+    this.viewerError.set(null);
+    this.viewerNote.set(null);
+    this.highlightedSectionId.set(null);
+
+    try {
+      const content = await this.kb.getDocumentContent(docId, { silent: true });
+      if (seq !== this.viewerRequestSeq) return;
+
+      if (!content) {
+        this.viewerDocument.set(null);
+        this.viewerSections.set([]);
+        this.viewerError.set(
+          'Document not found. It may have been deleted or is not ready in your local Knowledge Base.',
+        );
+        this.viewerAnnouncement.set('Document not found.');
+        return;
+      }
+
+      this.viewerDocument.set(content.document);
+      this.viewerSections.set(content.sections);
+
+      const matched = this.findMatchingSection(content.sections, target.page, target.section);
+      if (matched) {
+        this.highlightedSectionId.set(matched.id);
+        this.viewerAnnouncement.set(
+          `Opened ${content.document.title}, scrolled to ${matched.headingPath || `page ${matched.pageStart}`}.`,
+        );
+        this.isLoadingViewer.set(false);
+        this.scrollToSection(matched.id);
+      } else {
+        if (target.page !== null || target.section !== null) {
+          this.viewerNote.set('Cited section not found; showing start of document.');
+        }
+        this.viewerAnnouncement.set(`Opened ${content.document.title}.`);
+        this.isLoadingViewer.set(false);
+        setTimeout(() => {
+          if (typeof document !== 'undefined') {
+            document.getElementById('kb-viewer-heading')?.focus();
+          }
+        }, 0);
+      }
+    } catch (error) {
+      if (seq !== this.viewerRequestSeq) return;
+      console.error('[KnowledgeBasePageComponent] Failed to open document:', error);
+      this.viewerDocument.set(null);
+      this.viewerSections.set([]);
+      this.viewerError.set('Failed to load document sections from the local Knowledge Base.');
+      this.viewerAnnouncement.set('Failed to load document.');
+    } finally {
+      if (seq === this.viewerRequestSeq) {
+        this.isLoadingViewer.set(false);
+      }
+    }
+  }
+
+  private findMatchingSection(
+    sections: readonly ParentSectionInput[],
+    page: number | null,
+    sectionTitle: string | null,
+  ): ParentSectionInput | null {
+    if (!sections.length) return null;
+    const normalizedTitle = sectionTitle?.trim().toLowerCase() ?? '';
+
+    if (normalizedTitle && page !== null) {
+      const exactBoth = sections.find(
+        (s) =>
+          s.headingPath.trim().toLowerCase() === normalizedTitle &&
+          s.pageStart <= page &&
+          page <= s.pageEnd,
+      );
+      if (exactBoth) return exactBoth;
+    }
+
+    if (normalizedTitle) {
+      const byTitle = sections.find(
+        (s) => s.headingPath.trim().toLowerCase() === normalizedTitle,
+      );
+      if (byTitle) return byTitle;
+    }
+
+    if (page !== null) {
+      const byPage = sections.find((s) => s.pageStart <= page && page <= s.pageEnd);
+      if (byPage) return byPage;
+    }
+
+    return null;
+  }
+
+  private scrollToSection(sectionId: string): void {
+    setTimeout(() => {
+      if (typeof document === 'undefined') return;
+      const el = document.getElementById(`kb-section-${sectionId}`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.focus({ preventScroll: true });
+    }, 0);
+  }
+
+  private restoreViewerFocus(): void {
+    queueMicrotask(() => {
+      if (this.lastViewerTriggerEl?.isConnected) {
+        this.lastViewerTriggerEl.focus();
+      } else if (typeof document !== 'undefined') {
+        document.getElementById('kb-doc-search')?.focus();
+      }
+      this.lastViewerTriggerEl = null;
+    });
   }
 
   onTabChange(tab: string): void {

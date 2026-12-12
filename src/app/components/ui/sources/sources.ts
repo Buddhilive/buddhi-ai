@@ -1,6 +1,7 @@
 import { booleanAttribute, Component, computed, inject, input, model } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { LucideBook, LucideChevronDown, LucideExternalLink } from '@lucide/angular';
-import { isSafeUrl } from '../../../services/ai-markdown.service';
+import { isSafeUrl, parseInternalRoute } from '../../../services/ai-markdown.service';
 import { cn } from '../../../lib/utils/cn';
 import { LK_COLLAPSIBLE, LkCollapsibleContent } from '../collapsible';
 
@@ -79,13 +80,25 @@ export class LkSourcesContent {
 
 @Component({
   selector: 'lk-source',
-  imports: [LucideBook, LucideExternalLink],
+  imports: [LucideBook, LucideExternalLink, RouterLink],
   host: {
     'data-slot': 'source',
     class: 'block',
   },
   template: `
-    @if (safeHref(); as url) {
+    @if (internalRoute(); as nav) {
+      <a
+        [routerLink]="nav.path"
+        [queryParams]="nav.queryParams"
+        [fragment]="nav.fragment"
+        [class]="linkClass()"
+      >
+        <ng-content>
+          <svg lucideBook class="size-4 shrink-0" aria-hidden="true" />
+          <span class="font-medium">{{ title() || safeHref() }}</span>
+        </ng-content>
+      </a>
+    } @else if (externalHref(); as url) {
       <a
         [href]="url"
         target="_blank"
@@ -109,7 +122,6 @@ export class LkSourcesContent {
   `,
 })
 export class LkSource {
-
   readonly href = input<string>('');
   readonly title = input<string>('');
   readonly class = input<string>('');
@@ -119,7 +131,20 @@ export class LkSource {
     return h && isSafeUrl(h) ? h : null;
   });
 
+  protected readonly internalRoute = computed(() => parseInternalRoute(this.href()));
+
+  protected readonly externalHref = computed(() => {
+    const h = this.safeHref();
+    if (!h || h.startsWith('/') || h.startsWith('#')) {
+      return null;
+    }
+    return h;
+  });
+
   protected readonly linkClass = computed(() =>
-    cn('inline-flex items-center gap-2 text-xs text-primary hover:underline', this.class()),
+    cn(
+      'inline-flex items-center gap-2 rounded-sm text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+      this.class(),
+    ),
   );
 }

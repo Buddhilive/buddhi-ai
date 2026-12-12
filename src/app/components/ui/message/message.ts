@@ -168,6 +168,7 @@ export class LkMessageFooter {
 export interface MessageCitationSource {
   readonly title: string;
   readonly href: string;
+  readonly documentId?: string;
   readonly citationIndex?: number;
   readonly sectionTitle?: string;
   readonly pageNumber?: number;
@@ -305,6 +306,33 @@ export function formatCitationSnippetMarkdown(snippet: string): string {
 }
 
 /**
+ * Resolves a clickable href/route for a citation source, falling back to
+ * `/app/knowledge-base` query params for legacy `#citation-N` entries.
+ */
+export function resolveSourceHref(source: MessageCitationSource): string {
+  const raw = source.href?.trim() ?? '';
+  if (raw && !raw.startsWith('#')) {
+    return raw;
+  }
+  const docId = source.documentId?.trim();
+  const params = new URLSearchParams();
+  if (docId) {
+    params.set('doc', docId);
+  } else if (source.title?.trim()) {
+    params.set('q', source.title.trim());
+  } else {
+    return raw;
+  }
+  if (source.pageNumber != null && Number.isFinite(source.pageNumber) && source.pageNumber > 0) {
+    params.set('page', String(source.pageNumber));
+  }
+  if (source.sectionTitle?.trim()) {
+    params.set('section', source.sectionTitle.trim());
+  }
+  return `/app/knowledge-base?${params.toString()}`;
+}
+
+/**
  * Inline citation badge + hover/click card rendered inside assistant markdown paragraphs.
  */
 @Component({
@@ -350,6 +378,7 @@ export function formatCitationSnippetMarkdown(snippet: string): string {
                 <lk-inline-citation-carousel-item>
                   <lk-inline-citation-source
                     [title]="source.title"
+                    [url]="sourceHref(source)"
                     [description]="formatCitationMeta(source)"
                   />
                   @if (source.snippet) {
@@ -383,6 +412,10 @@ export class LkMessageInlineCitation {
     if (!normalized) return '';
     const html = this.markdown.renderMarkdownSync(normalized, false);
     return this.sanitizer.bypassSecurityTrustHtml(html);
+  }
+
+  protected sourceHref(source: MessageCitationSource): string {
+    return resolveSourceHref(source);
   }
 
   protected formatCitationMeta(source: MessageCitationSource): string {

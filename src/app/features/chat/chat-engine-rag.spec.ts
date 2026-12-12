@@ -97,8 +97,10 @@ describe('ChatEngineProvider (RAG Grounding & Citations)', () => {
     expect(branch.sources).toHaveLength(1);
     expect(branch.sources[0]).toMatchObject({
       title: 'Physics 101',
+      documentId: 'doc-1',
       sectionTitle: 'Chapter 3 > Thermodynamics',
       pageNumber: 12,
+      href: '/app/knowledge-base?doc=doc-1&page=12&section=Chapter+3+%3E+Thermodynamics',
     });
   });
 

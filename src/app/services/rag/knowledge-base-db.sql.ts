@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS parent_sections (
 CREATE INDEX IF NOT EXISTS idx_parent_sections_document_id
   ON parent_sections (document_id);
 
+CREATE INDEX IF NOT EXISTS idx_parent_sections_document_id_order
+  ON parent_sections (document_id, section_order ASC, id ASC);
+
 CREATE TABLE IF NOT EXISTS chunks (
   id          TEXT PRIMARY KEY,
   document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -172,6 +175,38 @@ WHERE (
 )
 ORDER BY created_at DESC, id ASC
 LIMIT $2 OFFSET $3;
+`;
+
+export const GET_DOCUMENT_BY_ID_SQL = `
+SELECT
+  id,
+  title,
+  filename,
+  mime_type,
+  size_bytes,
+  status,
+  error_message,
+  parent_count,
+  chunk_count,
+  created_at,
+  updated_at
+FROM documents
+WHERE id = $1;
+`;
+
+export const GET_DOCUMENT_PARENT_SECTIONS_SQL = `
+SELECT
+  id,
+  document_id,
+  heading_path,
+  page_start,
+  page_end,
+  content,
+  token_count,
+  section_order
+FROM parent_sections
+WHERE document_id = $1
+ORDER BY section_order ASC, id ASC;
 `;
 
 export function escapeKbLikePattern(term: string): string {

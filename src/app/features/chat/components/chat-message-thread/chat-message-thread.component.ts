@@ -46,6 +46,7 @@ import {
   LkMessageHeader,
   LkMessageResponse,
   LkMessageToolbar,
+  resolveSourceHref,
 } from '../../../../components/ui/message';
 import { LkMessageScrollerItem } from '../../../../components/ui/message-scroller';
 import {
@@ -376,9 +377,9 @@ import type {
                               <lk-sources class="mb-3">
                                 <lk-sources-trigger [count]="branch.sources.length" />
                                 <lk-sources-content>
-                                  @for (source of branch.sources; track source.href) {
+                                  @for (source of branch.sources; track source.citationIndex ?? source.href) {
                                     <lk-source
-                                      [href]="source.href"
+                                      [href]="sourceHref(source)"
                                       [title]="
                                         source.pageNumber
                                           ? source.title + ' — ' + (source.sectionTitle || 'Section') + ' (p. ' + source.pageNumber + ')'
@@ -475,6 +476,10 @@ export class ChatMessageThreadComponent {
 
   protected isSafeUrl(url: string | undefined): boolean {
     return isSafeAttachmentUrl(url);
+  }
+
+  protected sourceHref(source: Parameters<typeof resolveSourceHref>[0]): string {
+    return resolveSourceHref(source);
   }
 
   protected formatAttachmentDescription(bytes: number, durationSeconds?: number): string {
