@@ -34,11 +34,11 @@ Open `http://localhost:3000/` in your browser.
 - Production build: `pnpm run build`
 - Unit tests (Vitest): `pnpm test --watch=false`
 
-## Deployment
+> See [`package.json`](./package.json) for all available scripts.
 
-Pushing a version tag matching `v*` on the `main` branch triggers [`.github/workflows/deploy-pages.yml`](../.github/workflows/deploy-pages.yml) to build `buddhi-ai` and deploy it to [`https://ai.buddhilive.com/`](https://ai.buddhilive.com/).
+## Documentation
 
-See [`package.json`](./package.json) for all available scripts.
+View related documentation and guides at [`https://www.buddhilive.com/docs/`](https://www.buddhilive.com/docs/).
 
 ## Community & License
 
