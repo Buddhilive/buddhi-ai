@@ -1,0 +1,408 @@
+/// <reference lib="webworker" />
+
+import { PGlite } from '@electric-sql/pglite';
+import { vector } from '@electric-sql/pglite-pgvector';
+import initEdgeParse, { convert, convert_to_string, init as initPanicHook } from 'edgeparse-wasm';
+import {
+  escapeKbLikePattern,
+  GET_DOCUMENT_BY_ID_SQL,
+  GET_DOCUMENT_PARENT_SECTIONS_SQL,
+  HYBRID_SEARCH_RRF_SQL,
+  KB_DB_DATA_DIR,
+  KB_SCHEMA_SQL,
+  LIST_DOCUMENTS_SQL,
+  serializeVectorLiteral,
+} from './knowledge-base-db.sql';
+import type {
+  DocumentListPage,
+  HybridSearchPayload,
+  KbWorkerRequest,
+  KbWorkerResponse,
+  KnowledgeDocument,
+  KnowledgeDocumentContent,
+  ListDocumentsPayload,
+  ParentSectionInput,
+  ParseAndChunkPayload,
+  ParseAndChunkResult,
+  PersistDocumentPayload,
+  RetrievedContext,
+} from './knowledge-base.types';
+import {
+  buildParentAndChildChunks,
+  parseEdgeParseJsonToBlocks,
+  parseMarkdownToBlocks,
+} from './rag-chunker.utils';
+
+let dbPromise: Promise<PGlite> | null = null;
+let edgeParseReady = false;
+
+async function ensureDb(): Promise<PGlite> {
+  if (!dbPromise) {
+    dbPromise = (async () => {
+      const db = await PGlite.create(KB_DB_DATA_DIR, {
+        extensions: { vector },
+      });
+      await db.exec(KB_SCHEMA_SQL);
+      return db;
+    })();
+  }
+  return dbPromise;
+}
+
+async function ensureEdgeParse(): Promise<void> {
+  if (edgeParseReady) return;
+  await initEdgeParse();
+  initPanicHook();
+  edgeParseReady = true;
+}
+
+function isPdfFile(filename: string, mimeType: string): boolean {
+  return mimeType.toLowerCase() === 'application/pdf' || filename.toLowerCase().endsWith('.pdf');
+}
+
+async function handleParseAndChunk(payload: ParseAndChunkPayload): Promise<ParseAndChunkResult> {
+  const { documentId, title, filename, mimeType, sizeBytes, bytes } = payload;
+
+  let blocks;
+  if (isPdfFile(filename, mimeType)) {
+    await ensureEdgeParse();
+    const uint8 = new Uint8Array(bytes);
+    const parsedJson = convert(uint8, 'json', 'all', 'auto', 'default');
+    blocks = parseEdgeParseJsonToBlocks(parsedJson);
+
+    if (blocks.length === 0) {
+      const shape =
+        parsedJson && typeof parsedJson === 'object'
+          ? Array.isArray(parsedJson)
+            ? `array(${parsedJson.length})`
+            : Object.keys(parsedJson as Record<string, unknown>)
+          : typeof parsedJson;
+      console.warn(
+        `[KnowledgeBaseWorker] EdgeParse JSON yielded 0 blocks for "${filename}" (shape: ${JSON.stringify(shape)}). Falling back to Markdown/text extraction.`,
+      );
+
+      const markdownFallback = convert_to_string(uint8, 'markdown', 'all', 'auto', 'default');
+      blocks = parseMarkdownToBlocks(markdownFallback, 1);
+
+      if (blocks.length === 0) {
+        const textFallback = convert_to_string(uint8, 'text', 'all', 'auto', 'default');
+        blocks = parseMarkdownToBlocks(textFallback, 1);
+      }
+    }
+  } else {
+    const text = new TextDecoder('utf-8').decode(bytes);
+    blocks = parseMarkdownToBlocks(text, 1);
+  }
+
+  const { parents, chunks } = buildParentAndChildChunks({
+    documentId,
+    title,
+    blocks,
+  });
+
+  if (parents.length === 0 || chunks.length === 0) {
+    throw new Error(
+      `No extractable text found in "${filename}". If this is a scanned PDF without a text layer, please run OCR first.`,
+    );
+  }
+
+  return {
+    document: {
+      id: documentId,
+      title,
+      filename,
+      mimeType,
+      sizeBytes,
+      parentCount: parents.length,
+      chunkCount: chunks.length,
+    },
+    parents,
+    chunks,
+  };
+}
+
+async function handlePersistDocument(payload: PersistDocumentPayload): Promise<KnowledgeDocument> {
+  const db = await ensureDb();
+  const { document, parents, chunks } = payload;
+
+  await db.transaction(async (tx) => {
+    await tx.query(
+      `INSERT INTO documents (
+        id, title, filename, mime_type, size_bytes, status, error_message,
+        parent_count, chunk_count, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        document.id,
+        document.title,
+        document.filename,
+        document.mimeType,
+        document.sizeBytes,
+        'ready',
+        null,
+        parents.length,
+        chunks.length,
+        document.createdAt,
+        Date.now(),
+      ],
+    );
+
+    for (const parent of parents) {
+      await tx.query(
+        `INSERT INTO parent_sections (
+          id, document_id, heading_path, page_start, page_end, content, token_count, section_order
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          parent.id,
+          parent.documentId,
+          parent.headingPath,
+          parent.pageStart,
+          parent.pageEnd,
+          parent.content,
+          parent.tokenCount,
+          parent.sectionOrder,
+        ],
+      );
+    }
+
+    for (const chunk of chunks) {
+      await tx.query(
+        `INSERT INTO chunks (
+          id, document_id, parent_id, breadcrumb, content, page_number, bbox, embedding
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::vector)`,
+        [
+          chunk.id,
+          chunk.documentId,
+          chunk.parentId,
+          chunk.breadcrumb,
+          chunk.content,
+          chunk.pageNumber,
+          chunk.bbox ? JSON.stringify(chunk.bbox) : null,
+          serializeVectorLiteral(chunk.embedding),
+        ],
+      );
+    }
+  });
+
+  return {
+    ...document,
+    status: 'ready',
+    errorMessage: null,
+    parentCount: parents.length,
+    chunkCount: chunks.length,
+    updatedAt: Date.now(),
+  };
+}
+
+async function handleHybridSearch(payload: HybridSearchPayload): Promise<readonly RetrievedContext[]> {
+  const trimmed = payload.queryText.trim();
+  if (!trimmed || payload.queryEmbedding.length === 0) {
+    return [];
+  }
+
+  const db = await ensureDb();
+  const vectorLiteral = serializeVectorLiteral(payload.queryEmbedding);
+  const topK = Math.max(1, Math.min(10, payload.topK));
+
+  const res = await db.query<{
+    parent_id: string;
+    document_id: string;
+    document_title: string;
+    filename: string;
+    heading_path: string;
+    page_start: number;
+    page_end: number;
+    page_number: number;
+    parent_content: string;
+    matched_excerpt: string;
+    rrf_score: number;
+  }>(HYBRID_SEARCH_RRF_SQL, [vectorLiteral, trimmed, topK]);
+
+  return res.rows.map((row, idx) => ({
+    citationIndex: idx + 1,
+    parentId: row.parent_id,
+    documentId: row.document_id,
+    documentTitle: row.document_title,
+    filename: row.filename,
+    headingPath: row.heading_path,
+    pageStart: Number(row.page_start ?? 1),
+    pageEnd: Number(row.page_end ?? 1),
+    pageNumber: Number(row.page_number ?? 1),
+    parentContent: row.parent_content,
+    matchedExcerpt: row.matched_excerpt,
+    rrfScore: Number(row.rrf_score ?? 0),
+  }));
+}
+
+async function handleListDocuments(payload: ListDocumentsPayload): Promise<DocumentListPage> {
+  const db = await ensureDb();
+  const pageSize = Math.max(1, payload.pageSize);
+  const page = Math.max(1, payload.page);
+  const offset = (page - 1) * pageSize;
+  const trimmed = payload.query.trim();
+  const pattern = trimmed ? `%${escapeKbLikePattern(trimmed)}%` : '';
+
+  const res = await db.query<{
+    id: string;
+    title: string;
+    filename: string;
+    mime_type: string;
+    size_bytes: number | string | bigint;
+    status: KnowledgeDocument['status'];
+    error_message: string | null;
+    parent_count: number;
+    chunk_count: number;
+    created_at: number | string | bigint;
+    updated_at: number | string | bigint;
+    total_count: number;
+  }>(LIST_DOCUMENTS_SQL, [pattern, pageSize, offset]);
+
+  const totalCount = res.rows.length > 0 ? Number(res.rows[0].total_count) : 0;
+  const documents: KnowledgeDocument[] = res.rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    filename: row.filename,
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    status: row.status,
+    errorMessage: row.error_message,
+    parentCount: Number(row.parent_count),
+    chunkCount: Number(row.chunk_count),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  }));
+
+  return {
+    documents,
+    totalCount,
+    page,
+    pageSize,
+  };
+}
+
+async function handleDeleteDocument(documentId: string): Promise<void> {
+  const db = await ensureDb();
+  await db.query('DELETE FROM documents WHERE id = $1', [documentId]);
+}
+
+async function handleGetDocumentContent(
+  documentId: string,
+): Promise<KnowledgeDocumentContent | null> {
+  const db = await ensureDb();
+
+  const docRes = await db.query<{
+    id: string;
+    title: string;
+    filename: string;
+    mime_type: string;
+    size_bytes: number | string | bigint;
+    status: KnowledgeDocument['status'];
+    error_message: string | null;
+    parent_count: number;
+    chunk_count: number;
+    created_at: number | string | bigint;
+    updated_at: number | string | bigint;
+  }>(GET_DOCUMENT_BY_ID_SQL, [documentId]);
+
+  const row = docRes.rows[0];
+  if (!row) {
+    return null;
+  }
+
+  const document: KnowledgeDocument = {
+    id: row.id,
+    title: row.title,
+    filename: row.filename,
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    status: row.status,
+    errorMessage: row.error_message,
+    parentCount: Number(row.parent_count),
+    chunkCount: Number(row.chunk_count),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+
+  if (document.status !== 'ready') {
+    return { document, sections: [] };
+  }
+
+  const secRes = await db.query<{
+    id: string;
+    document_id: string;
+    heading_path: string;
+    page_start: number;
+    page_end: number;
+    content: string;
+    token_count: number;
+    section_order: number;
+  }>(GET_DOCUMENT_PARENT_SECTIONS_SQL, [documentId]);
+
+  const sections: ParentSectionInput[] = secRes.rows.map((sec) => ({
+    id: sec.id,
+    documentId: sec.document_id,
+    headingPath: sec.heading_path,
+    pageStart: Number(sec.page_start),
+    pageEnd: Number(sec.page_end),
+    content: sec.content,
+    tokenCount: Number(sec.token_count),
+    sectionOrder: Number(sec.section_order),
+  }));
+
+  return { document, sections };
+}
+
+async function handleCountReadyDocuments(): Promise<number> {
+  const db = await ensureDb();
+  const res = await db.query<{ count: number | string }>(
+    "SELECT COUNT(*)::int AS count FROM documents WHERE status = 'ready'",
+  );
+  return Number(res.rows[0]?.count ?? 0);
+}
+
+addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
+  const req = event.data;
+  try {
+    let result: unknown;
+    switch (req.type) {
+      case 'init':
+        await ensureDb();
+        result = true;
+        break;
+      case 'parseAndChunk':
+        result = await handleParseAndChunk(req.payload);
+        break;
+      case 'persistDocument':
+        result = await handlePersistDocument(req.payload);
+        break;
+      case 'hybridSearch':
+        result = await handleHybridSearch(req.payload);
+        break;
+      case 'listDocuments':
+        result = await handleListDocuments(req.payload);
+        break;
+      case 'getDocumentContent':
+        result = await handleGetDocumentContent(req.payload.documentId);
+        break;
+      case 'deleteDocument':
+        await handleDeleteDocument(req.payload.documentId);
+        result = true;
+        break;
+      case 'countReadyDocuments':
+        result = await handleCountReadyDocuments();
+        break;
+    }
+
+    const response: KbWorkerResponse = { id: req.id, ok: true, result };
+    postMessage(response);
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    const code = (error as { name?: string })?.name;
+    const response: KbWorkerResponse = {
+      id: req.id,
+      ok: false,
+      error: err.message,
+      code,
+    };
+    postMessage(response);
+  }
+});
