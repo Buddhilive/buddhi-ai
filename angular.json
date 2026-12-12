@@ -27,6 +27,16 @@
                 "glob": "**/*",
                 "input": "node_modules/@litert-lm/core/wasm",
                 "output": "litert-lm/wasm"
+              },
+              {
+                "glob": "{pglite.data,pglite.wasm,initdb.wasm}",
+                "input": "node_modules/@electric-sql/pglite/dist",
+                "output": "."
+              },
+              {
+                "glob": "vector.tar.gz",
+                "input": "node_modules/@electric-sql/pglite-pgvector/dist",
+                "output": "."
               }
             ],
             "styles": ["src/styles.css"],
