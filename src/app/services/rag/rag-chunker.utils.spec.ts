@@ -136,5 +136,52 @@ describe('rag-chunker.utils', () => {
     expect(res.parents).toEqual([]);
     expect(res.chunks).toEqual([]);
   });
+
+  it('strips NUL bytes (0x00) from EdgeParse JSON, Markdown, and chunk outputs', () => {
+    const edgeParseJson = {
+      pages: [
+        {
+          page_number: 1,
+          elements: [
+            { type: 'h1', text: 'Linear\u0000 Algebra' },
+            { type: 'paragraph', text: 'Eigenvalues\u0000 and\u0000 eigenvectors.' },
+            {
+              type: 'table',
+              rows: [
+                ['Matrix\u0000', 'Trace'],
+                ['A\u0000', 'tr(A)\u0000'],
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const jsonBlocks = parseEdgeParseJsonToBlocks(edgeParseJson);
+    const mdBlocks = parseMarkdownToBlocks('## Vector\u0000 Spaces\n\nBasis\u0000 vectors.');
+    const combined = [...jsonBlocks, ...mdBlocks];
+
+    const { parents, chunks } = buildParentAndChildChunks({
+      documentId: 'ml-math',
+      title: 'ML\u0000 Math',
+      blocks: combined,
+    });
+
+    expect(parents.length).toBeGreaterThan(0);
+    expect(chunks.length).toBeGreaterThan(0);
+
+    for (const parent of parents) {
+      expect(parent.headingPath).not.toContain('\u0000');
+      expect(parent.content).not.toContain('\u0000');
+    }
+    for (const chunk of chunks) {
+      expect(chunk.breadcrumb).not.toContain('\u0000');
+      expect(chunk.content).not.toContain('\u0000');
+    }
+    expect(parents[0].headingPath).toContain('Linear Algebra');
+    expect(parents[0].content).toContain('Eigenvalues and eigenvectors.');
+    expect(parents[0].content).toContain('| Matrix | Trace |');
+    expect(chunks[0].breadcrumb).toContain('[Doc: ML Math >');
+  });
 });
 

@@ -22,6 +22,11 @@ export interface ChunkingResult {
   readonly chunks: readonly ChildChunkInput[];
 }
 
+/** Strip NUL bytes (0x00) that PostgreSQL/PGlite UTF8 TEXT and JSONB columns reject. */
+export function stripNullBytes(text: string): string {
+  return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
 export function estimateTokens(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
@@ -29,8 +34,8 @@ export function estimateTokens(text: string): number {
 }
 
 export function formatBreadcrumb(docTitle: string, headingPath: string): string {
-  const cleanTitle = docTitle.trim() || 'Untitled Document';
-  const cleanHeading = headingPath.trim();
+  const cleanTitle = stripNullBytes(docTitle).trim() || 'Untitled Document';
+  const cleanHeading = stripNullBytes(headingPath).trim();
   return cleanHeading ? `[Doc: ${cleanTitle} > ${cleanHeading}]` : `[Doc: ${cleanTitle}]`;
 }
 
@@ -40,13 +45,13 @@ function tableRowsToMarkdown(rows: unknown): string {
     .filter((row): row is unknown[] => Array.isArray(row))
     .map((row) =>
       row.map((cell) => {
-        if (typeof cell === 'string') return cell.replace(/\|/g, '\\|').trim();
+        if (typeof cell === 'string') return stripNullBytes(cell).replace(/\|/g, '\\|').trim();
         if (cell && typeof cell === 'object' && 'text' in cell) {
-          return String((cell as { text: unknown }).text ?? '')
+          return stripNullBytes(String((cell as { text: unknown }).text ?? ''))
             .replace(/\|/g, '\\|')
             .trim();
         }
-        return String(cell ?? '').replace(/\|/g, '\\|').trim();
+        return stripNullBytes(String(cell ?? '')).replace(/\|/g, '\\|').trim();
       }),
     );
 
@@ -77,8 +82,11 @@ function extractBbox(node: Record<string, unknown>): Record<string, unknown> | n
 function extractNodeText(obj: Record<string, unknown>, preserveInnerSpace = false): string {
   for (const key of ['markdown', 'text', 'content', 'value'] as const) {
     const val = obj[key];
-    if (typeof val === 'string' && val.trim()) {
-      return preserveInnerSpace ? val : val.trim();
+    if (typeof val === 'string') {
+      const cleaned = stripNullBytes(val);
+      if (cleaned.trim()) {
+        return preserveInnerSpace ? cleaned : cleaned.trim();
+      }
     }
     if (Array.isArray(val)) {
       const joined = val
@@ -138,10 +146,8 @@ function pushEdgeParseNode(
   const bbox = extractBbox(obj);
 
   if (rawType === 'table' || Array.isArray(obj['rows'])) {
-    const md =
-      typeof obj['markdown'] === 'string' && obj['markdown'].trim()
-        ? obj['markdown'].trim()
-        : tableRowsToMarkdown(obj['rows']);
+    const rawMd = typeof obj['markdown'] === 'string' ? stripNullBytes(obj['markdown']).trim() : '';
+    const md = rawMd ? rawMd : tableRowsToMarkdown(obj['rows']);
     const fallbackText = extractNodeText(obj);
     const tableText = md || fallbackText;
     if (tableText) {
@@ -278,7 +284,7 @@ export function parseEdgeParseJsonToBlocks(docJson: unknown): StructuredBlock[] 
 }
 
 export function parseMarkdownToBlocks(markdown: string, pageNumber = 1): StructuredBlock[] {
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const lines = stripNullBytes(markdown).replace(/\r\n/g, '\n').split('\n');
   const blocks: StructuredBlock[] = [];
   let i = 0;
 
@@ -431,7 +437,10 @@ export function buildParentAndChildChunks(params: {
     active = null;
   };
 
-  for (const block of blocks) {
+  for (const rawBlock of blocks) {
+    const cleanedText = stripNullBytes(rawBlock.text);
+    if (!cleanedText.trim()) continue;
+    const block = cleanedText === rawBlock.text ? rawBlock : { ...rawBlock, text: cleanedText };
     if (block.kind === 'heading') {
       const level = block.level ?? 1;
       while (headingStack.length > 0 && headingStack[headingStack.length - 1].level >= level) {
