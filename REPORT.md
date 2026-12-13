@@ -7,7 +7,7 @@
 - **Standard version:** 2.5.0
 - **Compliance Status:** CONDITIONAL (automated unit/component checks & static contrast verified; live browser/screen-reader checkpoints pending human QA)
 - **Verification Independence:** fresh-context — *unprimed verification pending final `/verify` pass*
-- **Static gate (`verify-a11y.py`):** PASS (0 code errors on modified files; re-verified 2026-12-12 after PWA build)
+- **Static gate (`verify-a11y.py`):** PASS (0 code errors on modified files; re-verified 2026-12-13 after changelog chip)
 
 ## 1. Technical Verification (Automated & Semantics)
 - [ ] **Axe-Core / Lighthouse:** Requires live browser session; not run in headless environment.

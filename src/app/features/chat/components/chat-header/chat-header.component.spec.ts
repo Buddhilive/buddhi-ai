@@ -17,22 +17,28 @@ class TestHostComponent {}
 
 describe('ChatHeaderComponent', () => {
   let statusSignal: ReturnType<typeof signal<PwaUpdateStatus>>;
+  let showChangelogSignal: ReturnType<typeof signal<boolean>>;
   let pwaUpdateMock: {
     status: Signal<PwaUpdateStatus>;
     version: Signal<string>;
+    showChangelog: Signal<boolean>;
     isEnabled: boolean;
     checkForUpdate: ReturnType<typeof vi.fn>;
     reload: ReturnType<typeof vi.fn>;
+    dismissChangelog: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(async () => {
     statusSignal = signal<PwaUpdateStatus>('idle');
+    showChangelogSignal = signal(false);
     pwaUpdateMock = {
       status: statusSignal.asReadonly(),
       version: signal('1.2.3').asReadonly(),
+      showChangelog: showChangelogSignal.asReadonly(),
       isEnabled: true,
       checkForUpdate: vi.fn().mockResolvedValue(false),
       reload: vi.fn(),
+      dismissChangelog: vi.fn(() => showChangelogSignal.set(false)),
     };
 
     await TestBed.configureTestingModule({
@@ -95,5 +101,50 @@ describe('ChatHeaderComponent', () => {
     expect(chip.textContent).toContain('Update ready');
     chip.click();
     expect(pwaUpdateMock.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders View Changelog chip when showChangelog is true and hides on link or X click', () => {
+    const fixture = TestBed.createComponent(TestHostComponent);
+    fixture.detectChanges();
+
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('[data-slot="changelog-chip"]'),
+    ).toBeNull();
+
+    showChangelogSignal.set(true);
+    fixture.detectChanges();
+
+    const changelogChip = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-slot="changelog-chip"]',
+    );
+    expect(changelogChip).toBeTruthy();
+    expect(changelogChip?.getAttribute('data-variant')).toBe('default');
+
+    const link = changelogChip?.querySelector('a') as HTMLAnchorElement | null;
+    expect(link).toBeTruthy();
+    expect(link?.getAttribute('href')).toBe('https://www.buddhilive.com/changelog/');
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.textContent?.trim()).toBe('View Changelog');
+
+    link?.click();
+    fixture.detectChanges();
+    expect(pwaUpdateMock.dismissChangelog).toHaveBeenCalledTimes(1);
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('[data-slot="changelog-chip"]'),
+    ).toBeNull();
+
+    showChangelogSignal.set(true);
+    fixture.detectChanges();
+
+    const closeBtn = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-slot="changelog-chip"] button[aria-label="Dismiss changelog"]',
+    ) as HTMLButtonElement | null;
+    expect(closeBtn).toBeTruthy();
+    closeBtn?.click();
+    fixture.detectChanges();
+    expect(pwaUpdateMock.dismissChangelog).toHaveBeenCalledTimes(2);
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('[data-slot="changelog-chip"]'),
+    ).toBeNull();
   });
 });

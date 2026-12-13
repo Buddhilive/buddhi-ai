@@ -1,6 +1,6 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { LucideHeart, LucideRefreshCw, LucideTriangleExclamationPoint } from '@lucide/angular';
+import { LucideHeart, LucideRefreshCw, LucideTriangleExclamationPoint, LucideX } from '@lucide/angular';
 import { ModeToggleComponent } from '../../../../components/mode-toggle/mode-toggle.component';
 import { LkBadge, type BadgeVariant } from '../../../../components/ui/badge';
 import {
@@ -23,6 +23,7 @@ import { PwaUpdateService } from '../../../../services/pwa-update.service';
     LucideHeart,
     LucideRefreshCw,
     LucideTriangleExclamationPoint,
+    LucideX,
     ModeToggleComponent,
     LkBadge,
     LkBreadcrumb,
@@ -57,6 +58,32 @@ import { PwaUpdateService } from '../../../../services/pwa-update.service';
         </lk-breadcrumb>
       </div>
       <div class="ml-auto flex shrink-0 items-center gap-1.5">
+        @if (pwaUpdate.showChangelog()) {
+          <div
+            lkBadge
+            variant="default"
+            data-slot="changelog-chip"
+            class="h-7 gap-1 pl-2.5 pr-1 text-xs"
+          >
+            <a
+              href="https://www.buddhilive.com/changelog/"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              (click)="pwaUpdate.dismissChangelog()"
+            >
+              View Changelog
+            </a>
+            <button
+              type="button"
+              aria-label="Dismiss changelog"
+              class="inline-flex size-5 cursor-pointer items-center justify-center rounded-full hover:bg-primary-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              (click)="pwaUpdate.dismissChangelog()"
+            >
+              <svg lucideX class="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        }
         <button
           type="button"
           lkBadge

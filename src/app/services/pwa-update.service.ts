@@ -20,6 +20,8 @@ export interface PwaUpdateInitOptions {
 }
 
 const POLL_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+const LAST_SEEN_VERSION_KEY = 'buddhi_ai_last_seen_version';
+const PENDING_CHANGELOG_KEY = 'buddhi_ai_pending_changelog';
 
 /**
  * Coordinates service worker update polling, user reload prompts, and
@@ -36,9 +38,11 @@ export class PwaUpdateService {
 
   private readonly _status = signal<PwaUpdateStatus>('idle');
   private readonly _version = signal(APP_VERSION);
+  private readonly _showChangelog = signal(false);
 
   readonly status = this._status.asReadonly();
   readonly version = this._version.asReadonly();
+  readonly showChangelog = this._showChangelog.asReadonly();
   readonly isEnabled = this.swUpdate?.isEnabled ?? false;
 
   private initialized = false;
@@ -47,6 +51,8 @@ export class PwaUpdateService {
   init(options?: PwaUpdateInitOptions): void {
     if (this.initialized) return;
     this.initialized = true;
+
+    this.evaluatePostUpdateChangelog();
 
     if (!isPlatformBrowser(this.platformId) || !this.swUpdate?.isEnabled) {
       return;
@@ -119,7 +125,56 @@ export class PwaUpdateService {
   }
 
   reload(): void {
+    if (this._status() === 'ready') {
+      this.writeStorage(PENDING_CHANGELOG_KEY, '1');
+    }
     this.document.location.reload();
+  }
+
+  dismissChangelog(): void {
+    this._showChangelog.set(false);
+    this.writeStorage(LAST_SEEN_VERSION_KEY, this._version());
+    this.removeStorage(PENDING_CHANGELOG_KEY);
+  }
+
+  private evaluatePostUpdateChangelog(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+
+    const pending = this.readStorage(PENDING_CHANGELOG_KEY) === '1';
+    const lastSeen = this.readStorage(LAST_SEEN_VERSION_KEY);
+
+    if (pending || (lastSeen !== null && lastSeen !== this._version())) {
+      this._showChangelog.set(true);
+      return;
+    }
+
+    if (lastSeen === null) {
+      this.writeStorage(LAST_SEEN_VERSION_KEY, this._version());
+    }
+  }
+
+  private readStorage(key: string): string | null {
+    try {
+      return this.document.defaultView?.localStorage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeStorage(key: string, value: string): void {
+    try {
+      this.document.defaultView?.localStorage?.setItem(key, value);
+    } catch {
+      // Ignore storage quota or privacy-mode restrictions.
+    }
+  }
+
+  private removeStorage(key: string): void {
+    try {
+      this.document.defaultView?.localStorage?.removeItem(key);
+    } catch {
+      // Ignore storage quota or privacy-mode restrictions.
+    }
   }
 
   private notifyUpdateReady(): void {

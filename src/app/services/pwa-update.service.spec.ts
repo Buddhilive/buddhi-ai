@@ -21,6 +21,7 @@ describe('PwaUpdateService', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    localStorage.clear();
 
     versionUpdates$ = new Subject<VersionEvent>();
     unrecoverable$ = new Subject<UnrecoverableStateEvent>();
@@ -46,6 +47,7 @@ describe('PwaUpdateService', () => {
           provide: DOCUMENT,
           useValue: {
             location: { reload: reloadSpy },
+            defaultView: window,
           },
         },
       ],
@@ -122,5 +124,54 @@ describe('PwaUpdateService', () => {
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
     expect(swUpdateMock.checkForUpdate).not.toHaveBeenCalled();
     await expect(service.checkForUpdate()).resolves.toBe(false);
+  });
+
+  it('suppresses changelog on first visit and shows it after version change or VERSION_READY reload', () => {
+    const service = TestBed.inject(PwaUpdateService);
+    service.init();
+
+    expect(service.showChangelog()).toBe(false);
+    expect(localStorage.getItem('buddhi_ai_last_seen_version')).toBe(service.version());
+
+    // Simulate reload after VERSION_READY
+    versionUpdates$.next({
+      type: 'VERSION_READY',
+      currentVersion: { hash: 'v1' },
+      latestVersion: { hash: 'v2' },
+    });
+    service.reload();
+    expect(localStorage.getItem('buddhi_ai_pending_changelog')).toBe('1');
+
+    // Simulate fresh boot after reload
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: SwUpdate, useValue: swUpdateMock },
+        { provide: ApplicationRef, useValue: { isStable: isStable$.asObservable() } },
+        { provide: LkToastService, useValue: toastMock },
+        {
+          provide: DOCUMENT,
+          useValue: {
+            location: { reload: reloadSpy },
+            defaultView: window,
+          },
+        },
+      ],
+    });
+    const reloadedService = TestBed.inject(PwaUpdateService);
+    reloadedService.init();
+
+    expect(reloadedService.showChangelog()).toBe(true);
+    reloadedService.dismissChangelog();
+    expect(reloadedService.showChangelog()).toBe(false);
+    expect(localStorage.getItem('buddhi_ai_pending_changelog')).toBeNull();
+  });
+
+  it('shows changelog when stored last_seen_version differs from current version', () => {
+    localStorage.setItem('buddhi_ai_last_seen_version', '0.0.1-old');
+    const service = TestBed.inject(PwaUpdateService);
+    service.init();
+
+    expect(service.showChangelog()).toBe(true);
   });
 });
