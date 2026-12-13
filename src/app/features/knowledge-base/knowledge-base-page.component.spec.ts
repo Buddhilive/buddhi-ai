@@ -160,8 +160,15 @@ describe('KnowledgeBasePageComponent', () => {
 
     component.requestDelete(makeDoc('d1', 'Physics 101'));
     fixture.detectChanges();
-    await component.confirmDelete();
+    const confirmBtn = fixture.nativeElement.querySelector(
+      'button[lkAlertDialogAction]',
+    ) as HTMLButtonElement | null;
+    expect(confirmBtn).toBeTruthy();
+    confirmBtn!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
     expect(kbMock.deleteDocument).toHaveBeenCalledWith('d1');
+    expect(component.pendingDeleteDoc()).toBeNull();
   });
 
   it('opens document viewer from list, highlights cited section on queryParams, and handles missing documents', async () => {

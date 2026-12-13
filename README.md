@@ -1,6 +1,6 @@
 # BuddhiAI Web App
 
-[![Deploy to GitHub Pages](https://github.com/Buddhilive/buddhi-ai/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Buddhilive/buddhi-ai/actions/workflows/deploy-pages.yml)
+[![CI/CD](https://github.com/Buddhilive/buddhi-ai/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Buddhilive/buddhi-ai/actions/workflows/deploy-pages.yml)
 [![Live App](https://img.shields.io/badge/Live-ai.buddhilive.com-d97757?style=flat&logo=googlechrome&logoColor=white)](https://ai.buddhilive.com/)
 [![GitHub tag](https://img.shields.io/github/v/tag/Buddhilive/buddhi-ai?label=version&sort=semver)](https://github.com/Buddhilive/buddhi-ai/tags)
 [![GitHub last commit](https://img.shields.io/github/last-commit/Buddhilive/buddhi-ai)](https://github.com/Buddhilive/buddhi-ai/commits/main)

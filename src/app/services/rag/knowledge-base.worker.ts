@@ -32,7 +32,14 @@ import {
   buildParentAndChildChunks,
   parseEdgeParseJsonToBlocks,
   parseMarkdownToBlocks,
+  stripNullBytes,
 } from './rag-chunker.utils';
+
+function sanitizeBboxJson(bbox: Record<string, unknown> | null | undefined): string | null {
+  if (!bbox) return null;
+  // JSON.stringify escapes NUL bytes as \u0000, which PostgreSQL JSONB also rejects.
+  return JSON.stringify(bbox).replace(/\\u0000/g, '');
+}
 
 let dbPromise: Promise<PGlite> | null = null;
 let edgeParseReady = false;
@@ -134,9 +141,9 @@ async function handlePersistDocument(payload: PersistDocumentPayload): Promise<K
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
         document.id,
-        document.title,
-        document.filename,
-        document.mimeType,
+        stripNullBytes(document.title),
+        stripNullBytes(document.filename),
+        stripNullBytes(document.mimeType),
         document.sizeBytes,
         'ready',
         null,
@@ -155,10 +162,10 @@ async function handlePersistDocument(payload: PersistDocumentPayload): Promise<K
         [
           parent.id,
           parent.documentId,
-          parent.headingPath,
+          stripNullBytes(parent.headingPath),
           parent.pageStart,
           parent.pageEnd,
-          parent.content,
+          stripNullBytes(parent.content),
           parent.tokenCount,
           parent.sectionOrder,
         ],
@@ -174,10 +181,10 @@ async function handlePersistDocument(payload: PersistDocumentPayload): Promise<K
           chunk.id,
           chunk.documentId,
           chunk.parentId,
-          chunk.breadcrumb,
-          chunk.content,
+          stripNullBytes(chunk.breadcrumb),
+          stripNullBytes(chunk.content),
           chunk.pageNumber,
-          chunk.bbox ? JSON.stringify(chunk.bbox) : null,
+          sanitizeBboxJson(chunk.bbox),
           serializeVectorLiteral(chunk.embedding),
         ],
       );
@@ -486,12 +493,12 @@ async function handleRestoreAll(payload: {
          RETURNING id`,
         [
           doc.id,
-          doc.title,
-          doc.filename,
-          doc.mimeType,
+          stripNullBytes(doc.title),
+          stripNullBytes(doc.filename),
+          stripNullBytes(doc.mimeType),
           doc.sizeBytes,
           doc.status,
-          doc.errorMessage,
+          doc.errorMessage ? stripNullBytes(doc.errorMessage) : null,
           doc.parentCount,
           doc.chunkCount,
           doc.createdAt,
@@ -512,10 +519,10 @@ async function handleRestoreAll(payload: {
         [
           parent.id,
           parent.documentId,
-          parent.headingPath,
+          stripNullBytes(parent.headingPath),
           parent.pageStart,
           parent.pageEnd,
-          parent.content,
+          stripNullBytes(parent.content),
           parent.tokenCount,
           parent.sectionOrder,
         ],
@@ -532,10 +539,10 @@ async function handleRestoreAll(payload: {
           chunk.id,
           chunk.documentId,
           chunk.parentId,
-          chunk.breadcrumb,
-          chunk.content,
+          stripNullBytes(chunk.breadcrumb),
+          stripNullBytes(chunk.content),
           chunk.pageNumber,
-          chunk.bbox ? JSON.stringify(chunk.bbox) : null,
+          sanitizeBboxJson(chunk.bbox),
           serializeVectorLiteral(chunk.embedding),
         ],
       );

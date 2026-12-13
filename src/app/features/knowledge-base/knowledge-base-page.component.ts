@@ -583,6 +583,7 @@ function formatBytes(bytes: number): string {
           </button>
           <button
             lkAlertDialogAction
+            preventClose
             type="button"
             variant="destructive"
             (click)="confirmDelete()"

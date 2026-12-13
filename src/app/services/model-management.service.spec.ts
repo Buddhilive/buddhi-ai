@@ -365,4 +365,39 @@ describe('ModelManagementService', () => {
 
     expect(service.models().find((m) => m.id === 'gemini-nano-prompt')?.status).toBe('available');
   });
+
+  it('fetches from local Hugging Face mirror URL while keeping canonical Cache API key', async () => {
+    const { store, cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+    mockStorageEstimate(10_000_000_000, 0);
+
+    const settings = TestBed.inject(SettingsService);
+    await settings.saveHfMirrorUrl('http://127.0.0.1:8080/');
+
+    const payload = new Uint8Array([5, 6, 7, 8]);
+    const fetchSpy = vi.fn(async () => {
+      return new Response(payload, {
+        status: 200,
+        headers: { 'Content-Length': String(payload.byteLength) },
+      });
+    });
+    globalThis.fetch = fetchSpy;
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    await service.downloadModel('litert-embeddinggemma-2-740m');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://127.0.0.1:8080/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm',
+      expect.any(Object),
+    );
+    expect(
+      store.has(
+        'https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm',
+      ),
+    ).toBe(true);
+    expect(service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.status).toBe(
+      'available',
+    );
+  });
 });
