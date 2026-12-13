@@ -1,6 +1,6 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { LucideRefreshCw, LucideTriangleExclamationPoint } from '@lucide/angular';
+import { LucideHeart, LucideRefreshCw, LucideTriangleExclamationPoint } from '@lucide/angular';
 import { ModeToggleComponent } from '../../../../components/mode-toggle/mode-toggle.component';
 import { LkBadge, type BadgeVariant } from '../../../../components/ui/badge';
 import {
@@ -20,6 +20,7 @@ import { PwaUpdateService } from '../../../../services/pwa-update.service';
   selector: 'app-chat-header',
   imports: [
     RouterLink,
+    LucideHeart,
     LucideRefreshCw,
     LucideTriangleExclamationPoint,
     ModeToggleComponent,
@@ -92,6 +93,19 @@ import { PwaUpdateService } from '../../../../services/pwa-update.service';
             {{ versionChipAriaLabel() }}
           }
         </span>
+        <a
+          href="https://github.com/sponsors/Buddhilive"
+          target="_blank"
+          rel="noopener noreferrer"
+          lkBadge
+          variant="outline"
+          aria-label="Sponsor Buddhilive on GitHub"
+          title="Sponsor Buddhilive"
+          class="h-7 shrink-0 gap-1.5 px-2.5 text-xs transition-colors hover:border-primary/50 hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        >
+          <svg lucideHeart class="size-3.5 text-[#c44a21] dark:text-[#f28749]" aria-hidden="true" />
+          <span>Sponsor</span>
+        </a>
         <app-mode-toggle />
       </div>
     </header>

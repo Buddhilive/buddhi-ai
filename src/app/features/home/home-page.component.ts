@@ -1,6 +1,6 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { LucideMoon, LucideSun } from '@lucide/angular';
+import { LucideHeart, LucideMoon, LucideSun } from '@lucide/angular';
 import { LkButton } from '../../components/ui/button';
 import { LkIcon } from '../../components/ui/icon/icon';
 import { ThemeService } from '../../services/theme.service';
@@ -8,7 +8,7 @@ import { LogoParticlesComponent } from './logo-particles.component';
 
 @Component({
   selector: 'app-home-page',
-  imports: [RouterLink, LkButton, LkIcon, LogoParticlesComponent],
+  imports: [RouterLink, LkButton, LkIcon, LucideHeart, LogoParticlesComponent],
   host: {
     class: 'block min-h-dvh w-full bg-background text-foreground selection:bg-primary/25 selection:text-foreground',
   },
@@ -38,6 +38,18 @@ import { LogoParticlesComponent } from './logo-particles.component';
         </a>
 
         <div class="flex items-center gap-2">
+          <a
+            href="https://github.com/sponsors/Buddhilive"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Sponsor Buddhilive on GitHub"
+            title="Sponsor Buddhilive"
+            class="hidden min-h-11 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:inline-flex"
+          >
+            <svg lucideHeart class="size-4 text-[#c44a21] dark:text-[#f28749]" aria-hidden="true" />
+            <span>Sponsor</span>
+          </a>
+
           <a
             href="https://github.com/Buddhilive/buddhi-ai"
             target="_blank"
@@ -96,6 +108,17 @@ import { LogoParticlesComponent } from './logo-particles.component';
           class="border-t border-border bg-background px-4 py-3 md:hidden"
         >
           <ul class="flex flex-col gap-1">
+            <li>
+              <a
+                href="https://github.com/sponsors/Buddhilive"
+                target="_blank"
+                rel="noopener noreferrer"
+                (click)="closeMobileMenu()"
+                class="flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                Sponsor Buddhilive
+              </a>
+            </li>
             <li>
               <a
                 href="https://github.com/Buddhilive/buddhi-ai"
@@ -484,6 +507,47 @@ import { LogoParticlesComponent } from './logo-particles.component';
           >
             Launch BuddhiAI
           </a>
+        </div>
+      </section>
+
+      <!-- Open Source Sponsorship -->
+      <section
+        id="sponsor"
+        aria-labelledby="sponsor-heading"
+        class="border-t border-border/70 bg-muted/20 py-14 md:py-20"
+      >
+        <div class="mx-auto max-w-6xl px-4 sm:px-6">
+          <div
+            class="flex flex-col items-start justify-between gap-6 rounded-2xl border border-border bg-card p-8 sm:flex-row sm:items-center sm:p-10"
+          >
+            <div class="max-w-xl">
+              <p
+                class="font-mono text-xs font-medium uppercase tracking-widest text-[#a83b16] dark:text-[#f28749]"
+              >
+                Support Open Source
+              </p>
+              <h2
+                id="sponsor-heading"
+                class="mt-2 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl"
+              >
+                Help keep BuddhiAI free and browser-local.
+              </h2>
+              <p class="mt-2 text-sm leading-relaxed text-muted-foreground sm:text-base">
+                BuddhiAI is built in the open with zero cloud lock-in or telemetry. If it helps your
+                research or daily workflow, consider sponsoring ongoing development on GitHub.
+              </p>
+            </div>
+
+            <a
+              href="https://github.com/sponsors/Buddhilive"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl border border-primary/40 bg-background px-6 text-sm font-medium text-foreground transition-colors hover:border-primary/70 hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              <svg lucideHeart class="size-4 text-[#c44a21] dark:text-[#f28749]" aria-hidden="true" />
+              <span>Sponsor on GitHub</span>
+            </a>
+          </div>
         </div>
       </section>
     </main>

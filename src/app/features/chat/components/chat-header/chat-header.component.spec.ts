@@ -44,7 +44,7 @@ describe('ChatHeaderComponent', () => {
     }).compileComponents();
   });
 
-  it('renders the version chip immediately before the theme mode toggle', () => {
+  it('renders the version chip, sponsor button, and theme mode toggle in order', () => {
     const fixture = TestBed.createComponent(TestHostComponent);
     fixture.detectChanges();
 
@@ -52,11 +52,21 @@ describe('ChatHeaderComponent', () => {
     expect(controls).toBeTruthy();
 
     const chip = controls?.querySelector('button[data-slot="badge"]') as HTMLButtonElement | null;
+    const sponsorLink = controls?.querySelector(
+      'a[href="https://github.com/sponsors/Buddhilive"]',
+    ) as HTMLAnchorElement | null;
     const modeToggle = controls?.querySelector('app-mode-toggle');
     expect(chip).toBeTruthy();
+    expect(sponsorLink).toBeTruthy();
+    expect(sponsorLink?.textContent?.trim()).toBe('Sponsor');
+    expect(sponsorLink?.getAttribute('target')).toBe('_blank');
+    expect(sponsorLink?.getAttribute('rel')).toBe('noopener noreferrer');
     expect(modeToggle).toBeTruthy();
     expect(chip!.textContent?.trim()).toBe('v1.2.3');
-    expect(chip!.compareDocumentPosition(modeToggle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chip!.compareDocumentPosition(sponsorLink!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      sponsorLink!.compareDocumentPosition(modeToggle!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it('displays checking, updating, and ready states and triggers check/reload on click', () => {

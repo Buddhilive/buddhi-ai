@@ -111,8 +111,17 @@ describe('HomePageComponent', () => {
     expect(header?.querySelector('a[href^="#tech-stack"]')).toBeNull();
     expect(header?.querySelector('a[href="https://www.buddhilive.com/docs/"]')).toBeNull();
 
+    const sponsorLink = header?.querySelector(
+      'a[href="https://github.com/sponsors/Buddhilive"]',
+    ) as HTMLAnchorElement | null;
+    expect(sponsorLink).toBeTruthy();
+    expect(sponsorLink?.textContent?.trim()).toBe('Sponsor');
+    expect(sponsorLink?.getAttribute('target')).toBe('_blank');
+    expect(sponsorLink?.getAttribute('rel')).toBe('noopener noreferrer');
+
     const githubLink = header?.querySelector('a[href="https://github.com/Buddhilive/buddhi-ai"]');
     expect(githubLink).toBeTruthy();
+    expect(sponsorLink?.nextElementSibling).toBe(githubLink);
     expect(githubLink?.getAttribute('target')).toBe('_blank');
     expect(githubLink?.getAttribute('rel')).toBe('noopener noreferrer');
     expect(githubLink?.querySelector('svg')).toBeTruthy();
@@ -152,5 +161,28 @@ describe('HomePageComponent', () => {
     expect(poweredByLink?.textContent?.trim()).toBe('BuddhiAI');
     expect(poweredByLink?.getAttribute('target')).toBe('_blank');
     expect(poweredByLink?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('renders a dedicated sponsorship section at the bottom of main', async () => {
+    await TestBed.configureTestingModule({
+      imports: [HomePageComponent],
+      providers: [provideRouter([])],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(HomePageComponent);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const sponsorSection = root.querySelector('main section#sponsor');
+    expect(sponsorSection).toBeTruthy();
+    expect(sponsorSection?.textContent).toContain('Help keep BuddhiAI free and browser-local.');
+
+    const sponsorLink = sponsorSection?.querySelector(
+      'a[href="https://github.com/sponsors/Buddhilive"]',
+    );
+    expect(sponsorLink).toBeTruthy();
+    expect(sponsorLink?.textContent?.trim()).toBe('Sponsor on GitHub');
+    expect(sponsorLink?.getAttribute('target')).toBe('_blank');
+    expect(sponsorLink?.getAttribute('rel')).toBe('noopener noreferrer');
   });
 });
