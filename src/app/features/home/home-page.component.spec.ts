@@ -128,4 +128,29 @@ describe('HomePageComponent', () => {
     expect(viewDocsLink?.getAttribute('target')).toBe('_blank');
     expect(viewDocsLink?.getAttribute('rel')).toBe('noopener noreferrer');
   });
+
+  it('replaces footer navigation with Powered by notice, currentYear, and BuddhiAI link', async () => {
+    await TestBed.configureTestingModule({
+      imports: [HomePageComponent],
+      providers: [provideRouter([])],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(HomePageComponent);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const footer = root.querySelector('footer');
+    expect(footer).toBeTruthy();
+    expect(footer?.querySelector('nav')).toBeNull();
+
+    const currentYear = String(new Date().getFullYear());
+    expect(footer?.textContent).toContain(currentYear);
+    expect(footer?.textContent).toContain('Powered by');
+
+    const poweredByLink = footer?.querySelector('a[href="https://www.buddhilive.com"]');
+    expect(poweredByLink).toBeTruthy();
+    expect(poweredByLink?.textContent?.trim()).toBe('BuddhiAI');
+    expect(poweredByLink?.getAttribute('target')).toBe('_blank');
+    expect(poweredByLink?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
 });

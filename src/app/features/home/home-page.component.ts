@@ -488,7 +488,7 @@ import { LogoParticlesComponent } from './logo-particles.component';
       </section>
     </main>
 
-    <!-- Compact Footer with Real App Destinations -->
+    <!-- Compact Footer -->
     <footer class="border-t border-border bg-background/95">
       <div
         class="mx-auto flex max-w-6xl flex-col items-start justify-between gap-4 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center sm:px-6"
@@ -503,32 +503,17 @@ import { LogoParticlesComponent } from './logo-particles.component';
           <span>Browser-Local AI &amp; RAG Platform</span>
         </div>
 
-        <nav aria-label="Footer navigation" class="flex flex-wrap items-center gap-4">
+        <p class="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
+          <span>&copy; {{ currentYear }} Powered by</span>
           <a
-            routerLink="/app/chat"
-            class="inline-flex min-h-11 items-center hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            href="https://www.buddhilive.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex min-h-11 items-center font-medium text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
-            Chat Workspace
+            BuddhiAI
           </a>
-          <a
-            routerLink="/app/knowledge-base"
-            class="inline-flex min-h-11 items-center hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Knowledge Base
-          </a>
-          <a
-            routerLink="/app/models"
-            class="inline-flex min-h-11 items-center hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Models
-          </a>
-          <a
-            routerLink="/app/settings"
-            class="inline-flex min-h-11 items-center hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Settings
-          </a>
-        </nav>
+        </p>
       </div>
     </footer>
   `,
@@ -540,6 +525,7 @@ export class HomePageComponent {
   protected readonly MoonIcon = LucideMoon;
 
   readonly isDark = computed(() => this.themeService.resolvedMode() === 'dark');
+  readonly currentYear = new Date().getFullYear();
   readonly mobileMenuOpen = signal(false);
   readonly pointerX = signal<number | null>(null);
   readonly pointerY = signal<number | null>(null);
