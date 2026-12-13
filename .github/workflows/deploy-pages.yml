@@ -1,4 +1,4 @@
-name: Deploy BuddhiAI to GitHub Pages
+name: "BuddhiAI CI/CD"
 
 on:
   push:
