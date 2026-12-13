@@ -14,10 +14,48 @@ const SETTINGS_DB_NAME = 'buddhi-ai-settings';
 const SETTINGS_DB_VERSION = 1;
 const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
+const HF_MIRROR_URL_KEY = 'hf_mirror_url';
 const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
 const PERSONA_CONFIG_KEY = 'persona_config';
 const HUMANIZER_CONFIG_KEY = 'humanizer_config';
 const ENGINE_OVERRIDES_KEY = 'engine_overrides';
+
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+/**
+ * Validates and normalizes an optional Hugging Face mirror base URL.
+ * Allows empty string (default huggingface.co), HTTPS URLs, or HTTP loopback addresses.
+ */
+export function normalizeHfMirrorUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return '';
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Enter a valid URL (for example, http://127.0.0.1:8080 or https://hf-mirror.example.com).');
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('Mirror URL must not include embedded credentials.');
+  }
+
+  const isHttps = parsed.protocol === 'https:';
+  const isLoopbackHttp =
+    parsed.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
+
+  if (!isHttps && !isLoopbackHttp) {
+    throw new Error(
+      'Mirror URL must use HTTPS or a local loopback address (http://127.0.0.1 or http://localhost).',
+    );
+  }
+
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
+}
 
 /**
  * Persists user configuration (such as the Hugging Face access token) in browser IndexedDB.
@@ -28,6 +66,8 @@ export class SettingsService {
 
   readonly hfToken = signal<string>('');
   readonly hasHfToken = computed(() => this.hfToken().trim().length > 0);
+  readonly hfMirrorUrl = signal<string>('');
+  readonly hasHfMirrorUrl = computed(() => this.hfMirrorUrl().trim().length > 0);
   readonly experimentalGemma4BuiltIn = signal<boolean>(false);
   readonly persona = signal<AgentPersona>(DEFAULT_AGENT_PERSONA);
   readonly humanizer = signal<HumanizerConfig>(DEFAULT_HUMANIZER_CONFIG);
@@ -48,15 +88,17 @@ export class SettingsService {
     }
 
     try {
-      const [tokenValue, gemma4Value, personaValue, humanizerValue, overridesValue] =
+      const [tokenValue, mirrorUrlValue, gemma4Value, personaValue, humanizerValue, overridesValue] =
         await Promise.all([
           this.readFromStore<string>(HF_TOKEN_KEY),
+          this.readFromStore<string>(HF_MIRROR_URL_KEY),
           this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
           this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
           this.readFromStore<Partial<HumanizerConfig>>(HUMANIZER_CONFIG_KEY),
           this.readFromStore<Partial<EngineOverridesConfig>>(ENGINE_OVERRIDES_KEY),
         ]);
       this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
+      this.hfMirrorUrl.set(typeof mirrorUrlValue === 'string' ? mirrorUrlValue : '');
       this.experimentalGemma4BuiltIn.set(gemma4Value === true);
       this.persona.set(this.mergePersona(personaValue));
       this.humanizer.set(this.mergeHumanizer(humanizerValue));
@@ -95,6 +137,34 @@ export class SettingsService {
 
   async clearHfToken(): Promise<void> {
     await this.saveHfToken('');
+  }
+
+  async saveHfMirrorUrl(url: string): Promise<void> {
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      const normalized = normalizeHfMirrorUrl(url);
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(HF_MIRROR_URL_KEY, normalized);
+        } else {
+          await this.deleteFromStore(HF_MIRROR_URL_KEY);
+        }
+      }
+      this.hfMirrorUrl.set(normalized);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to save Hugging Face mirror URL to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async clearHfMirrorUrl(): Promise<void> {
+    await this.saveHfMirrorUrl('');
   }
 
   async setExperimentalGemma4BuiltIn(enabled: boolean): Promise<void> {

@@ -16,7 +16,7 @@ import {
   STORAGE_QUOTA_HEADROOM_FACTOR,
 } from './litert-compatibility';
 import { MODEL_CACHE_NAME, MODEL_CATALOG } from './model-catalog';
-import { SettingsService } from './settings.service';
+import { normalizeHfMirrorUrl, SettingsService } from './settings.service';
 import type {
   DownloadAbilityResult,
   DownloadProgressEventLike,
@@ -33,6 +33,33 @@ import type {
   TranslatorApiLike,
   TranslatorSessionLike,
 } from './model-management.types';
+
+const HUGGINGFACE_ORIGIN = 'https://huggingface.co';
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+function isAllowedModelDownloadUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:') {
+      return true;
+    }
+    return parsed.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rewrites a canonical `https://huggingface.co/...` download URL to the configured mirror base URL
+ * while leaving non-HF URLs unchanged.
+ */
+export function resolveModelFetchUrl(canonicalUrl: string, mirrorBaseUrl: string): string {
+  const normalizedMirror = normalizeHfMirrorUrl(mirrorBaseUrl);
+  if (normalizedMirror && canonicalUrl.startsWith(`${HUGGINGFACE_ORIGIN}/`)) {
+    return `${normalizedMirror}${canonicalUrl.slice(HUGGINGFACE_ORIGIN.length)}`;
+  }
+  return canonicalUrl;
+}
 
 const INITIAL_DOWNLOAD_STATE = (modelId: string): ModelDownloadState => ({
   modelId,
@@ -455,20 +482,42 @@ export class ModelManagementService {
     if (!this.isBrowser || !('caches' in globalThis)) {
       throw new Error('Cache API is unavailable in this environment.');
     }
-    if (!model.downloadUrl || !model.downloadUrl.startsWith('https://')) {
-      throw new Error('Model download URL must use HTTPS.');
+    if (!model.downloadUrl) {
+      throw new Error('Model download URL is missing.');
+    }
+
+    const mirrorBaseUrl = this.settings.hfMirrorUrl().trim();
+    const fetchUrl = resolveModelFetchUrl(model.downloadUrl, mirrorBaseUrl);
+    if (!isAllowedModelDownloadUrl(fetchUrl)) {
+      throw new Error(
+        'Model download URL must use HTTPS or a local loopback address (http://127.0.0.1 or http://localhost).',
+      );
     }
 
     const token = this.settings.hfToken().trim();
     const headers: Record<string, string> = {};
-    if (token && model.downloadUrl.startsWith('https://huggingface.co/')) {
+    const isHfOrMirror =
+      model.downloadUrl.startsWith(`${HUGGINGFACE_ORIGIN}/`) &&
+      (fetchUrl.startsWith(`${HUGGINGFACE_ORIGIN}/`) || mirrorBaseUrl.length > 0);
+    if (token && isHfOrMirror) {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
-    const response = await globalThis.fetch(model.downloadUrl, {
-      signal,
-      headers: Object.keys(headers).length > 0 ? headers : undefined,
-    });
+    let response: Response;
+    try {
+      response = await globalThis.fetch(fetchUrl, {
+        signal,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
+      });
+    } catch (error) {
+      if (mirrorBaseUrl.length > 0 && error instanceof TypeError) {
+        throw new Error(
+          `Failed to reach Hugging Face mirror (${fetchUrl}). Verify the server is running and CORS headers are enabled.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
         throw new Error(
