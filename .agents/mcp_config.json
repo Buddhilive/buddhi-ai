@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "lk": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@buddhilive/cli",
+        "mcp"
+      ]
+    }
+  }
+}
