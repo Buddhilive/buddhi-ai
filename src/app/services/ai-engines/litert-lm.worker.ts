@@ -1,6 +1,17 @@
 /// <reference lib="webworker" />
 
-import { Backend, Engine, type Conversation, type Message, type ModelInput } from '@litert-lm/core';
+import {
+  AutoToolChat,
+  Backend,
+  Engine,
+  type Conversation,
+  type ConversationConfig,
+  type JsonValue,
+  type Message,
+  type ModelInput,
+  type Schema,
+  type ToolWithImplementation,
+} from '@litert-lm/core';
 import type {
   OpenAiChatCompletionChunk,
   OpenAiChatCompletionRequest,
@@ -32,11 +43,25 @@ export type LiteRtWorkerRequest =
       readonly payload: OpenAiChatCompletionRequest;
     }
   | { readonly id: number; readonly type: 'cancel'; readonly targetId: number }
+  | {
+      readonly id: number;
+      readonly type: 'toolResult';
+      readonly callId: string;
+      readonly result?: unknown;
+      readonly error?: string;
+    }
   | { readonly id: number; readonly type: 'resetConversation' }
   | { readonly id: number; readonly type: 'destroy' };
 
 export type LiteRtWorkerResponse =
   | { readonly id: number; readonly type: 'chunk'; readonly payload: OpenAiChatCompletionChunk }
+  | {
+      readonly id: number;
+      readonly type: 'toolCall';
+      readonly callId: string;
+      readonly name: string;
+      readonly arguments: Readonly<Record<string, unknown>>;
+    }
   | { readonly id: number; readonly type: 'ok'; readonly payload?: unknown }
   | {
       readonly id: number;
@@ -47,8 +72,34 @@ export type LiteRtWorkerResponse =
 let activeEngine: Engine | null = null;
 let activeConversation: Conversation | null = null;
 let activeStreamRpcId: number | null = null;
-let activeStreamConversation: Conversation | null = null;
+let activeStreamConversation: { cancel(): void; delete(): Promise<void> } | null = null;
 let activeStreamReader: ReadableStreamDefaultReader<Message> | null = null;
+let workerToolCallSeq = 0;
+const pendingWorkerToolCalls = new Map<
+  string,
+  { readonly resolve: (val: unknown) => void; readonly reject: (err: Error) => void }
+>();
+
+function executeToolOnMainThread(
+  rpcId: number,
+  name: string,
+  args: Record<string, JsonValue>,
+): Promise<JsonValue> {
+  const callId = `tc-${++workerToolCallSeq}`;
+  return new Promise((resolve, reject) => {
+    pendingWorkerToolCalls.set(callId, {
+      resolve: (val) => resolve(val as JsonValue),
+      reject,
+    });
+    postMessage({
+      id: rpcId,
+      type: 'toolCall',
+      callId,
+      name,
+      arguments: args,
+    } satisfies LiteRtWorkerResponse);
+  });
+}
 
 async function resolveModelInput(payload: LiteRtWorkerInitPayload): Promise<ModelInput> {
   return resolveLiteRtModelInput(payload);
@@ -133,10 +184,9 @@ function extractCompletionTokens(message: Message): number {
   );
 }
 
-async function createConfiguredConversation(
-  engine: Engine,
+async function buildConversationConfig(
   req: OpenAiChatCompletionRequest,
-): Promise<Conversation> {
+): Promise<ConversationConfig> {
   const systemMessages = req.messages.filter((m) => m.role === 'system');
   const nonSystem = req.messages.filter((m) => m.role !== 'system');
   const priorMessages = nonSystem.slice(0, -1);
@@ -169,7 +219,7 @@ async function createConfiguredConversation(
     });
   }
 
-  return engine.createConversation({
+  return {
     ...(req.litertConfig?.samplerParams
       ? { sessionConfig: { samplerParams: req.litertConfig.samplerParams } }
       : {}),
@@ -178,6 +228,34 @@ async function createConfiguredConversation(
       extra_context: { enable_thinking: enableThinking },
     },
     filterChannelContentFromKvCache: true,
+  };
+}
+
+async function createConfiguredConversation(
+  engine: Engine,
+  req: OpenAiChatCompletionRequest,
+): Promise<Conversation> {
+  return engine.createConversation(await buildConversationConfig(req));
+}
+
+async function createAutoToolChat(
+  engine: Engine,
+  req: OpenAiChatCompletionRequest,
+  rpcId: number,
+): Promise<AutoToolChat> {
+  const config = await buildConversationConfig(req);
+  const toolDefs = req.toolDefinitions ?? [];
+  const tools: ToolWithImplementation[] = toolDefs.map((def) => ({
+    name: def.name,
+    description: def.description,
+    parameters: def.parameters as Schema,
+    execute: (args: Record<string, JsonValue>) => executeToolOnMainThread(rpcId, def.name, args),
+  }));
+  return new AutoToolChat({
+    engine,
+    config,
+    tools,
+    recurringToolCallLimit: req.maxToolCalls ?? 2,
   });
 }
 
@@ -221,6 +299,19 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       }
       activeConversation = await activeEngine.createConversation();
       postMessage({ id, type: 'ok' } satisfies LiteRtWorkerResponse);
+      return;
+    }
+
+    if (type === 'toolResult') {
+      const pending = pendingWorkerToolCalls.get(data.callId);
+      if (pending) {
+        pendingWorkerToolCalls.delete(data.callId);
+        if (data.error) {
+          pending.reject(new Error(data.error));
+        } else {
+          pending.resolve(data.result);
+        }
+      }
       return;
     }
 
@@ -301,7 +392,10 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       }
       const req = data.payload;
       const enableThinking = req.reasoning?.enabled ?? false;
-      const conversation = await createConfiguredConversation(activeEngine, req);
+      const hasTools = Array.isArray(req.toolDefinitions) && req.toolDefinitions.length > 0;
+      const conversation = hasTools
+        ? await createAutoToolChat(activeEngine, req, id)
+        : await createConfiguredConversation(activeEngine, req);
       const completionId = `chatcmpl-litert-${Date.now()}`;
       let fullContent = '';
       let fullReasoning = '';
@@ -390,7 +484,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
           activeStreamConversation = null;
           activeStreamReader = null;
         }
-        await closeConversationSafely(conversation);
+        await conversation.delete().catch(() => {});
       }
       return;
     }

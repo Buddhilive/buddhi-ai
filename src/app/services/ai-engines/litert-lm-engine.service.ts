@@ -1,7 +1,7 @@
 import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID, signal } from '@angular/core';
 import { Subject } from 'rxjs';
-import type { Engine, ModelInput } from '@litert-lm/core';
+import type { Engine, JsonValue, Schema, ToolWithImplementation } from '@litert-lm/core';
 import { MODEL_CACHE_NAME, MODEL_CATALOG } from '../model-catalog';
 import { buildLiteRtAdapterConfig, trimConversationHistory } from '../ai-persona';
 import type { ManagedModelDefinition } from '../model-management.types';
@@ -42,6 +42,10 @@ interface PendingRpc {
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason: unknown) => void;
   readonly onChunk?: (chunk: OpenAiChatCompletionChunk) => void;
+  readonly onToolCall?: (
+    name: string,
+    args: Readonly<Record<string, unknown>>,
+  ) => Promise<unknown>;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -251,10 +255,33 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     try {
       const adaptedRequest = await this.prepareAdaptedRequest(request, options?.signal);
       if (this.worker) {
+        const tools = adaptedRequest.tools ?? [];
+        const toolMap = new Map(tools.map((t) => [t.name, t]));
+        const workerPayload: OpenAiChatCompletionRequest = {
+          ...adaptedRequest,
+          tools: undefined,
+          toolDefinitions:
+            tools.length > 0
+              ? tools.map(({ name, description, parameters }) => ({
+                  name,
+                  description,
+                  parameters,
+                }))
+              : undefined,
+        };
         const result = await this.sendWorkerRpc(
-          { id: 0, type: 'completeStream', payload: adaptedRequest },
+          { id: 0, type: 'completeStream', payload: workerPayload },
           options?.signal,
           options?.onChunk,
+          tools.length > 0
+            ? async (name, args) => {
+                const tool = toolMap.get(name);
+                if (!tool) {
+                  throw new Error(`Unknown tool "${name}".`);
+                }
+                return await tool.execute(args);
+              }
+            : undefined,
         );
         return result as OpenAiChatCompletionResponse;
       }
@@ -312,7 +339,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       });
     }
 
-    const conversation = await this.mainThreadEngine.createConversation({
+    const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
+    const baseConfig = {
       ...(request.litertConfig?.samplerParams
         ? { sessionConfig: { samplerParams: request.litertConfig.samplerParams } }
         : {}),
@@ -321,7 +349,26 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         extra_context: { enable_thinking: enableThinking },
       },
       filterChannelContentFromKvCache: true,
-    });
+    };
+
+    const conversation = hasTools
+      ? await (async () => {
+          const { AutoToolChat } = await import('@litert-lm/core');
+          const mappedTools: ToolWithImplementation[] = (request.tools ?? []).map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters as Schema,
+            execute: async (args: Record<string, JsonValue>) =>
+              (await t.execute(args)) as JsonValue,
+          }));
+          return new AutoToolChat({
+            engine: this.mainThreadEngine!,
+            config: baseConfig,
+            tools: mappedTools,
+            recurringToolCallLimit: request.maxToolCalls ?? 2,
+          });
+        })()
+      : await this.mainThreadEngine.createConversation(baseConfig);
 
     const lastMessage = nonSystem[nonSystem.length - 1];
     const contentParts = lastMessage
@@ -477,6 +524,36 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         pending.onChunk?.(data.payload);
         return;
       }
+      if (data.type === 'toolCall') {
+        const exec = pending.onToolCall;
+        if (!exec) {
+          worker.postMessage({
+            id: ++this.rpcId,
+            type: 'toolResult',
+            callId: data.callId,
+            error: 'No tool executor registered.',
+          });
+          return;
+        }
+        void exec(data.name, data.arguments)
+          .then((result) => {
+            worker.postMessage({
+              id: ++this.rpcId,
+              type: 'toolResult',
+              callId: data.callId,
+              result,
+            });
+          })
+          .catch((err) => {
+            worker.postMessage({
+              id: ++this.rpcId,
+              type: 'toolResult',
+              callId: data.callId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        return;
+      }
       this.pendingRpcs.delete(data.id);
       if (data.type === 'ok') {
         pending.resolve(data.payload);
@@ -501,6 +578,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     request: LiteRtWorkerRequest,
     signal?: AbortSignal,
     onChunk?: (chunk: OpenAiChatCompletionChunk) => void,
+    onToolCall?: (name: string, args: Readonly<Record<string, unknown>>) => Promise<unknown>,
   ): Promise<unknown> {
     if (!this.worker) {
       return Promise.reject(new Error('LiteRT-LM worker is not available.'));
@@ -526,6 +604,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
       this.pendingRpcs.set(id, {
         onChunk,
+        onToolCall,
         resolve: (val) => {
           signal?.removeEventListener('abort', onAbort);
           resolve(val);

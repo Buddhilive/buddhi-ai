@@ -16,7 +16,11 @@ const SETTINGS_DB_VERSION = 1;
 const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
 const HF_MIRROR_URL_KEY = 'hf_mirror_url';
+const OPENALEX_API_KEY_KEY = 'openalex_api_key';
+const KB_SIMILARITY_THRESHOLD_KEY = 'kb_similarity_threshold';
 const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
+
+export const DEFAULT_KB_SIMILARITY_THRESHOLD = 0.45;
 const PERSONA_CONFIG_KEY = 'persona_config';
 const HUMANIZER_CONFIG_KEY = 'humanizer_config';
 const ENGINE_OVERRIDES_KEY = 'engine_overrides';
@@ -70,6 +74,9 @@ export class SettingsService {
   readonly hasHfToken = computed(() => this.hfToken().trim().length > 0);
   readonly hfMirrorUrl = signal<string>('');
   readonly hasHfMirrorUrl = computed(() => this.hfMirrorUrl().trim().length > 0);
+  readonly openAlexApiKey = signal<string>('');
+  readonly hasOpenAlexApiKey = computed(() => this.openAlexApiKey().trim().length > 0);
+  readonly kbSimilarityThreshold = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   readonly experimentalGemma4BuiltIn = signal<boolean>(false);
   readonly persona = signal<AgentPersona>(DEFAULT_AGENT_PERSONA);
   readonly humanizer = signal<HumanizerConfig>(DEFAULT_HUMANIZER_CONFIG);
@@ -94,6 +101,8 @@ export class SettingsService {
       const [
         tokenValue,
         mirrorUrlValue,
+        openAlexKeyValue,
+        kbThresholdValue,
         gemma4Value,
         personaValue,
         humanizerValue,
@@ -102,6 +111,8 @@ export class SettingsService {
       ] = await Promise.all([
         this.readFromStore<string>(HF_TOKEN_KEY),
         this.readFromStore<string>(HF_MIRROR_URL_KEY),
+        this.readFromStore<string>(OPENALEX_API_KEY_KEY),
+        this.readFromStore<number>(KB_SIMILARITY_THRESHOLD_KEY),
         this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
         this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
         this.readFromStore<Partial<HumanizerConfig>>(HUMANIZER_CONFIG_KEY),
@@ -110,6 +121,8 @@ export class SettingsService {
       ]);
       this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
       this.hfMirrorUrl.set(typeof mirrorUrlValue === 'string' ? mirrorUrlValue : '');
+      this.openAlexApiKey.set(typeof openAlexKeyValue === 'string' ? openAlexKeyValue : '');
+      this.kbSimilarityThreshold.set(this.normalizeKbThreshold(kbThresholdValue));
       this.experimentalGemma4BuiltIn.set(gemma4Value === true);
       this.persona.set(this.mergePersona(personaValue));
       this.humanizer.set(this.mergeHumanizer(humanizerValue));
@@ -177,6 +190,51 @@ export class SettingsService {
 
   async clearHfMirrorUrl(): Promise<void> {
     await this.saveHfMirrorUrl('');
+  }
+
+  async saveOpenAlexApiKey(key: string): Promise<void> {
+    const normalized = key.trim();
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(OPENALEX_API_KEY_KEY, normalized);
+        } else {
+          await this.deleteFromStore(OPENALEX_API_KEY_KEY);
+        }
+      }
+      this.openAlexApiKey.set(normalized);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to save OpenAlex API key to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async clearOpenAlexApiKey(): Promise<void> {
+    await this.saveOpenAlexApiKey('');
+  }
+
+  async saveKbSimilarityThreshold(threshold: number): Promise<void> {
+    const normalized = this.normalizeKbThreshold(threshold);
+    await this.persistSetting(
+      KB_SIMILARITY_THRESHOLD_KEY,
+      normalized,
+      'Failed to save Knowledge Base similarity threshold.',
+    );
+    this.kbSimilarityThreshold.set(normalized);
+  }
+
+  private normalizeKbThreshold(raw: unknown): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return DEFAULT_KB_SIMILARITY_THRESHOLD;
+    }
+    return Math.round(Math.min(0.95, Math.max(0.05, raw)) * 100) / 100;
   }
 
   async setExperimentalGemma4BuiltIn(enabled: boolean): Promise<void> {
@@ -282,6 +340,7 @@ export class SettingsService {
     }
     return {
       experimentalGemma4BuiltIn: this.experimentalGemma4BuiltIn(),
+      kbSimilarityThreshold: this.kbSimilarityThreshold(),
       persona: this.persona(),
       humanizer: this.humanizer(),
       engineOverrides: this.engineOverrides(),
@@ -303,6 +362,13 @@ export class SettingsService {
         : mode === 'replace'
           ? false
           : this.experimentalGemma4BuiltIn();
+
+    const nextKbThreshold =
+      backup?.kbSimilarityThreshold !== undefined
+        ? this.normalizeKbThreshold(backup.kbSimilarityThreshold)
+        : mode === 'replace'
+          ? DEFAULT_KB_SIMILARITY_THRESHOLD
+          : this.kbSimilarityThreshold();
 
     const nextPersona =
       backup?.persona !== undefined
@@ -339,6 +405,7 @@ export class SettingsService {
       if (this.isBrowser && this.hasIndexedDb()) {
         await this.writeEntriesToStore([
           [EXPERIMENTAL_GEMMA4_KEY, nextExperimental],
+          [KB_SIMILARITY_THRESHOLD_KEY, nextKbThreshold],
           [PERSONA_CONFIG_KEY, nextPersona],
           [HUMANIZER_CONFIG_KEY, nextHumanizer],
           [ENGINE_OVERRIDES_KEY, nextEngineOverrides],
@@ -347,6 +414,7 @@ export class SettingsService {
       }
 
       this.experimentalGemma4BuiltIn.set(nextExperimental);
+      this.kbSimilarityThreshold.set(nextKbThreshold);
       this.persona.set(nextPersona);
       this.humanizer.set(nextHumanizer);
       this.engineOverrides.set(nextEngineOverrides);
@@ -504,7 +572,7 @@ export class SettingsService {
         const tx = db.transaction(SETTINGS_STORE_NAME, 'readwrite');
         const store = tx.objectStore(SETTINGS_STORE_NAME);
         for (const [key, value] of entries) {
-          if (key === HF_TOKEN_KEY) continue;
+          if (key === HF_TOKEN_KEY || key === OPENALEX_API_KEY_KEY) continue;
           store.put(value, key);
         }
         tx.oncomplete = () => resolve();

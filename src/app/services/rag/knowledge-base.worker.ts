@@ -246,6 +246,7 @@ async function handleHybridSearch(payload: HybridSearchPayload): Promise<readonl
     page_number: number;
     parent_content: string;
     matched_excerpt: string;
+    cosine_similarity?: number | null;
     rrf_score: number;
   }>(HYBRID_SEARCH_RRF_SQL, [vectorLiteral, trimmed, topK]);
 
@@ -262,6 +263,7 @@ async function handleHybridSearch(payload: HybridSearchPayload): Promise<readonl
     parentContent: row.parent_content,
     matchedExcerpt: row.matched_excerpt,
     rrfScore: Number(row.rrf_score ?? 0),
+    cosineSimilarity: Number(row.cosine_similarity ?? 0),
   }));
 }
 

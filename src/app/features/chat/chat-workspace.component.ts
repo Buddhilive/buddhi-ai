@@ -64,6 +64,7 @@ import { ChatTracePanelComponent } from './components/chat-trace-panel/chat-trac
             [activeThreadKey]="store.activeThreadId()"
             [reasoningEnabled]="store.reasoningEnabled()"
             [ragEnabled]="store.ragEnabled()"
+            [searchEnabled]="store.searchEnabled()"
             [hasKnowledgeDocs]="store.hasKnowledgeDocs()"
             [status]="store.chatStatus()"
             [isSwitching]="store.isSwitchingEngine()"
@@ -80,6 +81,7 @@ import { ChatTracePanelComponent } from './components/chat-trace-panel/chat-trac
             (selectModel)="store.selectModel($event)"
             (toggleReasoning)="store.toggleReasoning()"
             (toggleRag)="store.toggleRag()"
+            (toggleSearch)="store.toggleSearch()"
           />
         }
       </lk-tabs-content>

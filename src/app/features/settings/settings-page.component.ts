@@ -5,6 +5,7 @@ import {
   LucideEye,
   LucideEyeOff,
   LucideKeyRound,
+  LucideSearch,
   LucideServer,
   LucideTrash2,
 } from '@lucide/angular';
@@ -22,7 +23,8 @@ import {
 import { LkIcon } from '../../components/ui/icon/icon';
 import { LkInput } from '../../components/ui/input';
 import { LkLabel } from '../../components/ui/label';
-import { SettingsService } from '../../services/settings.service';
+import { DEFAULT_KB_SIMILARITY_THRESHOLD, SettingsService } from '../../services/settings.service';
+import { OpenAlexSearchService } from '../../services/search/openalex-search.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
 
 @Component({
@@ -297,19 +299,227 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
             </div>
           </div>
         </section>
+
+        <section aria-labelledby="openalex-key-heading">
+          <div lkCard data-testid="openalex-key-card">
+            <div lkCardHeader>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <lk-icon [icon]="SearchIcon" class="size-4 text-primary" />
+                  <h2 id="openalex-key-heading" lkCardTitle class="text-base">
+                    OpenAlex Research Search
+                  </h2>
+                </div>
+                <span
+                  lkBadge
+                  [variant]="settings.hasOpenAlexApiKey() ? 'default' : 'secondary'"
+                  data-testid="openalex-key-status-badge"
+                >
+                  {{ settings.hasOpenAlexApiKey() ? 'Key configured' : 'Using free no-key access' }}
+                </span>
+              </div>
+              <p lkCardDescription>
+                Chat search works without an API key by default. Optionally add a free OpenAlex API
+                key for higher daily rate limits, stored locally in browser IndexedDB and excluded
+                from backups.
+              </p>
+            </div>
+
+            <div lkCardContent class="space-y-4">
+              <lk-alert variant="default" data-testid="openalex-key-instructions">
+                <lk-icon [icon]="SearchIcon" class="size-4" />
+                <div lkAlertTitle>Optional API key</div>
+                <div lkAlertDescription class="mt-1.5 text-sm">
+                  Create a free account at
+                  <a
+                    href="https://openalex.org/settings/api"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="font-medium text-primary underline underline-offset-4"
+                  >
+                    openalex.org/settings/api
+                  </a>
+                  to get an API key if you hit rate limits (HTTP 429).
+                </div>
+              </lk-alert>
+
+              <form class="space-y-3" (submit)="onOpenAlexSubmit($event)">
+                <div class="space-y-1.5">
+                  <label lkLabel for="openalex-key-input">OpenAlex API Key</label>
+                  <div class="flex items-center gap-2">
+                    <input
+                      id="openalex-key-input"
+                      lkInput
+                      data-testid="openalex-key-input"
+                      [type]="showOpenAlexKey() ? 'text' : 'password'"
+                      [value]="openAlexKeyDraft()"
+                      placeholder="Optional API key"
+                      autocomplete="off"
+                      spellcheck="false"
+                      (input)="onOpenAlexKeyInput($event)"
+                    />
+                    <button
+                      lkButton
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      class="shrink-0"
+                      [attr.aria-label]="
+                        showOpenAlexKey() ? 'Hide OpenAlex API key' : 'Show OpenAlex API key'
+                      "
+                      (click)="showOpenAlexKey.set(!showOpenAlexKey())"
+                    >
+                      <lk-icon [icon]="showOpenAlexKey() ? EyeOffIcon : EyeIcon" class="size-4" />
+                      <span>{{ showOpenAlexKey() ? 'Hide' : 'Show' }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                @if (openAlexSaveMessage(); as msg) {
+                  <p
+                    class="flex items-center gap-1.5 text-sm text-primary"
+                    data-testid="openalex-key-saved-msg"
+                  >
+                    <lk-icon [icon]="CheckIcon" class="size-4" />
+                    <span>{{ msg }}</span>
+                  </p>
+                }
+                @if (openAlexTestResult(); as testMsg) {
+                  <p
+                    role="status"
+                    class="text-sm"
+                    [class.text-primary]="openAlexTestOk()"
+                    [class.text-destructive]="!openAlexTestOk()"
+                    data-testid="openalex-key-test-msg"
+                  >
+                    {{ testMsg }}
+                  </p>
+                }
+                @if (openAlexError(); as err) {
+                  <p role="alert" class="text-sm text-destructive">{{ err }}</p>
+                }
+
+                <div lkCardFooter class="flex flex-wrap items-center gap-2 px-0 pt-2">
+                  <button
+                    lkButton
+                    type="submit"
+                    size="sm"
+                    data-testid="save-openalex-key-btn"
+                    [disabled]="settings.isSaving()"
+                  >
+                    {{ settings.isSaving() ? 'Saving…' : 'Save API Key' }}
+                  </button>
+                  <button
+                    lkButton
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="test-openalex-key-btn"
+                    [disabled]="openAlexTesting() || !openAlexKeyDraft().trim()"
+                    (click)="testOpenAlexKey()"
+                  >
+                    {{ openAlexTesting() ? 'Testing…' : 'Test key' }}
+                  </button>
+                  @if (settings.hasOpenAlexApiKey()) {
+                    <button
+                      lkButton
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="clear-openalex-key-btn"
+                      [disabled]="settings.isSaving()"
+                      (click)="clearOpenAlexKey()"
+                    >
+                      <lk-icon [icon]="TrashIcon" class="size-4" />
+                      <span>Clear Key</span>
+                    </button>
+                  }
+                </div>
+              </form>
+
+              <form
+                class="space-y-3 border-t border-border/60 pt-4"
+                (submit)="onKbThresholdSubmit($event)"
+              >
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <label lkLabel for="kb-threshold-input">
+                      Knowledge Base similarity threshold
+                    </label>
+                    <span class="font-mono text-xs text-muted-foreground">
+                      {{ kbThresholdDraft().toFixed(2) }}
+                    </span>
+                  </div>
+                  <input
+                    id="kb-threshold-input"
+                    data-testid="kb-threshold-input"
+                    type="range"
+                    min="0.05"
+                    max="0.95"
+                    step="0.05"
+                    class="w-full accent-primary"
+                    [value]="kbThresholdDraft()"
+                    (input)="onKbThresholdInput($event)"
+                  />
+                  <p class="text-xs text-muted-foreground">
+                    When Knowledge Base matches score below this cosine similarity (default
+                    {{ defaultKbThreshold.toFixed(2) }}), OpenAlex search is forced automatically
+                    if Search is enabled.
+                  </p>
+                </div>
+
+                @if (kbThresholdMessage(); as msg) {
+                  <p
+                    class="flex items-center gap-1.5 text-sm text-primary"
+                    data-testid="kb-threshold-saved-msg"
+                  >
+                    <lk-icon [icon]="CheckIcon" class="size-4" />
+                    <span>{{ msg }}</span>
+                  </p>
+                }
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    lkButton
+                    type="submit"
+                    variant="outline"
+                    size="sm"
+                    data-testid="save-kb-threshold-btn"
+                    [disabled]="settings.isSaving()"
+                  >
+                    Save Threshold
+                  </button>
+                  <button
+                    lkButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    [disabled]="settings.isSaving()"
+                    (click)="resetKbThreshold()"
+                  >
+                    Reset ({{ defaultKbThreshold.toFixed(2) }})
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   `,
 })
 export class SettingsPageComponent {
   protected readonly settings = inject(SettingsService);
+  private readonly openAlexSearch = inject(OpenAlexSearchService);
 
   protected readonly KeyIcon = LucideKeyRound;
+  protected readonly SearchIcon = LucideSearch;
   protected readonly ServerIcon = LucideServer;
   protected readonly EyeIcon = LucideEye;
   protected readonly EyeOffIcon = LucideEyeOff;
   protected readonly CheckIcon = LucideCheck;
   protected readonly TrashIcon = LucideTrash2;
+  protected readonly defaultKbThreshold = DEFAULT_KB_SIMILARITY_THRESHOLD;
 
   protected readonly tokenDraft = signal<string>('');
   protected readonly showToken = signal<boolean>(false);
@@ -318,6 +528,15 @@ export class SettingsPageComponent {
   protected readonly mirrorDraft = signal<string>('');
   protected readonly mirrorSaveMessage = signal<string | null>(null);
   protected readonly mirrorError = signal<string | null>(null);
+  protected readonly openAlexKeyDraft = signal<string>('');
+  protected readonly showOpenAlexKey = signal<boolean>(false);
+  protected readonly openAlexSaveMessage = signal<string | null>(null);
+  protected readonly openAlexError = signal<string | null>(null);
+  protected readonly openAlexTesting = signal<boolean>(false);
+  protected readonly openAlexTestResult = signal<string | null>(null);
+  protected readonly openAlexTestOk = signal<boolean>(false);
+  protected readonly kbThresholdDraft = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
+  protected readonly kbThresholdMessage = signal<string | null>(null);
   protected readonly statusAnnouncement = signal<string>('');
 
   constructor() {
@@ -325,6 +544,8 @@ export class SettingsPageComponent {
       if (this.settings.isLoaded()) {
         this.tokenDraft.set(this.settings.hfToken());
         this.mirrorDraft.set(this.settings.hfMirrorUrl());
+        this.openAlexKeyDraft.set(this.settings.openAlexApiKey());
+        this.kbThresholdDraft.set(this.settings.kbSimilarityThreshold());
       }
     });
   }
@@ -406,5 +627,85 @@ export class SettingsPageComponent {
       this.mirrorError.set(msg);
       this.statusAnnouncement.set(msg);
     }
+  }
+
+  protected onOpenAlexKeyInput(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    this.openAlexKeyDraft.set(target.value);
+    this.openAlexSaveMessage.set(null);
+    this.openAlexError.set(null);
+    this.openAlexTestResult.set(null);
+  }
+
+  protected async onOpenAlexSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    this.openAlexError.set(null);
+    this.openAlexSaveMessage.set(null);
+    try {
+      await this.settings.saveOpenAlexApiKey(this.openAlexKeyDraft());
+      const msg = this.settings.hasOpenAlexApiKey()
+        ? 'OpenAlex API key saved to IndexedDB.'
+        : 'OpenAlex API key cleared from IndexedDB.';
+      this.openAlexSaveMessage.set(msg);
+      this.statusAnnouncement.set(msg);
+    } catch (err) {
+      this.openAlexError.set(
+        err instanceof Error ? err.message : 'Failed to save OpenAlex API key.',
+      );
+    }
+  }
+
+  protected async clearOpenAlexKey(): Promise<void> {
+    this.openAlexKeyDraft.set('');
+    this.openAlexError.set(null);
+    this.openAlexTestResult.set(null);
+    try {
+      await this.settings.clearOpenAlexApiKey();
+      const msg = 'OpenAlex API key cleared from IndexedDB.';
+      this.openAlexSaveMessage.set(msg);
+      this.statusAnnouncement.set(msg);
+    } catch (err) {
+      this.openAlexError.set(
+        err instanceof Error ? err.message : 'Failed to clear OpenAlex API key.',
+      );
+    }
+  }
+
+  protected async testOpenAlexKey(): Promise<void> {
+    const key = this.openAlexKeyDraft().trim();
+    if (!key) return;
+    this.openAlexTesting.set(true);
+    this.openAlexTestResult.set(null);
+    try {
+      const result = await this.openAlexSearch.testApiKey(key);
+      this.openAlexTestOk.set(result.ok);
+      this.openAlexTestResult.set(result.message);
+      this.statusAnnouncement.set(result.message);
+    } finally {
+      this.openAlexTesting.set(false);
+    }
+  }
+
+  protected onKbThresholdInput(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    this.kbThresholdDraft.set(Number.parseFloat(target.value));
+    this.kbThresholdMessage.set(null);
+  }
+
+  protected async onKbThresholdSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    await this.settings.saveKbSimilarityThreshold(this.kbThresholdDraft());
+    this.kbThresholdDraft.set(this.settings.kbSimilarityThreshold());
+    const msg = `Knowledge Base similarity threshold saved (${this.settings.kbSimilarityThreshold().toFixed(2)}).`;
+    this.kbThresholdMessage.set(msg);
+    this.statusAnnouncement.set(msg);
+  }
+
+  protected async resetKbThreshold(): Promise<void> {
+    this.kbThresholdDraft.set(DEFAULT_KB_SIMILARITY_THRESHOLD);
+    await this.settings.saveKbSimilarityThreshold(DEFAULT_KB_SIMILARITY_THRESHOLD);
+    const msg = `Knowledge Base similarity threshold reset to ${DEFAULT_KB_SIMILARITY_THRESHOLD.toFixed(2)}.`;
+    this.kbThresholdMessage.set(msg);
+    this.statusAnnouncement.set(msg);
   }
 }

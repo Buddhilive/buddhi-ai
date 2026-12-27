@@ -33,12 +33,29 @@ interface PromptApiMessage {
   readonly content: string | readonly PromptApiInputPart[];
 }
 
+interface PromptApiToolCall {
+  readonly type?: 'tool-call';
+  readonly name?: string;
+  readonly arguments?: Readonly<Record<string, unknown>>;
+  readonly callId?: string;
+}
+
 type PromptApiStreamChunk =
   | string
   | {
-      readonly type?: 'thought' | 'text' | (string & {});
+      readonly type?: 'thought' | 'text' | 'tool-call' | (string & {});
       readonly value?: string;
+      readonly name?: string;
+      readonly arguments?: Readonly<Record<string, unknown>>;
+      readonly callId?: string;
     };
+
+interface PromptApiToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly execute?: (args: Readonly<Record<string, unknown>>) => Promise<unknown> | unknown;
+}
 
 interface PromptApiPromptOptions {
   readonly signal?: AbortSignal;
@@ -49,11 +66,11 @@ interface PromptApiPromptOptions {
 
 interface PromptApiSession extends LanguageModelSessionLike {
   prompt?(
-    input: string | readonly PromptApiMessage[],
+    input: string | readonly PromptApiMessage[] | readonly unknown[],
     options?: PromptApiPromptOptions,
   ): Promise<string>;
   promptStreaming?(
-    input: string | readonly PromptApiMessage[],
+    input: string | readonly PromptApiMessage[] | readonly unknown[],
     options?: PromptApiPromptOptions,
   ): ReadableStream<PromptApiStreamChunk> | AsyncIterable<PromptApiStreamChunk>;
   measureInputUsage?(
@@ -67,8 +84,9 @@ interface PromptApiSession extends LanguageModelSessionLike {
 
 interface PromptApiCreateOptions {
   readonly expectedInputs?: readonly { type: string; languages?: readonly string[] }[];
-  readonly expectedOutputs?: readonly { type: 'text' | 'thought'; languages?: readonly string[] }[];
+  readonly expectedOutputs?: readonly { type: 'text' | 'thought' | 'tool-call'; languages?: readonly string[] }[];
   readonly initialPrompts?: readonly PromptApiMessage[];
+  readonly tools?: readonly PromptApiToolDefinition[];
   readonly thinking?: { readonly effort?: 'none' | 'low' | 'medium' | 'high' };
   readonly thinkingEffort?: 'none' | 'low' | 'medium' | 'high';
   readonly samplingMode?: 'most-predictable' | 'default';
@@ -280,8 +298,16 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       const api = this.getLanguageModelApi();
       const thinkingEnabled = !forcePlain && (request.reasoning?.enabled ?? false);
 
+      const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
+      const toolMap = new Map((request.tools ?? []).map((t) => [t.name, t]));
+      let usingNativeTools = false;
+
       if (
-        (isRawMode || systemMessages.length > 0 || isMultimodal || (!forcePlain && request.reasoning !== undefined)) &&
+        (isRawMode ||
+          systemMessages.length > 0 ||
+          isMultimodal ||
+          hasTools ||
+          (!forcePlain && request.reasoning !== undefined)) &&
         api
       ) {
         const expectedInputs: { type: string; languages?: readonly string[] }[] = [
@@ -314,10 +340,14 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
             expectedOutputs: [{ type: 'text', languages: ['en'] }],
             initialPrompts:
               systemMessages.length > 0
-                ? systemMessages.map((m) => ({
-                    role: 'system',
-                    content: extractTextFromContent(m.content),
-                  }))
+                ? [
+                    {
+                      role: 'system',
+                      content: systemMessages
+                        .map((m) => extractTextFromContent(m.content))
+                        .join('\n\n'),
+                    },
+                  ]
                 : undefined,
             temperature: request.temperature,
             signal: options?.signal,
@@ -332,14 +362,73 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
             temperature: request.temperature,
             signal: options?.signal,
           });
-          executionSession = await this.createSessionWithThinkingFallback(api, {
-            expectedInputs: adapted.expectedInputs,
-            initialPrompts: adapted.initialPrompts,
-            samplingMode: adapted.samplingMode,
-            temperature: adapted.temperature,
-            signal: options?.signal,
-            thinkingEnabled,
-          });
+          if (hasTools) {
+            try {
+              const nativeTools: PromptApiToolDefinition[] = (request.tools ?? []).map((t) => ({
+                name: t.name,
+                description: t.description,
+                inputSchema: t.parameters,
+              }));
+              executionSession = await api.create({
+                expectedInputs: adapted.expectedInputs,
+                expectedOutputs: [{ type: 'text', languages: ['en'] }],
+                initialPrompts: adapted.initialPrompts,
+                tools: nativeTools,
+                samplingMode: adapted.samplingMode,
+                temperature: adapted.temperature,
+                signal: options?.signal,
+              });
+              usingNativeTools = true;
+            } catch (toolErr) {
+              if (this.isAbortError(toolErr)) throw toolErr;
+              console.warn(
+                '[BuiltInAiEngine] Native Prompt API tools rejected; falling back to prompt-emulated tool-calling.',
+                toolErr,
+              );
+              const toolGuide = (request.tools ?? [])
+                .map(
+                  (t) =>
+                    `Tool "${t.name}": ${t.description}\nInput JSON schema: ${JSON.stringify(t.parameters)}`,
+                )
+                .join('\n\n');
+              const emulatedSystem = `You have access to the following tool(s):\n${toolGuide}\n\nIf you need to call a tool, respond ONLY with:\n<tool_call>{"name":"TOOL_NAME","arguments":{...}}</tool_call>\nOtherwise answer the user directly with citations.`;
+              const existingPrompts = adapted.initialPrompts ?? [];
+              const mergedInitialPrompts: PromptApiMessage[] =
+                existingPrompts.length > 0 && existingPrompts[0].role === 'system'
+                  ? [
+                      {
+                        role: 'system',
+                        content: `${extractTextFromContent(
+                          typeof existingPrompts[0].content === 'string'
+                            ? existingPrompts[0].content
+                            : '',
+                        )}\n\n${emulatedSystem}`.trim(),
+                      },
+                      ...existingPrompts.slice(1).filter((p) => p.role !== 'system'),
+                    ]
+                  : [
+                      { role: 'system', content: emulatedSystem },
+                      ...existingPrompts.filter((p) => p.role !== 'system'),
+                    ];
+              executionSession = await this.createSessionWithThinkingFallback(api, {
+                expectedInputs: adapted.expectedInputs,
+                initialPrompts: mergedInitialPrompts,
+                samplingMode: adapted.samplingMode,
+                temperature: adapted.temperature,
+                signal: options?.signal,
+                thinkingEnabled,
+              });
+            }
+          } else {
+            executionSession = await this.createSessionWithThinkingFallback(api, {
+              expectedInputs: adapted.expectedInputs,
+              initialPrompts: adapted.initialPrompts,
+              samplingMode: adapted.samplingMode,
+              temperature: adapted.temperature,
+              signal: options?.signal,
+              thinkingEnabled,
+            });
+          }
         }
         shouldDestroyExecutionSession = true;
       } else if (session.clone) {
@@ -367,7 +456,115 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       let fullContent = '';
       let fullReasoning = '';
 
-      if (isRawMode && executionSession.prompt && !options?.onChunk) {
+      if (hasTools && usingNativeTools && executionSession.prompt) {
+        const maxToolCalls = request.maxToolCalls ?? 2;
+        let toolRound = 0;
+        let nextInput: string | readonly PromptApiMessage[] | readonly unknown[] = promptInput;
+
+        while (toolRound <= maxToolCalls) {
+          if (options?.signal?.aborted) {
+            throw new DOMException('Operation aborted.', 'AbortError');
+          }
+          const rawResult = await executionSession.prompt(nextInput, {
+            signal: options?.signal,
+          });
+          const parsedCall = this.tryParseNativeToolCall(rawResult);
+          if (parsedCall && parsedCall.name && toolMap.has(parsedCall.name) && toolRound < maxToolCalls) {
+            toolRound += 1;
+            const tool = toolMap.get(parsedCall.name)!;
+            let toolOutput: unknown;
+            try {
+              toolOutput = await tool.execute(parsedCall.arguments ?? {});
+            } catch (execErr) {
+              toolOutput = {
+                error: execErr instanceof Error ? execErr.message : String(execErr),
+              };
+            }
+            nextInput = [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'tool-response',
+                    value: {
+                      callId: parsedCall.callId ?? `call-${toolRound}`,
+                      name: parsedCall.name,
+                      result: toolOutput,
+                    },
+                  },
+                ],
+              },
+            ];
+            continue;
+          }
+          fullContent = typeof rawResult === 'string' ? rawResult : String(rawResult ?? '');
+          if (fullContent) {
+            options?.onChunk?.({
+              id: completionId,
+              model: request.model,
+              delta: { content: fullContent },
+            });
+          }
+          break;
+        }
+      } else if (hasTools && !usingNativeTools && executionSession.prompt) {
+        const maxToolCalls = request.maxToolCalls ?? 2;
+        let toolRound = 0;
+        let nextInput: string | readonly PromptApiMessage[] = promptInput;
+
+        while (toolRound <= maxToolCalls) {
+          if (options?.signal?.aborted) {
+            throw new DOMException('Operation aborted.', 'AbortError');
+          }
+          const text = await executionSession.prompt(nextInput, {
+            signal: options?.signal,
+          });
+          const match = /<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/i.exec(text);
+          if (match && toolRound < maxToolCalls) {
+            try {
+              const payload = JSON.parse(match[1]) as {
+                readonly name?: string;
+                readonly arguments?: Readonly<Record<string, unknown>>;
+              };
+              if (payload.name && toolMap.has(payload.name)) {
+                toolRound += 1;
+                const tool = toolMap.get(payload.name)!;
+                let toolOutput: unknown;
+                try {
+                  toolOutput = await tool.execute(payload.arguments ?? {});
+                } catch (execErr) {
+                  toolOutput = {
+                    error: execErr instanceof Error ? execErr.message : String(execErr),
+                  };
+                }
+                nextInput = `Tool "${payload.name}" returned:\n${JSON.stringify(toolOutput)}\n\nNow answer the user's question using these results and include inline author-year citations like (Smith et al., 2023).`;
+                continue;
+              }
+            } catch {
+              // Fall through and emit raw response
+            }
+          }
+          fullContent = text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '').trim();
+          if (!fullContent && toolRound === 0) {
+            fullContent = (
+              await executionSession.prompt(
+                'Answer the user question directly using the provided research context and include inline author-year citations when relevant.',
+                { signal: options?.signal },
+              )
+            )
+              .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '')
+              .trim();
+          }
+          if (fullContent) {
+            options?.onChunk?.({
+              id: completionId,
+              model: request.model,
+              delta: { content: fullContent },
+            });
+          }
+          break;
+        }
+      } else if (isRawMode && executionSession.prompt && !options?.onChunk) {
         let text: string;
         if (request.responseSchema) {
           try {
@@ -732,6 +929,29 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     } finally {
       this.baseSession = null;
     }
+  }
+
+  private tryParseNativeToolCall(raw: unknown): PromptApiToolCall | null {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const obj = raw as PromptApiToolCall;
+      if (obj.type === 'tool-call' && typeof obj.name === 'string') {
+        return obj;
+      }
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith('{') && trimmed.includes('"tool-call"')) {
+        try {
+          const parsed = JSON.parse(trimmed) as PromptApiToolCall;
+          if (parsed.type === 'tool-call' && typeof parsed.name === 'string') {
+            return parsed;
+          }
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
   }
 
   private isAbortError(err: unknown): boolean {

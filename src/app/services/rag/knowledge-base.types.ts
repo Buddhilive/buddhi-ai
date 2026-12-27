@@ -71,6 +71,7 @@ export interface RetrievedContext {
   readonly parentContent: string;
   readonly matchedExcerpt: string;
   readonly rrfScore: number;
+  readonly cosineSimilarity?: number;
 }
 
 export interface DocumentListPage {

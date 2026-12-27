@@ -83,6 +83,8 @@ export function spanKindLabel(kind: ChatTraceSpanKind): string {
       return 'ENGINE';
     case 'rag':
       return 'RAG';
+    case 'search':
+      return 'SEARCH';
     case 'prompt':
       return 'PROMPT';
     case 'generation':

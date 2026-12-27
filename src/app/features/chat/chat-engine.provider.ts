@@ -1,9 +1,17 @@
 import { inject, Injectable } from '@angular/core';
 import type {
+  EngineTool,
   OpenAiChatCompletionChunk,
+  OpenAiChatCompletionRequest,
   OpenAiChatMessage,
   OpenAiContentPart,
 } from '../../services/ai-engines/ai-engine.types';
+import {
+  formatOpenAlexAuthorsSummary,
+  formatOpenAlexContextBlock,
+  OpenAlexSearchService,
+} from '../../services/search/openalex-search.service';
+import type { OpenAlexWork } from '../../services/search/openalex.types';
 import { ModelEngineCoordinatorService } from '../../services/ai-engines/model-engine-coordinator.service';
 import {
   buildTwoPassPolishPrompt,
@@ -21,6 +29,7 @@ import type {
   ChatResponseCallbacks,
   ChatResponseProvider,
   ChatResponseRequest,
+  ChatSourceLink,
   ChatThoughtStep,
   ChatTraceSpan,
 } from './chat.models';
@@ -186,10 +195,31 @@ function formatUserError(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function openAlexWorkToSourceLink(work: OpenAlexWork): ChatSourceLink {
+  return {
+    title: work.title,
+    href: work.url,
+    citationType: 'openalex',
+    citationKey: work.citationKey,
+    authors: formatOpenAlexAuthorsSummary(work.authors),
+    year: work.year,
+    venue: work.venue,
+    citedByCount: work.citedByCount,
+    snippet: work.abstract || undefined,
+  };
+}
+
+const OPENALEX_GROUNDING_INSTRUCTION =
+  'When using information from OpenAlex research results, ALWAYS cite sources inline using the exact author-year key in parentheses, e.g. (Smith et al., 2023) or grouped (Smith et al., 2023; Jones, 2024). Do not invent papers or citations not present in the results.';
+
+const MAX_OPENALEX_CALLS_PER_TURN = 2;
+const MAX_OPENALEX_CONTEXT_TOKENS = 2000;
+
 @Injectable({ providedIn: 'root' })
 export class ChatEngineProvider implements ChatResponseProvider {
   private readonly coordinator = inject(ModelEngineCoordinatorService);
   private readonly knowledgeBase = inject(KnowledgeBaseService);
+  private readonly openAlexSearch = inject(OpenAlexSearchService);
   private readonly memGpt = inject(MemGptOrchestratorService);
   private readonly mem0Consolidator = inject(Mem0ConsolidatorService);
   private readonly settings = inject(SettingsService);
@@ -303,6 +333,9 @@ export class ChatEngineProvider implements ChatResponseProvider {
       const humanizer = this.settings.humanizer();
       const humanizerActive = humanizer.enabled && humanizer.level !== 'off';
 
+      let topKbSimilarity: number | null = null;
+      let kbMatchCount = 0;
+
       if (request.ragEnabled) {
         const embeddingAvailable = this.knowledgeBase.isEmbeddingModelAvailable?.() ?? true;
         if (!embeddingAvailable) {
@@ -360,6 +393,14 @@ export class ChatEngineProvider implements ChatResponseProvider {
           }
 
           if (retrieved.length > 0) {
+            kbMatchCount = retrieved.length;
+            topKbSimilarity = Math.max(
+              ...retrieved.map((ctx) =>
+                typeof ctx.cosineSimilarity === 'number' && Number.isFinite(ctx.cosineSimilarity)
+                  ? ctx.cosineSimilarity
+                  : 0,
+              ),
+            );
             const { systemMessage, usedContexts } = buildRagSystemMessage(retrieved);
             messages.unshift(systemMessage);
             emitSpanEnd(`${request.branchId}-rag`, 'success', {
@@ -398,11 +439,12 @@ export class ChatEngineProvider implements ChatResponseProvider {
                 title: ctx.documentTitle,
                 href: buildKnowledgeBaseSourceUrl(ctx),
                 citationIndex: ctx.citationIndex,
+                citationType: 'kb' as const,
                 documentId: ctx.documentId,
                 sectionTitle: ctx.headingPath || 'Document Body',
                 pageNumber: ctx.pageNumber,
                 snippet: ctx.matchedExcerpt,
-                score: ctx.rrfScore,
+                score: ctx.cosineSimilarity ?? ctx.rrfScore,
               })),
             }));
           } else {
@@ -423,6 +465,194 @@ export class ChatEngineProvider implements ChatResponseProvider {
           }
         }
       }
+
+      const searchEnabled = request.webSearch === true;
+      const kbThreshold = this.settings.kbSimilarityThreshold();
+      const collectedOpenAlexWorks: OpenAlexWork[] = [];
+      let openAlexCallCount = 0;
+
+      const executeOpenAlexSearch = async (
+        query: string,
+        mode: 'forced' | 'tool',
+        reason?: string,
+      ): Promise<{
+        readonly ok: boolean;
+        readonly works: readonly OpenAlexWork[];
+        readonly rateLimited: boolean;
+        readonly error?: string;
+      }> => {
+        if (openAlexCallCount >= MAX_OPENALEX_CALLS_PER_TURN) {
+          return {
+            ok: false,
+            works: [],
+            rateLimited: false,
+            error: 'Maximum OpenAlex search calls reached for this turn.',
+          };
+        }
+        openAlexCallCount += 1;
+        const callIndex = openAlexCallCount;
+        const stepId = `search-${callIndex}`;
+        const spanId = `${request.branchId}-search-${callIndex}`;
+        const stepLabel =
+          mode === 'forced'
+            ? `Searching OpenAlex: ${query}`
+            : `Tool search (OpenAlex): ${query}`;
+
+        emitSpanStart({
+          id: spanId,
+          kind: 'search',
+          name: mode === 'forced' ? 'OpenAlex Search (Forced)' : 'OpenAlex Search (Tool)',
+          status: 'running',
+          startedAt: new Date().toISOString(),
+          input: { query, mode, reason, callIndex },
+        });
+        callbacks.onPatchBranch((b) => ({
+          ...b,
+          steps: upsertThoughtStep(b.steps, {
+            id: stepId,
+            kind: 'search',
+            label: stepLabel,
+            ...(reason ? { description: reason } : {}),
+            status: 'active',
+          }),
+        }));
+
+        const result = await this.openAlexSearch.search(query, {
+          perPage: 5,
+          signal,
+          existingKeys: collectedOpenAlexWorks,
+        });
+
+        if (result.works.length > 0) {
+          collectedOpenAlexWorks.push(...result.works);
+          const newLinks = result.works.map(openAlexWorkToSourceLink);
+          callbacks.onPatchBranch((b) => ({
+            ...b,
+            steps: upsertThoughtStep(b.steps, {
+              id: stepId,
+              kind: 'search',
+              label: `Searched OpenAlex: ${query}`,
+              description: `Found ${result.works.length} research ${result.works.length === 1 ? 'paper' : 'papers'}${reason ? ` (${reason})` : ''}`,
+              status: 'complete',
+              searchResults: result.works.map((w) => `(${w.citationKey}) ${w.title}`),
+            }),
+            sources: [...b.sources, ...newLinks],
+          }));
+          emitSpanEnd(spanId, 'success', {
+            output: {
+              count: result.works.length,
+              works: result.works.map((w) => ({
+                citationKey: w.citationKey,
+                title: w.title,
+                year: w.year,
+                url: w.url,
+              })),
+            },
+            metadata: { mode, reason },
+          });
+          return { ok: true, works: result.works, rateLimited: false };
+        }
+
+        const failureNote = result.rateLimited
+          ? 'Rate limited (429). Add a free OpenAlex API key in Settings.'
+          : result.error
+            ? `Search unavailable: ${result.error}`
+            : 'No matching OpenAlex papers found.';
+        callbacks.onPatchBranch((b) => ({
+          ...b,
+          steps: upsertThoughtStep(b.steps, {
+            id: stepId,
+            kind: 'search',
+            label: `Searched OpenAlex: ${query}`,
+            description: failureNote,
+            status: 'complete',
+          }),
+        }));
+        emitSpanEnd(spanId, result.error ? 'error' : 'success', {
+          output: { count: 0 },
+          ...(result.error ? { error: result.error } : {}),
+          metadata: { mode, reason, rateLimited: result.rateLimited },
+        });
+        return {
+          ok: false,
+          works: [],
+          rateLimited: result.rateLimited,
+          error: result.error,
+        };
+      };
+
+      const shouldForceSearch =
+        searchEnabled &&
+        (!request.ragEnabled ||
+          kbMatchCount === 0 ||
+          (topKbSimilarity !== null && topKbSimilarity < kbThreshold));
+
+      if (shouldForceSearch) {
+        const forceReason = !request.ragEnabled
+          ? 'Knowledge Base disabled'
+          : kbMatchCount === 0
+            ? 'no Knowledge Base matches'
+            : `low KB similarity ${(topKbSimilarity ?? 0).toFixed(2)} < ${kbThreshold.toFixed(2)}`;
+        const forced = await executeOpenAlexSearch(request.prompt, 'forced', forceReason);
+        if (signal.aborted) {
+          callbacks.onTraceEvent?.({
+            type: 'trace-finish',
+            status: 'aborted',
+            endedAt: new Date().toISOString(),
+            durationMs: Math.max(1, Math.round(performance.now() - requestStartMs)),
+          });
+          return;
+        }
+        if (forced.works.length > 0) {
+          const budget = request.ragEnabled && kbMatchCount > 0 ? 1500 : MAX_OPENALEX_CONTEXT_TOKENS;
+          const { text } = formatOpenAlexContextBlock(forced.works, budget);
+          messages.unshift({
+            role: 'system',
+            content: `${OPENALEX_GROUNDING_INSTRUCTION}\n\nOpenAlex Research Results:\n${text}`,
+          });
+        }
+      }
+
+      const remainingToolCalls = Math.max(0, MAX_OPENALEX_CALLS_PER_TURN - openAlexCallCount);
+      const searchTools: readonly EngineTool[] | undefined =
+        searchEnabled && remainingToolCalls > 0
+          ? [
+              {
+                name: 'search_openalex',
+                description:
+                  'Search OpenAlex for scholarly research papers, authors, publication years, DOIs, and abstracts.',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    query: {
+                      type: 'string',
+                      description: 'Concise academic search query keywords.',
+                    },
+                  },
+                  required: ['query'],
+                },
+                execute: async (args) => {
+                  const rawQuery = typeof args['query'] === 'string' ? args['query'].trim() : '';
+                  const q = rawQuery || request.prompt;
+                  const res = await executeOpenAlexSearch(q, 'tool', 'model tool call');
+                  if (!res.ok) {
+                    return {
+                      query: q,
+                      count: 0,
+                      message: res.error ?? 'No results found.',
+                    };
+                  }
+                  const { text } = formatOpenAlexContextBlock(res.works, 1500);
+                  return {
+                    query: q,
+                    count: res.works.length,
+                    results: text,
+                    instruction: OPENALEX_GROUNDING_INSTRUCTION,
+                  };
+                },
+              },
+            ]
+          : undefined;
 
       let memGptBudget: unknown;
       let memGptMode: 'capable' | 'fallback' | null = null;
@@ -487,11 +717,12 @@ export class ChatEngineProvider implements ChatResponseProvider {
         },
       });
 
-      const completionRequest = {
+      const completionRequest: OpenAiChatCompletionRequest = {
         model: request.model.id,
         messages,
         stream: true,
         reasoning: { enabled: request.reasoningEnabled },
+        ...(searchTools ? { tools: searchTools, maxToolCalls: remainingToolCalls } : {}),
       };
 
       emitSpanStart({

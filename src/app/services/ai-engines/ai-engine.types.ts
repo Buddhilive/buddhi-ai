@@ -49,6 +49,16 @@ export interface LiteRtRequestConfig {
   };
 }
 
+export interface EngineToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
+}
+
+export interface EngineTool extends EngineToolDefinition {
+  readonly execute: (args: Readonly<Record<string, unknown>>) => Promise<unknown> | unknown;
+}
+
 export interface OpenAiChatCompletionRequest {
   readonly model: string;
   readonly messages: readonly OpenAiChatMessage[];
@@ -64,6 +74,12 @@ export interface OpenAiChatCompletionRequest {
   readonly rawMode?: boolean;
   /** Optional JSON Schema passed to engines supporting native structured output (e.g. Chrome responseConstraint). */
   readonly responseSchema?: Readonly<Record<string, unknown>>;
+  /** Optional executable tools for engines supporting native tool calling (AutoToolChat / Prompt API tools). */
+  readonly tools?: readonly EngineTool[];
+  /** Maximum number of tool call rounds allowed per completion turn. */
+  readonly maxToolCalls?: number;
+  /** Serializable tool schemas passed across worker boundaries. */
+  readonly toolDefinitions?: readonly EngineToolDefinition[];
   readonly litertConfig?: LiteRtRequestConfig;
 }
 

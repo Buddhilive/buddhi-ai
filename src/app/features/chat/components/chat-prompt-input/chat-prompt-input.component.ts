@@ -6,6 +6,7 @@ import {
   LucideBrain,
   LucideCheck,
   LucideChevronDown,
+  LucideSearch,
 } from '@lucide/angular';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../../../components/ui/alert';
 import { LkBadge } from '../../../../components/ui/badge';
@@ -72,6 +73,7 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
     LucideBrain,
     LucideCheck,
     LucideChevronDown,
+    LucideSearch,
     LkAlert,
     LkAlertTitle,
     LkAlertDescription,
@@ -269,6 +271,28 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                 </lk-tooltip-content>
               </lk-tooltip>
 
+              <lk-tooltip>
+                <button
+                  lkPromptInputButton
+                  lkTooltipTrigger
+                  size="icon-sm"
+                  data-testid="search-toggle-button"
+                  [disabled]="isInputLocked()"
+                  [pressed]="searchEnabled()"
+                  [attr.aria-label]="
+                    searchEnabled()
+                      ? 'Disable OpenAlex research search'
+                      : 'Enable OpenAlex research search'
+                  "
+                  (click)="toggleSearch.emit()"
+                >
+                  <svg lucideSearch class="size-3.5" aria-hidden="true" />
+                </button>
+                <lk-tooltip-content>
+                  {{ searchEnabled() ? 'Research Search (OpenAlex): On' : 'Research Search (OpenAlex): Off' }}
+                </lk-tooltip-content>
+              </lk-tooltip>
+
               <lk-model-selector [(open)]="modelSelectorOpen">
                 <button
                   lkModelSelectorTrigger
@@ -390,6 +414,7 @@ export class ChatPromptInputComponent implements OnInit {
   readonly activeThreadKey = input<string | null>(null);
   readonly reasoningEnabled = input<boolean>(true);
   readonly ragEnabled = input<boolean>(true);
+  readonly searchEnabled = input<boolean>(true);
   readonly hasKnowledgeDocs = input<boolean>(false);
   readonly status = input.required<ChatSubmitStatus>();
   readonly isSwitching = input<boolean>(false);
@@ -407,6 +432,7 @@ export class ChatPromptInputComponent implements OnInit {
   readonly selectModel = output<string>();
   readonly toggleReasoning = output<void>();
   readonly toggleRag = output<void>();
+  readonly toggleSearch = output<void>();
 
 
   protected readonly modelSelectorOpen = signal(false);

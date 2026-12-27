@@ -142,6 +142,7 @@ export class ChatStore implements OnDestroy {
   readonly selectedModelId = signal<string>('');
   readonly reasoningEnabled = signal<boolean>(true);
   readonly ragEnabled = signal<boolean>(true);
+  readonly searchEnabled = signal<boolean>(true);
   readonly hasKnowledgeDocs = computed<boolean>(() => this.knowledgeBase.readyDocumentCount() > 0);
   readonly chatStatus = signal<ChatSubmitStatus>('ready');
   readonly copiedMessageId = signal<string | null>(null);
@@ -302,6 +303,10 @@ export class ChatStore implements OnDestroy {
 
   toggleRag(): void {
     this.ragEnabled.update((v) => !v);
+  }
+
+  toggleSearch(): void {
+    this.searchEnabled.update((v) => !v);
   }
 
   appendEngineError(message: string, modelId?: string): void {
@@ -774,6 +779,7 @@ export class ChatStore implements OnDestroy {
         prompt,
         attachments: sanitizeAttachmentsForTrace(attachments),
         ragEnabled: ragActive,
+        webSearch: this.searchEnabled(),
         reasoningEnabled: this.reasoningEnabled(),
         variantIndex,
       },
@@ -790,6 +796,7 @@ export class ChatStore implements OnDestroy {
         model,
         reasoningEnabled: this.reasoningEnabled(),
         ragEnabled: ragActive,
+        webSearch: this.searchEnabled(),
         history,
         compactedSummary,
         compactedUpToMessageId,

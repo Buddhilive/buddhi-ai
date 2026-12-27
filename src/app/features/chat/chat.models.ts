@@ -19,6 +19,12 @@ export interface ChatSourceLink {
   readonly title: string;
   readonly href: string;
   readonly citationIndex?: number;
+  readonly citationType?: 'kb' | 'openalex';
+  readonly citationKey?: string;
+  readonly authors?: string;
+  readonly year?: number | null;
+  readonly venue?: string | null;
+  readonly citedByCount?: number;
   readonly documentId?: string;
   readonly sectionTitle?: string;
   readonly pageNumber?: number;
@@ -43,7 +49,7 @@ export interface ChatThoughtStep {
   readonly label: string;
   readonly description?: string;
   readonly status: 'pending' | 'active' | 'complete';
-  readonly kind?: 'init' | 'rag' | 'reasoning';
+  readonly kind?: 'init' | 'rag' | 'search' | 'reasoning';
   readonly searchResults?: readonly string[];
   readonly content?: string;
 }
@@ -80,6 +86,7 @@ export type ChatTraceStatus = 'running' | 'success' | 'error' | 'aborted' | 'ski
 export type ChatTraceSpanKind =
   | 'init'
   | 'rag'
+  | 'search'
   | 'prompt'
   | 'generation'
   | 'compaction'
