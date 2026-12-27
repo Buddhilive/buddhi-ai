@@ -45,7 +45,7 @@ const CATEGORY_LABELS: Record<BackupCategory, string> = {
   chats: 'Chats',
   knowledgeBase: 'Knowledge Base',
   memory: 'MemGPT Memory',
-  lab: 'Agent Laboratory & AgentRxiv',
+  lab: 'Agent Laboratory',
   settings: 'Settings & Theme',
   usage: 'Usage Analytics',
 };

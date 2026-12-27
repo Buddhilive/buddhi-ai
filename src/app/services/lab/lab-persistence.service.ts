@@ -1,13 +1,11 @@
 import { isPlatformBrowser } from '@angular/common';
 import { inject, Injectable, PLATFORM_ID } from '@angular/core';
 import type { RestoreMode } from '../backup.types';
-import { LiteRtEmbeddingEngineService } from '../ai-engines/litert-embedding-engine.service';
-import { KB_EMBEDDING_MODEL_ID, KnowledgeBaseService } from '../rag/knowledge-base.service';
+import { KnowledgeBaseService } from '../rag/knowledge-base.service';
 import type {
   LabArtifact,
   LabBackup,
   LabCheckpointRecord,
-  LabPreprint,
   LabProject,
   LabProjectPage,
 } from './lab.types';
@@ -16,7 +14,6 @@ import type {
 export class LabPersistenceService {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly kb = inject(KnowledgeBaseService);
-  private readonly embeddingEngine = inject(LiteRtEmbeddingEngineService);
 
   async upsertProject(project: LabProject): Promise<LabProject> {
     if (!this.isBrowser) return project;
@@ -96,50 +93,9 @@ export class LabPersistenceService {
     });
   }
 
-  async publishPreprint(preprint: LabPreprint): Promise<LabPreprint> {
-    if (!this.isBrowser) return preprint;
-    const embedding = await this.tryComputeEmbedding(
-      `${preprint.title}\n\n${preprint.abstract}`,
-      'search_document',
-    );
-    return this.kb.executeWorkerRpc<LabPreprint>({
-      id: 0,
-      type: 'labPublishPreprint',
-      payload: { preprint, embedding },
-    });
-  }
-
-  async searchPreprints(params: {
-    readonly query: string;
-    readonly excludeProjectId?: string | null;
-    readonly limit?: number;
-  }): Promise<readonly LabPreprint[]> {
-    if (!this.isBrowser) return [];
-    const queryEmbedding = await this.tryComputeEmbedding(params.query, 'search_query');
-    return this.kb.executeWorkerRpc<readonly LabPreprint[]>({
-      id: 0,
-      type: 'labSearchPreprints',
-      payload: {
-        query: params.query,
-        queryEmbedding,
-        excludeProjectId: params.excludeProjectId ?? null,
-        limit: params.limit ?? 5,
-      },
-    });
-  }
-
-  async incrementPreprintCitations(preprintIds: readonly string[]): Promise<void> {
-    if (!this.isBrowser || preprintIds.length === 0) return;
-    await this.kb.executeWorkerRpc<boolean>({
-      id: 0,
-      type: 'labIncrementPreprintCitations',
-      payload: { preprintIds },
-    });
-  }
-
   async exportAllForBackup(): Promise<LabBackup> {
     if (!this.isBrowser) {
-      return { projects: [], checkpoints: [], artifacts: [], preprints: [] };
+      return { projects: [], checkpoints: [], artifacts: [] };
     }
     return this.kb.executeWorkerRpc<LabBackup>({
       id: 0,
@@ -154,27 +110,5 @@ export class LabPersistenceService {
       type: 'labRestoreAll',
       payload: { backup, mode },
     });
-  }
-
-  private async tryComputeEmbedding(
-    text: string,
-    taskType: 'search_document' | 'search_query',
-  ): Promise<readonly number[] | null> {
-    const trimmed = text.trim();
-    if (!trimmed) return null;
-    try {
-      const ready = await this.kb.ensureEmbeddingEngineReady({ silent: true });
-      if (!ready) return null;
-      const res = await this.embeddingEngine.embeddings.create({
-        model: KB_EMBEDDING_MODEL_ID,
-        input: trimmed.slice(0, 4000),
-        taskType,
-        normalize: true,
-      });
-      const first = res.data[0]?.embedding;
-      return Array.isArray(first) ? first : null;
-    } catch {
-      return null;
-    }
   }
 }

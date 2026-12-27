@@ -3,7 +3,6 @@ import type {
   LabArtifact,
   LabBackup,
   LabCheckpointRecord,
-  LabPreprint,
   LabProject,
 } from '../lab/lab.types';
 import type {
@@ -343,29 +342,6 @@ export type KbWorkerRequest =
       readonly id: number;
       readonly type: 'labListArtifacts';
       readonly payload: { readonly projectId: string };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'labPublishPreprint';
-      readonly payload: {
-        readonly preprint: LabPreprint;
-        readonly embedding?: readonly number[] | null;
-      };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'labSearchPreprints';
-      readonly payload: {
-        readonly query: string;
-        readonly queryEmbedding?: readonly number[] | null;
-        readonly excludeProjectId?: string | null;
-        readonly limit?: number;
-      };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'labIncrementPreprintCitations';
-      readonly payload: { readonly preprintIds: readonly string[] };
     }
   | { readonly id: number; readonly type: 'labExportAll' }
   | {

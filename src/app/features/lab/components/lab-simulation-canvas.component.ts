@@ -85,16 +85,6 @@ const STATIONS: readonly StationDef[] = [
       { col: 5, row: 9 },
     ],
   },
-  {
-    id: 'agentrxiv_terminal',
-    label: 'AGENTRXIV',
-    accent: '#10b981',
-    anchor: { col: 15, row: 10 },
-    idleSlots: [
-      { col: 14, row: 9 },
-      { col: 16, row: 9 },
-    ],
-  },
 ];
 
 // Blocked furniture tiles for A* pathfinding
@@ -110,8 +100,6 @@ const BLOCKED_TILES = new Set<string>([
   '15,2', '16,2', '17,2', '15,3', '16,3', '17,3',
   // Critique desk
   '2,10', '3,10', '2,11', '3,11',
-  // AgentRxiv server rack
-  '16,10', '17,10', '16,11', '17,11',
 ]);
 
 const ROLE_ORDER: readonly LabAgentRole[] = [
@@ -311,7 +299,6 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
   private idleWanderTimer = 0;
 
   private pyodideScreenColor = '#38bdf8';
-  private rxivPulseUntil = 0;
 
   // Cached transform for mapping clicks from display canvas to logical pixel coordinates
   private drawRect = { x: 0, y: 0, w: NATIVE_W, h: NATIVE_H, scale: 1 };
@@ -444,17 +431,6 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
           eng.bubbleText = event.summary;
         }
         this.activeStatusBanner.set(event.summary);
-        break;
-      }
-      case 'preprint_published': {
-        this.rxivPulseUntil = performance.now() + 8000;
-        const prof = this.agents.get('professor');
-        if (prof) {
-          const rxiv = STATIONS.find((s) => s.id === 'agentrxiv_terminal')!;
-          prof.path = findGridPath({ col: prof.x, row: prof.y }, rxiv.anchor);
-          prof.bubbleText = 'Published to AgentRxiv!';
-        }
-        this.activeStatusBanner.set(`Published to Local AgentRxiv: ${event.title}`);
         break;
       }
       case 'checkpoint_paused': {
@@ -656,7 +632,6 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     this.drawWhiteboardStation(ctx);
     this.drawPyodideStation(ctx, now);
     this.drawCritiqueStation(ctx);
-    this.drawAgentRxivStation(ctx, now);
 
     // 4. Depth-sort scientists by Y coordinate (classic 3/4 oblique painter's algorithm)
     const sortedAgents = Array.from(this.agents.values()).sort((a, b) => a.y - b.y);
@@ -769,30 +744,6 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     ctx.fillRect(3 * TILE + 10, 10 * TILE + 3, 5, 5);
   }
 
-  private drawAgentRxivStation(ctx: CanvasRenderingContext2D, now: number): void {
-    const rx = 16 * TILE;
-    const ry = 9 * TILE + 8;
-    const pulsing = now < this.rxivPulseUntil;
-
-    // Server rack (3/4 oblique tall cabinet)
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(rx, ry, 28, 32);
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(rx + 2, ry + 3, 24, 26);
-
-    // Server blades + blinking emerald LEDs
-    const blink = Math.floor(now / 350) % 2 === 0;
-    for (let i = 0; i < 4; i++) {
-      const by = ry + 5 + i * 6;
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(rx + 4, by, 20, 4);
-      ctx.fillStyle = pulsing || (blink && i % 2 === 0) ? '#10b981' : '#065f46';
-      ctx.fillRect(rx + 6, by + 1, 2, 2);
-      ctx.fillStyle = !blink && i % 2 === 1 ? '#38bdf8' : '#1e3a5f';
-      ctx.fillRect(rx + 10, by + 1, 2, 2);
-    }
-  }
-
   private drawObliqueDesk(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -891,7 +842,6 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
       whiteboard: { col: 10, row: 2.3 },
       workbench: { col: 16.5, row: 2.3 },
       critique_desk: { col: 3.2, row: 12.2 },
-      agentrxiv_terminal: { col: 16.9, row: 12.2 },
     };
 
     for (const st of STATIONS) {

@@ -2,7 +2,6 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
   LucideArrowRight,
-  LucideBookOpen,
   LucideFlaskConical,
   LucidePlus,
   LucideSearch,
@@ -93,21 +92,15 @@ const PAGE_SIZE = 9;
               <span>Agent Laboratory</span>
             </h1>
             <p class="text-sm text-muted-foreground">
-              Autonomous browser-local multi-agent research with interactive 3D simulation, Pyodide
-              experiments, and local AgentRxiv preprints.
+              Autonomous browser-local multi-agent research with interactive 2D pixel-art lab
+              simulation and Pyodide experiments.
             </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <a lkButton routerLink="/app/lab/agentrxiv" variant="outline" class="gap-2">
-              <lk-icon [icon]="BookIcon" class="size-4" />
-              <span>AgentRxiv</span>
-            </a>
-            <a lkButton routerLink="/app/lab/new" class="gap-2">
-              <lk-icon [icon]="PlusIcon" class="size-4" />
-              <span>New Research</span>
-            </a>
-          </div>
+          <a lkButton routerLink="/app/lab/new" class="gap-2">
+            <lk-icon [icon]="PlusIcon" class="size-4" />
+            <span>New Research</span>
+          </a>
         </div>
 
         <!-- Search Bar -->
@@ -149,7 +142,7 @@ const PAGE_SIZE = 9;
               {{
                 searchQuery().trim()
                   ? 'Try a different search term or clear your filter.'
-                  : 'Launch the 3D Agent Laboratory to enter a hypothesis and watch your AI research team investigate, run Python experiments, and publish preprints.'
+                  : 'Launch the Agent Laboratory to enter a hypothesis and watch your AI research team investigate, run Python experiments, and draft manuscripts.'
               }}
             </p>
             @if (!searchQuery().trim()) {
@@ -169,12 +162,6 @@ const PAGE_SIZE = 9;
                       {{ statusLabel(project.status) }}
                     </span>
                     <div class="flex items-center gap-1">
-                      @if (project.publishedToAgentRxiv) {
-                        <span lkBadge variant="outline" class="gap-1 text-[10px]">
-                          <lk-icon [icon]="BookIcon" class="size-3" />
-                          <span>AgentRxiv</span>
-                        </span>
-                      }
                       <button
                         lkButton
                         type="button"
@@ -270,8 +257,8 @@ const PAGE_SIZE = 9;
         <lk-alert-dialog-header>
           <lk-alert-dialog-title>Delete Research Project?</lk-alert-dialog-title>
           <lk-alert-dialog-description>
-            This permanently deletes "{{ deleteTarget()?.title }}" along with its saved checkpoints,
-            experiment artifacts, and any indexed local AgentRxiv preprint.
+            This permanently deletes "{{ deleteTarget()?.title }}" along with its saved checkpoints
+            and experiment artifacts.
           </lk-alert-dialog-description>
         </lk-alert-dialog-header>
         <lk-alert-dialog-footer>
@@ -300,7 +287,6 @@ export class LabProjectsPageComponent implements OnInit {
   protected readonly SearchIcon = LucideSearch;
   protected readonly TrashIcon = LucideTrash2;
   protected readonly ArrowRightIcon = LucideArrowRight;
-  protected readonly BookIcon = LucideBookOpen;
 
   protected readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalCount() / PAGE_SIZE)),

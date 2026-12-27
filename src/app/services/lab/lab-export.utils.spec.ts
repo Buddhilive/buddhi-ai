@@ -21,7 +21,6 @@ describe('lab-export.utils', () => {
       currentPhase: 'completed',
       runMode: 'checkpoint',
       rewards: { novelty: 7, rigor: 8, peerReview: 8, citationImpact: 0 },
-      publishedToAgentRxiv: true,
       createdAt: 1,
       updatedAt: 2,
     };

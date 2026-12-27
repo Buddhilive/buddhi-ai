@@ -1,24 +1,18 @@
 import type { PGlite } from '@electric-sql/pglite';
 import type { RestoreMode } from '../backup.types';
-import { escapeKbLikePattern, serializeVectorLiteral } from '../rag/knowledge-base-db.sql';
-import {
-  LAB_LIST_PROJECTS_SQL,
-  LAB_PREPRINTS_FTS_SEARCH_SQL,
-  LAB_PREPRINTS_HYBRID_SEARCH_SQL,
-} from './lab-db.sql';
+import { escapeKbLikePattern } from '../rag/knowledge-base-db.sql';
+import { LAB_LIST_PROJECTS_SQL } from './lab-db.sql';
 import type {
   LabArtifact,
   LabBackup,
   LabCheckpointRecord,
   LabCheckpointState,
   LabPhase,
-  LabPreprint,
   LabProject,
   LabProjectPage,
   LabProjectStatus,
   LabResearchRewards,
   LabRunMode,
-  LabSourceItem,
 } from './lab.types';
 
 interface RawLabProjectRow {
@@ -30,7 +24,6 @@ interface RawLabProjectRow {
   readonly current_phase: string;
   readonly run_mode: string;
   readonly rewards_json: LabResearchRewards | string | null;
-  readonly published_to_agentrxiv: boolean;
   readonly created_at: string | number;
   readonly updated_at: string | number;
   readonly total_count?: number;
@@ -54,20 +47,6 @@ interface RawLabArtifactRow {
   readonly mime_type: string;
   readonly metadata: Readonly<Record<string, unknown>> | string | null;
   readonly created_at: string | number;
-}
-
-interface RawLabPreprintRow {
-  readonly id: string;
-  readonly project_id: string;
-  readonly title: string;
-  readonly abstract: string;
-  readonly markdown: string;
-  readonly citations_json: readonly LabSourceItem[] | string | null;
-  readonly peer_review_score: number;
-  readonly citation_count: number;
-  readonly created_at: string | number;
-  readonly score?: number;
-  readonly embedding_text?: string | null;
 }
 
 function parseJsonField<T>(value: T | string | null | undefined, fallback: T): T {
@@ -103,7 +82,6 @@ function mapProjectRow(row: RawLabProjectRow): LabProject {
       peerReview: Number(rewards?.peerReview ?? 0),
       citationImpact: Number(rewards?.citationImpact ?? 0),
     },
-    publishedToAgentRxiv: Boolean(row.published_to_agentrxiv),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -123,40 +101,11 @@ function mapArtifactRow(row: RawLabArtifactRow): LabArtifact {
   };
 }
 
-function mapPreprintRow(row: RawLabPreprintRow): LabPreprint {
-  return {
-    id: row.id,
-    projectId: row.project_id,
-    title: row.title,
-    abstract: row.abstract,
-    markdown: row.markdown,
-    citationsJson: parseJsonField<readonly LabSourceItem[]>(row.citations_json, []),
-    peerReviewScore: Number(row.peer_review_score ?? 0),
-    citationCount: Number(row.citation_count ?? 0),
-    createdAt: Number(row.created_at),
-    ...(row.score != null ? { score: Number(row.score) } : {}),
-  };
-}
-
-function parseVectorText(raw: string | null | undefined): readonly number[] | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
-  const parts = trimmed.slice(1, -1).split(',');
-  const nums: number[] = [];
-  for (const p of parts) {
-    const n = Number(p);
-    if (!Number.isFinite(n)) return null;
-    nums.push(n);
-  }
-  return nums.length > 0 ? nums : null;
-}
-
 export async function handleLabUpsertProject(db: PGlite, project: LabProject): Promise<LabProject> {
   await db.query(
     `INSERT INTO lab_projects
-      (id, title, hypothesis, model_id, status, current_phase, run_mode, rewards_json, published_to_agentrxiv, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
+      (id, title, hypothesis, model_id, status, current_phase, run_mode, rewards_json, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
      ON CONFLICT (id) DO UPDATE SET
       title = EXCLUDED.title,
       hypothesis = EXCLUDED.hypothesis,
@@ -165,7 +114,6 @@ export async function handleLabUpsertProject(db: PGlite, project: LabProject): P
       current_phase = EXCLUDED.current_phase,
       run_mode = EXCLUDED.run_mode,
       rewards_json = EXCLUDED.rewards_json,
-      published_to_agentrxiv = EXCLUDED.published_to_agentrxiv,
       updated_at = EXCLUDED.updated_at;`,
     [
       project.id,
@@ -176,7 +124,6 @@ export async function handleLabUpsertProject(db: PGlite, project: LabProject): P
       project.currentPhase,
       project.runMode,
       JSON.stringify(project.rewards),
-      project.publishedToAgentRxiv,
       project.createdAt,
       project.updatedAt,
     ],
@@ -297,95 +244,11 @@ export async function handleLabListArtifacts(
   return res.rows.map(mapArtifactRow);
 }
 
-export async function handleLabPublishPreprint(
-  db: PGlite,
-  payload: {
-    readonly preprint: LabPreprint;
-    readonly embedding?: readonly number[] | null;
-  },
-): Promise<LabPreprint> {
-  const { preprint, embedding } = payload;
-  const vectorLiteral =
-    embedding && embedding.length > 0 ? serializeVectorLiteral(embedding) : null;
-  await db.query(
-    `INSERT INTO lab_preprints
-      (id, project_id, title, abstract, markdown, citations_json, peer_review_score, citation_count, created_at, embedding)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector)
-     ON CONFLICT (id) DO UPDATE SET
-       title = EXCLUDED.title,
-       abstract = EXCLUDED.abstract,
-       markdown = EXCLUDED.markdown,
-       citations_json = EXCLUDED.citations_json,
-       peer_review_score = EXCLUDED.peer_review_score,
-       embedding = COALESCE(EXCLUDED.embedding, lab_preprints.embedding);`,
-    [
-      preprint.id,
-      preprint.projectId,
-      preprint.title,
-      preprint.abstract,
-      preprint.markdown,
-      JSON.stringify(preprint.citationsJson),
-      preprint.peerReviewScore,
-      preprint.citationCount,
-      preprint.createdAt,
-      vectorLiteral,
-    ],
-  );
-  await db.query(
-    `UPDATE lab_projects SET published_to_agentrxiv = TRUE, updated_at = $2 WHERE id = $1;`,
-    [preprint.projectId, Date.now()],
-  );
-  return preprint;
-}
-
-export async function handleLabSearchPreprints(
-  db: PGlite,
-  payload: {
-    readonly query: string;
-    readonly queryEmbedding?: readonly number[] | null;
-    readonly excludeProjectId?: string | null;
-    readonly limit?: number;
-  },
-): Promise<readonly LabPreprint[]> {
-  const limit = Math.max(1, Math.min(20, payload.limit ?? 5));
-  const excludeProjectId = payload.excludeProjectId ?? null;
-  if (payload.queryEmbedding && payload.queryEmbedding.length > 0) {
-    const vec = serializeVectorLiteral(payload.queryEmbedding);
-    const res = await db.query<RawLabPreprintRow>(LAB_PREPRINTS_HYBRID_SEARCH_SQL, [
-      vec,
-      payload.query,
-      limit,
-      excludeProjectId,
-    ]);
-    return res.rows.map(mapPreprintRow);
-  }
-  const res = await db.query<RawLabPreprintRow>(LAB_PREPRINTS_FTS_SEARCH_SQL, [
-    payload.query,
-    limit,
-    excludeProjectId,
-  ]);
-  return res.rows.map(mapPreprintRow);
-}
-
-export async function handleLabIncrementPreprintCitations(
-  db: PGlite,
-  preprintIds: readonly string[],
-): Promise<void> {
-  if (preprintIds.length === 0) return;
-  await db.query(
-    `UPDATE lab_preprints SET citation_count = citation_count + 1 WHERE id = ANY($1::text[]);`,
-    [preprintIds],
-  );
-}
-
 export async function handleLabExportAll(db: PGlite): Promise<LabBackup> {
-  const [projRes, cpRes, artRes, prepRes] = await Promise.all([
+  const [projRes, cpRes, artRes] = await Promise.all([
     db.query<RawLabProjectRow>(`SELECT * FROM lab_projects ORDER BY created_at ASC;`),
     db.query<RawLabCheckpointRow>(`SELECT * FROM lab_checkpoints ORDER BY created_at ASC;`),
     db.query<RawLabArtifactRow>(`SELECT * FROM lab_artifacts ORDER BY created_at ASC;`),
-    db.query<RawLabPreprintRow>(
-      `SELECT id, project_id, title, abstract, markdown, citations_json, peer_review_score, citation_count, created_at, embedding::text AS embedding_text FROM lab_preprints ORDER BY created_at ASC;`,
-    ),
   ]);
 
   return {
@@ -398,10 +261,6 @@ export async function handleLabExportAll(db: PGlite): Promise<LabBackup> {
       createdAt: Number(r.created_at),
     })),
     artifacts: artRes.rows.map(mapArtifactRow),
-    preprints: prepRes.rows.map((r) => ({
-      ...mapPreprintRow(r),
-      embedding: parseVectorText(r.embedding_text),
-    })),
   };
 }
 
@@ -411,7 +270,7 @@ export async function handleLabRestoreAll(
   mode: RestoreMode,
 ): Promise<number> {
   if (mode === 'replace') {
-    await db.exec(`DELETE FROM lab_preprints; DELETE FROM lab_artifacts; DELETE FROM lab_checkpoints; DELETE FROM lab_projects;`);
+    await db.exec(`DELETE FROM lab_artifacts; DELETE FROM lab_checkpoints; DELETE FROM lab_projects;`);
   }
 
   let restored = 0;
@@ -424,12 +283,6 @@ export async function handleLabRestoreAll(
   }
   for (const artifact of backup.artifacts ?? []) {
     await handleLabUpsertArtifact(db, artifact);
-  }
-  for (const prep of backup.preprints ?? []) {
-    await handleLabPublishPreprint(db, {
-      preprint: prep,
-      embedding: prep.embedding ?? null,
-    });
   }
   return restored;
 }

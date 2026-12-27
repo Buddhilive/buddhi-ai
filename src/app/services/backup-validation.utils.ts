@@ -621,7 +621,6 @@ export function parseAndValidateBackupText(rawText: string): ParsedBackupPreview
       memoryArchivalEntries: memory?.archivalEntries?.length ?? 0,
       memoryRecallMessages: memory?.recallMessages?.length ?? 0,
       labProjects: lab?.projects?.length ?? 0,
-      labPreprints: lab?.preprints?.length ?? 0,
       hasSettings,
       usageEvents: usage?.length ?? 0,
     },

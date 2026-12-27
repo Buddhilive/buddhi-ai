@@ -89,7 +89,6 @@ export interface BackupCategoryCounts {
   readonly memoryArchivalEntries?: number;
   readonly memoryRecallMessages?: number;
   readonly labProjects?: number;
-  readonly labPreprints?: number;
   readonly hasSettings: boolean;
   readonly usageEvents: number;
 }

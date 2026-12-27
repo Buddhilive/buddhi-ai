@@ -58,14 +58,6 @@ export const routes: Routes = [
           ),
       },
       {
-        path: 'lab/agentrxiv',
-        title: 'Local AgentRxiv | BuddhiAI',
-        loadComponent: () =>
-          import('./features/lab/lab-agentrxiv-page.component').then(
-            (m) => m.LabAgentRxivPageComponent,
-          ),
-      },
-      {
         path: 'lab/new',
         title: 'New Research | Agent Laboratory | BuddhiAI',
         canDeactivate: [labActiveRunGuard],

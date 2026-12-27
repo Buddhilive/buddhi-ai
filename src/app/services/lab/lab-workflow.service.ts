@@ -220,7 +220,6 @@ export class LabWorkflowService {
       currentPhase: 'literature_review',
       runMode,
       rewards: { novelty: 0, rigor: 0, peerReview: 0, citationImpact: 0 },
-      publishedToAgentRxiv: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -263,41 +262,6 @@ export class LabWorkflowService {
     const nextPhase = this.resolveNextPhaseToRun(proj.currentPhase, this.state().phase);
     if (nextPhase === 'completed') return;
     await this.runFromPhase(nextPhase);
-  }
-
-  /**
-   * Manually publishes a completed project to local AgentRxiv if it wasn't auto-published.
-   */
-  async publishActiveProjectToAgentRxiv(): Promise<void> {
-    const proj = this.activeProject();
-    const st = this.state();
-    if (!proj || !st.manuscriptMarkdown.trim()) return;
-
-    const preprintId = st.publishedPreprintId ?? `axv-${nanoid(10)}`;
-    const abstract = this.extractAbstract(st.manuscriptMarkdown, proj.hypothesis);
-    const preprint = await this.persistence.publishPreprint({
-      id: preprintId,
-      projectId: proj.id,
-      title: proj.title,
-      abstract,
-      markdown: st.manuscriptMarkdown,
-      citationsJson: st.sources,
-      peerReviewScore: st.peerReview?.overallScore ?? 7,
-      citationCount: 0,
-      createdAt: Date.now(),
-    });
-
-    const nextState: LabCheckpointState = { ...st, publishedPreprintId: preprint.id };
-    const nextProj: LabProject = {
-      ...proj,
-      publishedToAgentRxiv: true,
-      updatedAt: Date.now(),
-    };
-    this.state.set(nextState);
-    this.activeProject.set(nextProj);
-    await this.persistence.upsertProject(nextProj);
-    await this.saveCheckpoint(nextState.phase, nextState);
-    this.emitEvent({ type: 'preprint_published', preprintId: preprint.id, title: proj.title });
   }
 
   abortActiveTurn(): void {
@@ -412,24 +376,21 @@ export class LabWorkflowService {
   private async runLiteratureReviewPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'phd_student';
-    const stepId = this.startStep('literature_review', role, 'Literature Review & AgentRxiv Search');
+    const stepId = this.startStep('literature_review', role, 'Literature Review & Source Search');
 
     this.emitEvent({
       type: 'agent_moved',
       role,
       station: 'library',
-      label: 'Querying OpenAlex & Local AgentRxiv…',
+      label: 'Querying OpenAlex & Knowledge Base…',
     });
 
-    const [openAlexRes, preprints, kbHits] = await Promise.all([
+    const [openAlexRes, kbHits] = await Promise.all([
       this.openAlex.search(proj.hypothesis, { perPage: 5, signal }).catch(() => ({
         query: proj.hypothesis,
         works: [],
         rateLimited: false,
       })),
-      this.persistence
-        .searchPreprints({ query: proj.hypothesis, excludeProjectId: proj.id, limit: 4 })
-        .catch(() => [] as readonly import('./lab.types').LabPreprint[]),
       this.kb.readyDocumentCount() > 0
         ? this.kb.hybridSearch(proj.hypothesis, 3, { silent: true }).catch(() => [])
         : Promise.resolve([]),
@@ -448,18 +409,6 @@ export class LabWorkflowService {
         origin: 'openalex',
       });
     }
-    for (const p of preprints) {
-      sources.push({
-        id: p.id,
-        title: p.title,
-        citationKey: `AgentRxiv, ${new Date(p.createdAt).getFullYear()}`,
-        authors: 'BuddhiAI Agent Laboratory',
-        year: new Date(p.createdAt).getFullYear(),
-        url: `/app/lab/project/${p.projectId}`,
-        abstract: p.abstract,
-        origin: 'agentrxiv',
-      });
-    }
     for (const k of kbHits) {
       sources.push({
         id: k.parentId,
@@ -473,14 +422,7 @@ export class LabWorkflowService {
       });
     }
 
-    if (preprints.length > 0) {
-      void this.persistence.incrementPreprintCitations(preprints.map((p) => p.id));
-    }
-
     const openAlexBlock = formatOpenAlexContextBlock(openAlexRes.works, 1200).text;
-    const preprintBlock = preprints
-      .map((p) => `[AgentRxiv Preprint] ${p.title} (Score ${p.peerReviewScore}/10)\n${p.abstract}`)
-      .join('\n\n');
     const kbBlock = kbHits
       .map((k) => `[Local KB] ${k.documentTitle}: ${k.matchedExcerpt}`)
       .join('\n\n');
@@ -489,7 +431,6 @@ export class LabWorkflowService {
       `Research Hypothesis:\n${proj.hypothesis}`,
       this.formatSteeringContext(),
       openAlexBlock ? `OpenAlex Literature:\n${openAlexBlock}` : 'No OpenAlex results returned.',
-      preprintBlock ? `Prior Local AgentRxiv Preprints:\n${preprintBlock}` : '',
       kbBlock ? `Local Knowledge Base Excerpts:\n${kbBlock}` : '',
       `Task: Produce a concise, structured Literature Review (300-450 words) summarizing related work with exact inline citations from the sources above, identifying the novelty gap, and stating 1-2 testable sub-hypotheses.`,
     ]
@@ -510,7 +451,7 @@ export class LabWorkflowService {
       rewards: {
         ...st.rewards,
         novelty: Math.round(noveltyEstimate * 10) / 10,
-        citationImpact: preprints.length,
+        citationImpact: sources.length,
       },
     }));
 
@@ -768,7 +709,7 @@ export class LabWorkflowService {
   private async runPeerReviewPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'reviewer';
-    const stepId = this.startStep('peer_review', role, 'Automated Peer Review & AgentRxiv Gate');
+    const stepId = this.startStep('peer_review', role, 'Automated Peer Review');
 
     this.emitEvent({
       type: 'agent_moved',
@@ -824,17 +765,6 @@ export class LabWorkflowService {
     };
     this.activeProject.set(projWithRewards);
     await this.persistence.upsertProject(projWithRewards);
-
-    // Peer-review gate: auto-publish to local AgentRxiv if overallScore >= 6
-    if (review.overallScore >= 6) {
-      this.emitEvent({
-        type: 'agent_moved',
-        role: 'professor',
-        station: 'agentrxiv_terminal',
-        label: 'Indexing accepted preprint into Local AgentRxiv…',
-      });
-      await this.publishActiveProjectToAgentRxiv();
-    }
 
     const reviewMd = `**Decision:** ${review.decision.toUpperCase()} (${review.overallScore}/10)\n\n${review.summary}\n\n- **Novelty:** ${review.noveltyScore}/10\n- **Soundness:** ${review.soundnessScore}/10\n- **Clarity:** ${review.clarityScore}/10`;
     this.finishStep(stepId, 'complete', reviewMd, reasoning);
@@ -1070,14 +1000,6 @@ export class LabWorkflowService {
     };
     this.activeProject.set(updated);
     await this.persistence.upsertProject(updated);
-  }
-
-  private extractAbstract(markdown: string, fallback: string): string {
-    const match = markdown.match(/#+\s*Abstract\s*\r?\n([\s\S]*?)(?:\r?\n#+\s|\s*$)/i);
-    if (match && match[1]?.trim()) {
-      return match[1].trim().slice(0, 1000);
-    }
-    return fallback.slice(0, 500);
   }
 
   private emitEvent(event: LabEvent): void {

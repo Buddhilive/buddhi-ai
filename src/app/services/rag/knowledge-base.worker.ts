@@ -41,13 +41,10 @@ import {
   handleLabExportAll,
   handleLabGetLatestCheckpoint,
   handleLabGetProject,
-  handleLabIncrementPreprintCitations,
   handleLabListArtifacts,
   handleLabListProjects,
-  handleLabPublishPreprint,
   handleLabRestoreAll,
   handleLabSaveCheckpoint,
-  handleLabSearchPreprints,
   handleLabUpsertArtifact,
   handleLabUpsertProject,
 } from '../lab/lab-worker-handlers';
@@ -733,16 +730,6 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
         break;
       case 'labListArtifacts':
         result = await handleLabListArtifacts(await ensureDb(), req.payload.projectId);
-        break;
-      case 'labPublishPreprint':
-        result = await handleLabPublishPreprint(await ensureDb(), req.payload);
-        break;
-      case 'labSearchPreprints':
-        result = await handleLabSearchPreprints(await ensureDb(), req.payload);
-        break;
-      case 'labIncrementPreprintCitations':
-        await handleLabIncrementPreprintCitations(await ensureDb(), req.payload.preprintIds);
-        result = true;
         break;
       case 'labExportAll':
         result = await handleLabExportAll(await ensureDb());

@@ -6,8 +6,7 @@ export type LabStationId =
   | 'library'
   | 'whiteboard'
   | 'workbench'
-  | 'critique_desk'
-  | 'agentrxiv_terminal';
+  | 'critique_desk';
 
 export type LabPhase =
   | 'idle'
@@ -83,7 +82,7 @@ export const LAB_AGENT_PROFILES: Record<LabAgentRole, LabAgentProfile> = {
     colorHex: '#f59e0b',
     personaId: 'lab_phd_student',
     systemInstruction:
-      'You are a PhD Student researcher. You conduct thorough literature reviews across OpenAlex and local AgentRxiv preprints, identify genuine research gaps, extract key findings with accurate author-year citations, and draft structured academic sections.',
+      'You are a PhD Student researcher. You conduct thorough literature reviews across OpenAlex and local knowledge bases, identify genuine research gaps, extract key findings with accurate author-year citations, and draft structured academic sections.',
   },
   engineer: {
     role: 'engineer',
@@ -134,7 +133,7 @@ export interface LabSourceItem {
   readonly year: number | null;
   readonly url: string;
   readonly abstract: string;
-  readonly origin: 'openalex' | 'agentrxiv' | 'knowledge_base';
+  readonly origin: 'openalex' | 'knowledge_base';
 }
 
 export interface LabStepLog {
@@ -188,7 +187,6 @@ export interface LabCheckpointState {
   readonly stepLogs: readonly LabStepLog[];
   readonly agentMemories: readonly LabMemoryEntry[];
   readonly rewards: LabResearchRewards;
-  readonly publishedPreprintId: string | null;
 }
 
 export interface LabProject {
@@ -200,7 +198,6 @@ export interface LabProject {
   readonly currentPhase: LabPhase;
   readonly runMode: LabRunMode;
   readonly rewards: LabResearchRewards;
-  readonly publishedToAgentRxiv: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -220,24 +217,10 @@ export interface LabCheckpointRecord {
   readonly createdAt: number;
 }
 
-export interface LabPreprint {
-  readonly id: string;
-  readonly projectId: string;
-  readonly title: string;
-  readonly abstract: string;
-  readonly markdown: string;
-  readonly citationsJson: readonly LabSourceItem[];
-  readonly peerReviewScore: number;
-  readonly citationCount: number;
-  readonly createdAt: number;
-  readonly score?: number;
-}
-
 export interface LabBackup {
   readonly projects: readonly LabProject[];
   readonly checkpoints: readonly LabCheckpointRecord[];
   readonly artifacts: readonly LabArtifact[];
-  readonly preprints: readonly (LabPreprint & { readonly embedding?: readonly number[] | null })[];
 }
 
 export type LabEvent =
@@ -247,7 +230,6 @@ export type LabEvent =
   | { readonly type: 'code_run'; readonly role: LabAgentRole; readonly status: 'running' | 'success' | 'error'; readonly summary: string }
   | { readonly type: 'phase_complete'; readonly phase: LabPhase; readonly projectId: string }
   | { readonly type: 'checkpoint_paused'; readonly phase: LabPhase; readonly projectId: string }
-  | { readonly type: 'preprint_published'; readonly preprintId: string; readonly title: string }
   | { readonly type: 'lab_idle' };
 
 export interface ComputeFigure {
@@ -304,6 +286,5 @@ export function createInitialCheckpointState(): LabCheckpointState {
       peerReview: 0,
       citationImpact: 0,
     },
-    publishedPreprintId: null,
   };
 }

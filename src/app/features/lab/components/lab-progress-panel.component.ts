@@ -1,11 +1,9 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
-import { RouterLink } from '@angular/router';
 import {
   LucideArchive,
   LucideBrain,
   LucideCheckCircle2,
-  LucideDownload,
   LucideFileCode,
   LucideFileText,
   LucideFlaskConical,
@@ -64,7 +62,6 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
 @Component({
   selector: 'app-lab-progress-panel',
   imports: [
-    RouterLink,
     LkAlert,
     LkAlertTitle,
     LkAlertDescription,
@@ -331,27 +328,6 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
                 <lk-icon [icon]="PrinterIcon" class="size-3.5" />
                 <span>Print PDF</span>
               </button>
-              @if (!workflow.activeProject()?.publishedToAgentRxiv) {
-                <button
-                  lkButton
-                  type="button"
-                  size="sm"
-                  class="h-7 gap-1 text-xs"
-                  (click)="workflow.publishActiveProjectToAgentRxiv()"
-                >
-                  <lk-icon [icon]="DownloadIcon" class="size-3.5" />
-                  <span>Publish to AgentRxiv</span>
-                </button>
-              } @else {
-                <a
-                  lkBadge
-                  variant="secondary"
-                  routerLink="/app/lab/agentrxiv"
-                  class="text-[11px] hover:underline"
-                >
-                  View in AgentRxiv →
-                </a>
-              }
             </div>
           }
 
@@ -470,7 +446,7 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
               <div class="font-semibold">{{ workflow.state().rewards.peerReview }}/10</div>
             </div>
             <div class="rounded-md bg-muted/40 p-2">
-              <div class="text-[11px] text-muted-foreground">AgentRxiv Citations</div>
+              <div class="text-[11px] text-muted-foreground">Grounded Sources</div>
               <div class="font-semibold">{{ workflow.state().rewards.citationImpact }}</div>
             </div>
           </div>
@@ -526,7 +502,6 @@ export class LabProgressPanelComponent {
   protected readonly FileTextIcon = LucideFileText;
   protected readonly ArchiveIcon = LucideArchive;
   protected readonly PrinterIcon = LucidePrinter;
-  protected readonly DownloadIcon = LucideDownload;
   protected readonly CodeIcon = LucideFileCode;
   protected readonly BrainIcon = LucideBrain;
 
