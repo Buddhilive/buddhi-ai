@@ -61,6 +61,27 @@ export function resolveModelFetchUrl(canonicalUrl: string, mirrorBaseUrl: string
   return canonicalUrl;
 }
 
+export function getExpectedModelFilename(downloadUrl?: string): string | null {
+  if (!downloadUrl) return null;
+  try {
+    const parsed = new URL(downloadUrl);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const last = segments[segments.length - 1];
+    if (!last) return null;
+    return decodeURIComponent(last);
+  } catch {
+    const clean = downloadUrl.split(/[?#]/, 1)[0];
+    const segments = clean.split('/').filter(Boolean);
+    const last = segments[segments.length - 1];
+    if (!last) return null;
+    try {
+      return decodeURIComponent(last);
+    } catch {
+      return last;
+    }
+  }
+}
+
 const INITIAL_DOWNLOAD_STATE = (modelId: string): ModelDownloadState => ({
   modelId,
   status: 'idle',
@@ -148,6 +169,11 @@ export class ModelManagementService {
         status,
         isSupported,
         downloadAbility: this.canDownload(effectiveModel, profile, status),
+        uploadAbility: this.canUpload(effectiveModel, profile, status),
+        expectedFilename:
+          effectiveModel.sourceType === 'cache-api'
+            ? (getExpectedModelFilename(effectiveModel.downloadUrl) ?? undefined)
+            : undefined,
         downloadState,
         isRecommended: profile.recommendedModelId === effectiveModel.id,
         cachedBytes: cachedRecord[effectiveModel.id],
@@ -373,6 +399,278 @@ export class ModelManagementService {
     };
   }
 
+  canUpload(
+    model: ManagedModelDefinition,
+    profile: SystemCapabilityProfile = this.systemProfile(),
+    _currentStatus?: ModelAvailabilityStatus,
+  ): DownloadAbilityResult {
+    const reasons: string[] = [];
+
+    if (!profile.isBrowser) {
+      return { allowed: false, reasons: ['Local model uploads require a browser environment.'] };
+    }
+
+    if (model.sourceType !== 'cache-api') {
+      return { allowed: false, reasons: ['Only Cache API LiteRT models support local upload.'] };
+    }
+
+    if (!('caches' in globalThis)) {
+      reasons.push('Cache API is unavailable (requires HTTPS or localhost).');
+    }
+
+    if (!model.downloadUrl || !getExpectedModelFilename(model.downloadUrl)) {
+      reasons.push('Model cache key or expected filename is missing.');
+    }
+
+    if (model.requiresWebGpu && !profile.webGpuAvailable) {
+      reasons.push('WebGPU acceleration is not available on this device.');
+    }
+
+    if (
+      model.minMemoryGb !== undefined &&
+      profile.deviceMemoryGb !== null &&
+      profile.deviceMemoryGb < model.minMemoryGb
+    ) {
+      reasons.push(`Device memory (${profile.deviceMemoryGb} GB) is below ${model.minMemoryGb} GB.`);
+    }
+
+    return {
+      allowed: reasons.length === 0,
+      reasons,
+    };
+  }
+
+  async uploadLocalModel(modelId: string, file: File): Promise<void> {
+    if (this.abortControllers.has(modelId)) {
+      return;
+    }
+
+    const model = this.catalog().find((m) => m.id === modelId);
+    if (!model) return;
+
+    const ability = this.canUpload(model, this.systemProfile(), this.statuses()[modelId]);
+    if (!ability.allowed) {
+      this.patchDownloadState(modelId, {
+        modelId,
+        mode: 'upload',
+        status: 'error',
+        loadedBytes: 0,
+        totalBytes: file.size || model.estimatedSizeBytes,
+        percentage: 0,
+        indeterminate: false,
+        errorMessage: ability.reasons[0] ?? 'Local upload is not possible on this device.',
+      });
+      return;
+    }
+
+    const expectedFilename = getExpectedModelFilename(model.downloadUrl);
+    if (!model.downloadUrl || !expectedFilename) {
+      this.patchDownloadState(modelId, {
+        modelId,
+        mode: 'upload',
+        status: 'error',
+        loadedBytes: 0,
+        totalBytes: file.size,
+        percentage: 0,
+        indeterminate: false,
+        errorMessage: 'Model cache key or expected filename is missing.',
+      });
+      return;
+    }
+
+    if (file.name !== expectedFilename) {
+      this.patchDownloadState(modelId, {
+        modelId,
+        mode: 'upload',
+        status: 'error',
+        loadedBytes: 0,
+        totalBytes: file.size,
+        percentage: 0,
+        indeterminate: false,
+        errorMessage: `Invalid filename. Expected "${expectedFilename}", got "${file.name}".`,
+      });
+      return;
+    }
+
+    if (file.size <= 0) {
+      this.patchDownloadState(modelId, {
+        modelId,
+        mode: 'upload',
+        status: 'error',
+        loadedBytes: 0,
+        totalBytes: 0,
+        percentage: 0,
+        indeterminate: false,
+        errorMessage: 'The selected file is empty (0 bytes). Download the full .litertlm bundle and try again.',
+      });
+      return;
+    }
+
+    try {
+      const header = (await file.slice(0, 128).text()).trimStart().toLowerCase();
+      if (header.startsWith('version https://git-lfs.github.com/spec/v1')) {
+        this.patchDownloadState(modelId, {
+          modelId,
+          mode: 'upload',
+          status: 'error',
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percentage: 0,
+          indeterminate: false,
+          errorMessage:
+            'The selected file is a Git LFS pointer, not the model weights. Download the full .litertlm file from Hugging Face.',
+        });
+        return;
+      }
+      if (header.startsWith('<!doctype html') || header.startsWith('<html')) {
+        this.patchDownloadState(modelId, {
+          modelId,
+          mode: 'upload',
+          status: 'error',
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percentage: 0,
+          indeterminate: false,
+          errorMessage:
+            'The selected file appears to be an HTML page instead of a .litertlm binary. Ensure you downloaded the raw model file (you may need to sign in on Hugging Face).',
+        });
+        return;
+      }
+    } catch (error) {
+      this.patchDownloadState(modelId, {
+        modelId,
+        mode: 'upload',
+        status: 'error',
+        loadedBytes: 0,
+        totalBytes: file.size,
+        percentage: 0,
+        indeterminate: false,
+        errorMessage: this.formatUploadError(error),
+      });
+      return;
+    }
+
+    const availableStorageBytes = this.systemProfile().availableStorageBytes;
+    if (availableStorageBytes !== null && file.size > availableStorageBytes) {
+      this.patchDownloadState(modelId, {
+        modelId,
+        mode: 'upload',
+        status: 'error',
+        loadedBytes: 0,
+        totalBytes: file.size,
+        percentage: 0,
+        indeterminate: false,
+        errorMessage: 'Insufficient browser storage quota for the selected model file.',
+      });
+      return;
+    }
+
+    const canStream =
+      typeof file.stream === 'function' && typeof globalThis.TransformStream !== 'undefined';
+
+    const controller = new AbortController();
+    this.abortControllers.set(modelId, controller);
+    this.patchDownloadState(modelId, {
+      modelId,
+      mode: 'upload',
+      status: 'downloading',
+      loadedBytes: 0,
+      totalBytes: file.size,
+      percentage: 0,
+      indeterminate: !canStream,
+      startedAt: Date.now(),
+    });
+
+    try {
+      const headers = new Headers({
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(file.size),
+      });
+
+      let response: Response;
+      if (canStream) {
+        let loadedBytes = 0;
+        const progressStream = new TransformStream<Uint8Array, Uint8Array>({
+          transform: (chunk, streamController) => {
+            if (controller.signal.aborted) {
+              streamController.error(new DOMException('Upload cancelled.', 'AbortError'));
+              return;
+            }
+            loadedBytes += chunk.byteLength;
+            this.updateProgress(modelId, loadedBytes, file.size, 'upload');
+            streamController.enqueue(chunk);
+          },
+        });
+        const trackedStream = file.stream().pipeThrough(progressStream, {
+          signal: controller.signal,
+        });
+        response = new Response(trackedStream, { status: 200, headers });
+      } else {
+        response = new Response(file, { status: 200, headers });
+      }
+
+      if (controller.signal.aborted) {
+        throw new DOMException('Upload cancelled.', 'AbortError');
+      }
+
+      const cache = await globalThis.caches.open(MODEL_CACHE_NAME);
+      await cache.put(model.downloadUrl, response);
+
+      if (controller.signal.aborted) {
+        await cache.delete(model.downloadUrl).catch(() => {});
+        throw new DOMException('Upload cancelled.', 'AbortError');
+      }
+
+      this.cachedBytesMap.update((prev) => ({ ...prev, [modelId]: file.size }));
+      this.statuses.update((prev) => ({ ...prev, [modelId]: 'available' }));
+      this.patchDownloadState(modelId, {
+        modelId,
+        mode: 'upload',
+        status: 'completed',
+        loadedBytes: file.size,
+        totalBytes: file.size,
+        percentage: 100,
+        indeterminate: false,
+      });
+    } catch (error) {
+      await this.deletePartialCacheEntry(model.downloadUrl);
+      if (this.isAbortError(error) || controller.signal.aborted) {
+        this.patchDownloadState(modelId, {
+          modelId,
+          mode: 'upload',
+          status: 'cancelled',
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percentage: 0,
+          indeterminate: false,
+        });
+      } else {
+        this.patchDownloadState(modelId, {
+          modelId,
+          mode: 'upload',
+          status: 'error',
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percentage: 0,
+          indeterminate: false,
+          errorMessage: this.formatUploadError(error),
+        });
+      }
+    } finally {
+      this.abortControllers.delete(modelId);
+    }
+  }
+
+  private async deletePartialCacheEntry(downloadUrl: string): Promise<void> {
+    if (!this.isBrowser || !('caches' in globalThis)) return;
+    try {
+      const cache = await globalThis.caches.open(MODEL_CACHE_NAME);
+      await cache.delete(downloadUrl);
+    } catch {
+      // Ignore cleanup failures
+    }
+  }
+
   async downloadModel(modelId: string): Promise<void> {
     if (this.abortControllers.has(modelId)) {
       return;
@@ -402,6 +700,7 @@ export class ModelManagementService {
     this.abortControllers.set(modelId, controller);
     this.patchDownloadState(modelId, {
       modelId,
+      mode: 'download',
       status: 'downloading',
       loadedBytes: 0,
       totalBytes: model.estimatedSizeBytes,
@@ -421,6 +720,7 @@ export class ModelManagementService {
       this.statuses.update((prev) => ({ ...prev, [modelId]: 'available' }));
       this.patchDownloadState(modelId, {
         modelId,
+        mode: 'download',
         status: 'completed',
         loadedBytes: model.estimatedSizeBytes,
         totalBytes: model.estimatedSizeBytes,
@@ -431,6 +731,7 @@ export class ModelManagementService {
       if (this.isAbortError(error) || controller.signal.aborted) {
         this.patchDownloadState(modelId, {
           modelId,
+          mode: 'download',
           status: 'cancelled',
           loadedBytes: 0,
           totalBytes: model.estimatedSizeBytes,
@@ -440,6 +741,7 @@ export class ModelManagementService {
       } else {
         this.patchDownloadState(modelId, {
           modelId,
+          mode: 'download',
           status: 'error',
           loadedBytes: 0,
           totalBytes: model.estimatedSizeBytes,
@@ -692,12 +994,19 @@ export class ModelManagementService {
     this.activeSessions.set(model.id, session);
   }
 
-  private updateProgress(modelId: string, loaded: number, total: number): void {
+  private updateProgress(
+    modelId: string,
+    loaded: number,
+    total: number,
+    mode?: ModelDownloadState['mode'],
+  ): void {
     const indeterminate = total <= 0;
     const percentage = indeterminate ? 0 : Math.min(100, Math.round((loaded / total) * 100));
-    const isBackgroundSync = this.downloadsMap()[modelId]?.isBackgroundSync;
+    const current = this.downloadsMap()[modelId];
+    const isBackgroundSync = current?.isBackgroundSync;
     this.patchDownloadState(modelId, {
       modelId,
+      mode: mode ?? current?.mode,
       status: 'downloading',
       loadedBytes: loaded,
       totalBytes: total,
@@ -891,5 +1200,18 @@ export class ModelManagementService {
       return error.message || 'Model download failed.';
     }
     return 'Model download failed.';
+  }
+
+  private formatUploadError(error: unknown): string {
+    if (error instanceof Error) {
+      if (error.name === 'QuotaExceededError') {
+        return 'Browser storage quota exceeded while caching the uploaded model.';
+      }
+      if (error.name === 'NotReadableError') {
+        return 'Could not read the selected file. Check file permissions and ensure the file has not been moved or deleted.';
+      }
+      return error.message || 'Failed to upload the local model file.';
+    }
+    return 'Failed to upload the local model file.';
   }
 }

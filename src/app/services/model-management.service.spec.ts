@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { MODEL_CACHE_NAME } from './model-catalog';
-import { ModelManagementService } from './model-management.service';
+import { getExpectedModelFilename, ModelManagementService } from './model-management.service';
 import { SettingsService } from './settings.service';
 import type {
   DownloadProgressEventLike,
@@ -399,5 +399,175 @@ describe('ModelManagementService', () => {
     expect(service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.status).toBe(
       'available',
     );
+  });
+
+  it('extracts expected model filename from download URL', () => {
+    expect(
+      getExpectedModelFilename(
+        'https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm',
+      ),
+    ).toBe('gemma-4-E4B-it.litertlm');
+    expect(getExpectedModelFilename(undefined)).toBeNull();
+    expect(getExpectedModelFilename('')).toBeNull();
+  });
+
+  it('uploads a valid local .litertlm file to Cache API offline and without HF_TOKEN', async () => {
+    const { store, cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+    mockStorageEstimate(10_000_000_000, 0);
+    const originalOnLine = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+
+    try {
+      const service = TestBed.inject(ModelManagementService);
+      await service.refreshStatus();
+
+      const bytes = new Uint8Array([0x4c, 0x49, 0x54, 0x45, 0x52, 0x54, 0x01, 0x02]);
+      const file = new File([bytes], 'embeddinggemma-2-740m.litertlm', {
+        type: 'application/octet-stream',
+      });
+
+      await service.uploadLocalModel('litert-embeddinggemma-2-740m', file);
+
+      const url =
+        'https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm';
+      expect(store.has(url)).toBe(true);
+      expect(store.get(url)?.headers.get('Content-Length')).toBe(String(bytes.byteLength));
+
+      const model = service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m');
+      expect(model?.status).toBe('available');
+      expect(model?.cachedBytes).toBe(bytes.byteLength);
+      expect(model?.downloadState.mode).toBe('upload');
+      expect(model?.downloadState.status).toBe('completed');
+      expect(service.hasActiveModels()).toBe(true);
+    } finally {
+      if (originalOnLine) {
+        Object.defineProperty(navigator, 'onLine', originalOnLine);
+      }
+    }
+  });
+
+  it('rejects mismatched filename (including case mismatch) with clear error', async () => {
+    const { store, cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+    mockStorageEstimate(10_000_000_000, 0);
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const wrongFile = new File([new Uint8Array([1, 2, 3])], 'EmbeddingGemma-2-740M.litertlm');
+    await service.uploadLocalModel('litert-embeddinggemma-2-740m', wrongFile);
+
+    expect(store.size).toBe(0);
+    const model = service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m');
+    expect(model?.status).toBe('downloadable');
+    expect(model?.downloadState.status).toBe('error');
+    expect(model?.downloadState.mode).toBe('upload');
+    expect(model?.downloadState.errorMessage).toContain('embeddinggemma-2-740m.litertlm');
+    expect(model?.downloadState.errorMessage).toContain('EmbeddingGemma-2-740M.litertlm');
+  });
+
+  it('rejects empty, Git LFS pointer, and HTML files during local upload', async () => {
+    const { store, cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+    mockStorageEstimate(10_000_000_000, 0);
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const emptyFile = new File([], 'embeddinggemma-2-740m.litertlm');
+    await service.uploadLocalModel('litert-embeddinggemma-2-740m', emptyFile);
+    expect(
+      service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.downloadState
+        .errorMessage,
+    ).toContain('empty');
+
+    const lfsFile = new File(
+      ['version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 123\n'],
+      'embeddinggemma-2-740m.litertlm',
+    );
+    await service.uploadLocalModel('litert-embeddinggemma-2-740m', lfsFile);
+    expect(
+      service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.downloadState
+        .errorMessage,
+    ).toContain('Git LFS');
+
+    const htmlFile = new File(
+      ['<!DOCTYPE html><html><body>Login required</body></html>'],
+      'embeddinggemma-2-740m.litertlm',
+    );
+    await service.uploadLocalModel('litert-embeddinggemma-2-740m', htmlFile);
+    expect(
+      service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.downloadState
+        .errorMessage,
+    ).toContain('HTML');
+
+    expect(store.size).toBe(0);
+  });
+
+  it('rejects upload exceeding quota and handles QuotaExceededError from cache.put()', async () => {
+    const { cacheObj, cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+    mockStorageEstimate(10, 5);
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const file = new File([new Uint8Array(20)], 'embeddinggemma-2-740m.litertlm');
+    await service.uploadLocalModel('litert-embeddinggemma-2-740m', file);
+    expect(
+      service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.downloadState
+        .errorMessage,
+    ).toContain('storage quota');
+
+    mockStorageEstimate(10_000_000_000, 0);
+    await service.refreshStatus();
+
+    const quotaErr = new Error('Quota full');
+    quotaErr.name = 'QuotaExceededError';
+    cacheObj.put.mockRejectedValueOnce(quotaErr);
+
+    await service.uploadLocalModel('litert-embeddinggemma-2-740m', file);
+    expect(cacheObj.delete).toHaveBeenCalled();
+    expect(
+      service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m')?.downloadState
+        .errorMessage,
+    ).toContain('quota exceeded');
+  });
+
+  it('cancels an active local upload and cleans up partial cache entry', async () => {
+    const { cacheObj, cachesMock } = createMockCaches();
+    (globalThis as Record<string, unknown>)['caches'] = cachesMock;
+    mockStorageEstimate(10_000_000_000, 0);
+
+    let resolvePutStarted!: () => void;
+    const putStarted = new Promise<void>((resolve) => {
+      resolvePutStarted = resolve;
+    });
+    let rejectPut!: (err: unknown) => void;
+    cacheObj.put.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectPut = reject;
+          resolvePutStarted();
+        }),
+    );
+
+    const service = TestBed.inject(ModelManagementService);
+    await service.refreshStatus();
+
+    const file = new File([new Uint8Array([1, 2, 3, 4])], 'embeddinggemma-2-740m.litertlm');
+    const uploadPromise = service.uploadLocalModel('litert-embeddinggemma-2-740m', file);
+    await putStarted;
+    service.cancelDownload('litert-embeddinggemma-2-740m');
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    rejectPut(abortErr);
+    await uploadPromise;
+
+    const model = service.models().find((m) => m.id === 'litert-embeddinggemma-2-740m');
+    expect(model?.downloadState.status).toBe('cancelled');
+    expect(model?.downloadState.mode).toBe('upload');
+    expect(cacheObj.delete).toHaveBeenCalled();
   });
 });
