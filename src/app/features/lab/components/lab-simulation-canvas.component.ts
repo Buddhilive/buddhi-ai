@@ -22,15 +22,17 @@ import {
   type LabStationId,
 } from '../../../services/lab/lab.types';
 import { LabWorkflowService } from '../../../services/lab/lab-workflow.service';
-
-// Tile grid dimensions (3/4 top-down oblique perspective, crisp pixel art)
-const GRID_COLS = 20;
-const GRID_ROWS = 13;
-const TILE = 16; // Logical pixels per tile (320 x 208 native pixel art canvas)
-const NATIVE_W = GRID_COLS * TILE; // 320
-const NATIVE_H = GRID_ROWS * TILE; // 208
-
-type Facing = 'down' | 'up' | 'left' | 'right';
+import {
+  drawGbaScientistSprite,
+  GRID_COLS,
+  GRID_ROWS,
+  NATIVE_H,
+  NATIVE_W,
+  type PixelFacing,
+  renderAnimatedRoomDetails,
+  renderStaticLabBackground,
+  TILE,
+} from './lab-pixel-art';
 
 interface GridPos {
   readonly col: number;
@@ -50,57 +52,78 @@ const STATIONS: readonly StationDef[] = [
     id: 'library',
     label: 'LIBRARY',
     accent: '#f59e0b',
-    anchor: { col: 3, row: 4 },
+    anchor: { col: 5, row: 7 },
     idleSlots: [
-      { col: 2, row: 5 },
-      { col: 4, row: 5 },
+      { col: 6, row: 7 },
+      { col: 6, row: 8 },
     ],
   },
   {
     id: 'whiteboard',
     label: 'PLANNING',
     accent: '#14b8a6',
-    anchor: { col: 10, row: 4 },
+    anchor: { col: 13, row: 4 },
     idleSlots: [
-      { col: 9, row: 5 },
       { col: 11, row: 5 },
+      { col: 12, row: 5 },
     ],
   },
   {
     id: 'workbench',
     label: 'PYODIDE',
     accent: '#ec4899',
-    anchor: { col: 16, row: 4 },
+    anchor: { col: 16, row: 11 },
     idleSlots: [
-      { col: 15, row: 5 },
-      { col: 17, row: 5 },
+      { col: 15, row: 8 },
+      { col: 15, row: 11 },
     ],
   },
   {
     id: 'critique_desk',
     label: 'REVIEW',
     accent: '#8b5cf6',
-    anchor: { col: 4, row: 10 },
+    anchor: { col: 5, row: 11 },
     idleSlots: [
-      { col: 3, row: 9 },
-      { col: 5, row: 9 },
+      { col: 6, row: 11 },
+      { col: 6, row: 10 },
     ],
   },
 ];
 
-// Blocked furniture tiles for A* pathfinding
+// Blocked furniture & wall tiles for A* pathfinding on the 22x15 grid
 const BLOCKED_TILES = new Set<string>([
-  // Top back wall (rows 0..1)
+  // Top back wall (rows 0..2)
   ...Array.from({ length: GRID_COLS }, (_, c) => `${c},0`),
   ...Array.from({ length: GRID_COLS }, (_, c) => `${c},1`),
-  // Library desk & bookshelves
-  '1,2', '2,2', '3,2', '4,2', '2,3', '3,3', '4,3',
-  // Whiteboard table
-  '9,3', '10,3', '11,3',
-  // Pyodide compute bench
-  '15,2', '16,2', '17,2', '15,3', '16,3', '17,3',
-  // Critique desk
-  '2,10', '3,10', '2,11', '3,11',
+  ...Array.from({ length: GRID_COLS }, (_, c) => `${c},2`),
+  // Bottom floor title strip & plants (rows 13..14)
+  ...Array.from({ length: GRID_COLS }, (_, c) => `${c},13`),
+  ...Array.from({ length: GRID_COLS }, (_, c) => `${c},14`),
+  // Floor lamp (top-left)
+  '1,3', '2,3',
+  // Pet bed & Fireplace (top-right)
+  '14,3', '15,3', '16,3', '17,3', '18,3', '19,3', '20,3',
+  '17,4', '18,4', '19,4', '20,4',
+  // Red sofa (right-upper)
+  '17,5', '18,5', '19,5', '20,5',
+  '17,6', '18,6', '19,6', '20,6',
+  // Left-upper desk & green chair (Library)
+  '1,5', '2,5', '3,5',
+  '1,6', '2,6', '3,6', '4,6',
+  '1,7', '2,7', '3,7', '4,7',
+  '1,8', '2,8', '3,8',
+  // Left-lower desk & green chair (Review)
+  '1,9', '2,9', '3,9',
+  '1,10', '2,10', '3,10', '4,10',
+  '1,11', '2,11', '3,11', '4,11',
+  '1,12', '2,12', '3,12',
+  // Right-mid & right-lower desks & purple chairs (Compute / Pyodide)
+  '18,7', '19,7', '20,7',
+  '17,8', '18,8', '19,8', '20,8',
+  '17,9', '18,9', '19,9', '20,9',
+  '17,10', '18,10', '19,10', '20,10',
+  '17,11', '18,11', '19,11', '20,11',
+  '18,12', '19,12', '20,12',
 ]);
 
 const ROLE_ORDER: readonly LabAgentRole[] = [
@@ -111,28 +134,12 @@ const ROLE_ORDER: readonly LabAgentRole[] = [
   'reviewer',
 ];
 
-const AGENT_HAIR_COLORS: Record<LabAgentRole, string> = {
-  professor: '#cbd5e1',
-  postdoc: '#1e1b4b',
-  phd_student: '#451a03',
-  engineer: '#0f172a',
-  reviewer: '#7c2d12',
-};
-
-const AGENT_SKIN_COLORS: Record<LabAgentRole, string> = {
-  professor: '#f5cfa0',
-  postdoc: '#c68642',
-  phd_student: '#8d5524',
-  engineer: '#f8d9b8',
-  reviewer: '#f1c27d',
-};
-
 interface PixelAgentState {
   role: LabAgentRole;
   x: number; // in tile coordinates (float)
   y: number;
   path: GridPos[];
-  facing: Facing;
+  facing: PixelFacing;
   walkFrame: number;
   active: boolean;
   bubbleText: string | null;
@@ -144,13 +151,13 @@ function tileKey(c: number, r: number): string {
 }
 
 /**
- * Simple 4-directional A* pathfinding on the 20x13 tile grid.
+ * Simple 4-directional A* pathfinding on the 22x15 tile grid.
  */
 function findGridPath(start: GridPos, goal: GridPos): GridPos[] {
   const sCol = Math.max(1, Math.min(GRID_COLS - 2, Math.round(start.col)));
-  const sRow = Math.max(2, Math.min(GRID_ROWS - 2, Math.round(start.row)));
+  const sRow = Math.max(3, Math.min(GRID_ROWS - 3, Math.round(start.row)));
   const gCol = Math.max(1, Math.min(GRID_COLS - 2, Math.round(goal.col)));
-  const gRow = Math.max(2, Math.min(GRID_ROWS - 2, Math.round(goal.row)));
+  const gRow = Math.max(3, Math.min(GRID_ROWS - 3, Math.round(goal.row)));
 
   if (sCol === gCol && sRow === gRow) return [];
 
@@ -184,7 +191,7 @@ function findGridPath(start: GridPos, goal: GridPos): GridPos[] {
     for (const d of dirs) {
       const nc = curr.col + d.col;
       const nr = curr.row + d.row;
-      if (nc < 1 || nc >= GRID_COLS - 1 || nr < 2 || nr >= GRID_ROWS - 1) continue;
+      if (nc < 1 || nc >= GRID_COLS - 1 || nr < 3 || nr >= GRID_ROWS - 2) continue;
       const nk = tileKey(nc, nr);
       if (BLOCKED_TILES.has(nk) && !(nc === gCol && nr === gRow)) continue;
       const tentativeG = curr.g + 1;
@@ -208,7 +215,7 @@ function findGridPath(start: GridPos, goal: GridPos): GridPos[] {
   selector: 'app-lab-simulation-canvas',
   imports: [LkBadge],
   host: {
-    class: 'relative block h-full w-full overflow-hidden bg-[#121622] select-none',
+    class: 'relative block h-full w-full overflow-hidden bg-[#1a120d] select-none',
   },
   template: `
     <div #viewportHost class="relative flex h-full w-full items-center justify-center overflow-hidden">
@@ -329,23 +336,25 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
   private readonly agents = new Map<LabAgentRole, PixelAgentState>();
   private offscreen: HTMLCanvasElement | null = null;
+  private staticBg: HTMLCanvasElement | null = null;
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private lastFrameTime = 0;
   private idleWanderTimer = 0;
 
-  private pyodideScreenColor = '#38bdf8';
+  private pyodideScreenColor = '#facc15';
 
   // Cached transform for mapping clicks from display canvas to logical pixel coordinates
   private drawRect = { x: 0, y: 0, w: NATIVE_W, h: NATIVE_H, scale: 1 };
 
   constructor() {
+    // Classic cozy 5-scientist formation matching the GBA Agent Laboratory layout
     const initialSpots: Record<LabAgentRole, GridPos> = {
-      professor: { col: 9, row: 5 },
-      postdoc: { col: 11, row: 5 },
-      phd_student: { col: 3, row: 5 },
-      engineer: { col: 16, row: 5 },
-      reviewer: { col: 4, row: 9 },
+      professor: { col: 11, row: 5 },
+      postdoc: { col: 6, row: 8 },
+      phd_student: { col: 6, row: 11 },
+      engineer: { col: 15, row: 8 },
+      reviewer: { col: 15, row: 11 },
     };
 
     for (const role of ROLE_ORDER) {
@@ -391,6 +400,15 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     this.offscreen.width = NATIVE_W;
     this.offscreen.height = NATIVE_H;
 
+    // Pre-render the detailed static GBA room onto a cached offscreen buffer
+    this.staticBg = document.createElement('canvas');
+    this.staticBg.width = NATIVE_W;
+    this.staticBg.height = NATIVE_H;
+    const bgCtx = this.staticBg.getContext('2d');
+    if (bgCtx) {
+      renderStaticLabBackground(bgCtx);
+    }
+
     this.handleResize();
     const host = this.viewportHost()?.nativeElement;
     if (host && typeof ResizeObserver !== 'undefined') {
@@ -417,10 +435,10 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     const ny = (my - this.drawRect.y) / this.drawRect.scale;
 
     let closest: LabAgentRole | null = null;
-    let bestDist = 18;
+    let bestDist = 20;
     for (const [role, st] of this.agents) {
       const ax = (st.x + 0.5) * TILE;
-      const ay = (st.y + 0.4) * TILE;
+      const ay = st.y * TILE + 2;
       const dist = Math.hypot(nx - ax, ny - ay);
       if (dist < bestDist) {
         bestDist = dist;
@@ -530,7 +548,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     // Subtle idle wandering around home station when lab is idle
     if (!this.isRunning()) {
       this.idleWanderTimer += dt;
-      if (this.idleWanderTimer > 3.2) {
+      if (this.idleWanderTimer > 3.6) {
         this.idleWanderTimer = 0;
         const pick = ROLE_ORDER[Math.floor(Math.random() * ROLE_ORDER.length)];
         const st = this.agents.get(pick);
@@ -566,7 +584,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
         st.y = next.row;
         st.path.shift();
         if (st.path.length === 0) {
-          st.facing = st.y <= 5 ? 'up' : 'down';
+          st.facing = this.resolveArrivalFacing(st);
         }
       } else {
         st.x += (dx / dist) * walkSpeed * dt;
@@ -575,6 +593,15 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
       st.walkFrame = (st.walkFrame + dt * 9) % 4;
     }
+  }
+
+  private resolveArrivalFacing(st: PixelAgentState): PixelFacing {
+    if (st.active) {
+      if (st.x <= 5 && st.y >= 6) return 'left';
+      if (st.x >= 16 && st.y >= 7) return 'right';
+      if (st.y <= 4) return 'up';
+    }
+    return 'down';
   }
 
   private renderFrame(now: number): void {
@@ -596,7 +623,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#0e131f';
+    ctx.fillStyle = '#1a120d';
     ctx.fillRect(0, 0, displayW, displayH);
 
     // Fit with crisp aspect ratio, leaving exact breathing room for HUD & bottom legend
@@ -614,12 +641,12 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
     this.drawRect = { x: drawX, y: drawY, w: drawW, h: drawH, scale };
 
-    // Subtle pixel frame border around the lab room
-    ctx.fillStyle = '#1e293b';
+    // Warm dark wood frame border around the cozy lab room
+    ctx.fillStyle = '#3b2213';
     ctx.fillRect(drawX - 4, drawY - 4, drawW + 8, drawH + 8);
     ctx.drawImage(this.offscreen, 0, 0, NATIVE_W, NATIVE_H, drawX, drawY, drawW, drawH);
 
-    // Draw crisp high-res pixel-styled station labels & agent speech bubbles on top
+    // Draw crisp high-res station plaques & agent speech bubbles on top
     this.drawStationLabelsOverlay(ctx);
     this.drawSpeechBubblesOverlay(ctx, now, padTop);
 
@@ -627,259 +654,45 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
   }
 
   private drawPixelScene(ctx: CanvasRenderingContext2D, now: number): void {
-    // 1. Tile-based lab floor (checkerboard warm slate lab tiles)
-    for (let r = 2; r < GRID_ROWS; r++) {
-      for (let c = 0; c < GRID_COLS; c++) {
-        const alt = (r + c) % 2 === 0;
-        ctx.fillStyle = alt ? '#232c3d' : '#1f2737';
-        ctx.fillRect(c * TILE, r * TILE, TILE, TILE);
-        // Subtle 1px tile grout highlight
-        ctx.fillStyle = '#293347';
-        ctx.fillRect(c * TILE, r * TILE, TILE, 1);
-      }
+    // 1. Blit pre-rendered cozy GBA room background
+    if (this.staticBg) {
+      ctx.drawImage(this.staticBg, 0, 0);
     }
 
-    // Center lab corridor carpet accent
-    ctx.fillStyle = '#28354a';
-    ctx.fillRect(6 * TILE, 6 * TILE, 8 * TILE, 3 * TILE);
-    ctx.fillStyle = '#334460';
-    ctx.fillRect(6 * TILE + 2, 6 * TILE + 2, 8 * TILE - 4, 3 * TILE - 4);
+    // 2. Animated room details (fireplace flames, sleeping pet, monitor screens)
+    renderAnimatedRoomDetails(ctx, now, this.pyodideScreenColor);
 
-    // 2. 3/4 Top-down oblique back wall (rows 0..1)
-    ctx.fillStyle = '#313d54';
-    ctx.fillRect(0, 0, NATIVE_W, TILE * 2);
-    // Wall top trim / cornice
-    ctx.fillStyle = '#475569';
-    ctx.fillRect(0, 0, NATIVE_W, 4);
-    // Baseboard shadow separating wall from floor
-    ctx.fillStyle = '#141a26';
-    ctx.fillRect(0, TILE * 2 - 3, NATIVE_W, 3);
-    // Side border walls
-    ctx.fillStyle = '#1b2333';
-    ctx.fillRect(0, 0, 4, NATIVE_H);
-    ctx.fillRect(NATIVE_W - 4, 0, 4, NATIVE_H);
-    ctx.fillRect(0, NATIVE_H - 4, NATIVE_W, 4);
-
-    // Wall windows (pixel sky glow)
-    this.drawPixelWindow(ctx, 6 * TILE, 6);
-    this.drawPixelWindow(ctx, 13 * TILE, 6);
-
-    // 3. Draw 3/4 oblique pixel-art stations
-    this.drawLibraryStation(ctx);
-    this.drawWhiteboardStation(ctx);
-    this.drawPyodideStation(ctx, now);
-    this.drawCritiqueStation(ctx);
-
-    // 4. Depth-sort scientists by Y coordinate (classic 3/4 oblique painter's algorithm)
+    // 3. Depth-sort scientists by Y coordinate (classic 3/4 oblique painter's algorithm)
     const sortedAgents = Array.from(this.agents.values()).sort((a, b) => a.y - b.y);
     for (const st of sortedAgents) {
-      this.drawPixelScientist(ctx, st, now);
-    }
-  }
-
-  private drawPixelWindow(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(x, y, 22, 16);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(x + 2, y + 2, 18, 12);
-    ctx.fillStyle = '#7dd3fc';
-    ctx.fillRect(x + 3, y + 3, 7, 5);
-    // Window mullion
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(x + 10, y + 2, 2, 12);
-    ctx.fillRect(x + 2, y + 8, 18, 2);
-  }
-
-  private drawLibraryStation(ctx: CanvasRenderingContext2D): void {
-    // Bookshelf against back wall
-    const bx = 1 * TILE;
-    const by = 14;
-    ctx.fillStyle = '#5c3317';
-    ctx.fillRect(bx, by, 4 * TILE, 26);
-    ctx.fillStyle = '#3d200d';
-    ctx.fillRect(bx + 2, by + 3, 4 * TILE - 4, 20);
-
-    // Colorful pixel books on 2 shelves
-    const bookColors = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#a855f7', '#ec4899'];
-    for (let row = 0; row < 2; row++) {
-      const sy = by + 4 + row * 10;
-      for (let i = 0; i < 14; i++) {
-        ctx.fillStyle = bookColors[(i + row * 3) % bookColors.length];
-        ctx.fillRect(bx + 3 + i * 4, sy, 3, 8);
-      }
-      ctx.fillStyle = '#7c4722';
-      ctx.fillRect(bx + 2, sy + 8, 4 * TILE - 4, 2);
-    }
-
-    // Reading desk in front
-    this.drawObliqueDesk(ctx, 2 * TILE, 3 * TILE, 3 * TILE, 14, '#784421', '#5a3116');
-    // Open book on desk
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(3 * TILE + 2, 3 * TILE + 3, 10, 6);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(3 * TILE + 7, 3 * TILE + 3, 1, 6);
-  }
-
-  private drawWhiteboardStation(ctx: CanvasRenderingContext2D): void {
-    // Wall-mounted whiteboard
-    const wx = 8 * TILE + 4;
-    const wy = 6;
-    ctx.fillStyle = '#64748b';
-    ctx.fillRect(wx, wy, 4 * TILE - 8, 20);
-    ctx.fillStyle = '#f1f5f9';
-    ctx.fillRect(wx + 2, wy + 2, 4 * TILE - 12, 16);
-    // Tiny pixel diagrams / formulas on whiteboard
-    ctx.fillStyle = '#14b8a6';
-    ctx.fillRect(wx + 5, wy + 5, 14, 2);
-    ctx.fillStyle = '#6366f1';
-    ctx.fillRect(wx + 5, wy + 9, 20, 2);
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(wx + 32, wy + 5, 12, 10);
-    ctx.fillStyle = '#f1f5f9';
-    ctx.fillRect(wx + 34, wy + 7, 8, 6);
-
-    // Conference planning table
-    this.drawObliqueDesk(ctx, 9 * TILE, 3 * TILE, 3 * TILE, 15, '#475569', '#334155');
-    // Papers on table
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(10 * TILE + 2, 3 * TILE + 3, 9, 6);
-  }
-
-  private drawPyodideStation(ctx: CanvasRenderingContext2D, now: number): void {
-    // Compute workbench
-    this.drawObliqueDesk(ctx, 15 * TILE, 2 * TILE + 8, 3 * TILE, 20, '#334155', '#1e293b');
-
-    // Dual pixel monitors
-    const pulse = Math.sin(now * 0.008) > 0;
-    for (let m = 0; m < 2; m++) {
-      const mx = 15 * TILE + 4 + m * 20;
-      const my = 2 * TILE + 2;
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(mx, my, 16, 12);
-      ctx.fillStyle = this.pyodideScreenColor;
-      ctx.fillRect(mx + 2, my + 2, 12, 8);
-      // Animated code scanlines
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(mx + 3, my + 4, pulse ? 8 : 5, 1);
-      ctx.fillRect(mx + 3, my + 6, pulse ? 6 : 9, 1);
-      // Stand
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(mx + 6, my + 12, 4, 2);
-    }
-  }
-
-  private drawCritiqueStation(ctx: CanvasRenderingContext2D): void {
-    this.drawObliqueDesk(ctx, 2 * TILE, 10 * TILE, 2 * TILE + 6, 22, '#5b3b6e', '#3f284d');
-    // Manuscript stack
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(2 * TILE + 5, 10 * TILE + 4, 10, 12);
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(2 * TILE + 7, 10 * TILE + 6, 6, 1);
-    ctx.fillRect(2 * TILE + 7, 10 * TILE + 9, 6, 1);
-    // Purple lamp glow
-    ctx.fillStyle = '#c084fc';
-    ctx.fillRect(3 * TILE + 10, 10 * TILE + 3, 5, 5);
-  }
-
-  private drawObliqueDesk(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    topColor: string,
-    frontColor: string,
-  ): void {
-    // Floor shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.fillRect(x + 2, y + h, w, 3);
-    // Front face (3/4 oblique depth)
-    ctx.fillStyle = frontColor;
-    ctx.fillRect(x, y + h - 5, w, 5);
-    // Tabletop
-    ctx.fillStyle = topColor;
-    ctx.fillRect(x, y, w, h - 5);
-    // Top bevel highlight
-    ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    ctx.fillRect(x, y, w, 1);
-  }
-
-  private drawPixelScientist(
-    ctx: CanvasRenderingContext2D,
-    st: PixelAgentState,
-    now: number,
-  ): void {
-    const profile = LAB_AGENT_PROFILES[st.role];
-    const px = Math.round(st.x * TILE);
-    const py = Math.round(st.y * TILE);
-    const isMoving = st.path.length > 0;
-    const stepPhase = isMoving ? Math.floor(st.walkFrame) : 0;
-    const bob = isMoving
-      ? stepPhase % 2 === 1
-        ? -1
-        : 0
-      : Math.sin(now * 0.004 + ROLE_ORDER.indexOf(st.role)) > 0.5
-        ? -1
-        : 0;
-
-    // Ground shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.fillRect(px + 3, py + 13, 10, 3);
-
-    // Selection / Active ring on floor
-    if (st.active || this.selectedRole() === st.role) {
-      ctx.strokeStyle = profile.colorHex;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(px + 1.5, py + 11.5, 13, 5);
-    }
-
-    // Legs (walk cycle alternating)
-    ctx.fillStyle = '#1e293b';
-    const leftLegY = py + 11 + (stepPhase === 1 ? -1 : 0);
-    const rightLegY = py + 11 + (stepPhase === 3 ? -1 : 0);
-    ctx.fillRect(px + 5, leftLegY, 2, 3);
-    ctx.fillRect(px + 9, rightLegY, 2, 3);
-
-    // White lab coat torso
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(px + 4, py + 6 + bob, 8, 6);
-    // Role-colored tie / collar accent
-    ctx.fillStyle = profile.colorHex;
-    ctx.fillRect(px + 7, py + 6 + bob, 2, 4);
-    // Arms
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(px + 3, py + 7 + bob, 1, 4);
-    ctx.fillRect(px + 12, py + 7 + bob, 1, 4);
-
-    // Head (3/4 oblique pixel portrait)
-    ctx.fillStyle = AGENT_SKIN_COLORS[st.role];
-    ctx.fillRect(px + 4, py + 1 + bob, 8, 5);
-
-    // Hair
-    ctx.fillStyle = AGENT_HAIR_COLORS[st.role];
-    ctx.fillRect(px + 4, py + bob, 8, 2);
-    if (st.facing === 'up') {
-      ctx.fillRect(px + 4, py + 2 + bob, 8, 3);
-    } else {
-      // Eyes
-      ctx.fillStyle = '#0f172a';
-      const eyeOffset = st.facing === 'left' ? -1 : st.facing === 'right' ? 1 : 0;
-      ctx.fillRect(px + 6 + eyeOffset, py + 3 + bob, 1, 1);
-      ctx.fillRect(px + 9 + eyeOffset, py + 3 + bob, 1, 1);
+      const profile = LAB_AGENT_PROFILES[st.role];
+      drawGbaScientistSprite(
+        ctx,
+        st.role,
+        profile.colorHex,
+        st.x,
+        st.y,
+        st.facing,
+        st.walkFrame,
+        st.path.length > 0,
+        st.active || this.selectedRole() === st.role,
+        st.active,
+        now,
+      );
     }
   }
 
   private drawStationLabelsOverlay(ctx: CanvasRenderingContext2D): void {
     const { x, y, scale } = this.drawRect;
-    ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
     const labelCoords: Record<LabStationId, { col: number; row: number }> = {
-      library: { col: 3, row: 0.55 },
-      whiteboard: { col: 10, row: 2.35 },
-      workbench: { col: 16.375, row: 1.2 },
-      critique_desk: { col: 3.2, row: 12.1 },
+      library: { col: 2.1, row: 4.85 },
+      whiteboard: { col: 13.6, row: 2.5 },
+      workbench: { col: 20.1, row: 12.8 },
+      critique_desk: { col: 2.1, row: 12.2 },
     };
 
     for (const st of STATIONS) {
@@ -888,13 +701,13 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
       const sy = y + pos.row * TILE * scale;
       const textW = ctx.measureText(st.label).width + 10;
 
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillStyle = 'rgba(35, 22, 14, 0.88)';
       ctx.fillRect(sx - textW / 2, sy - 7, textW, 14);
       ctx.strokeStyle = st.accent;
       ctx.lineWidth = 1;
       ctx.strokeRect(sx - textW / 2, sy - 7, textW, 14);
 
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = '#fef3c7';
       ctx.fillText(st.label, sx, sy + 0.5);
     }
   }
@@ -914,7 +727,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
       const profile = LAB_AGENT_PROFILES[st.role];
       const ax = x + (st.x + 0.5) * TILE * scale;
-      const ay = y + st.y * TILE * scale - 6;
+      const ay = y + (st.y - 0.65) * TILE * scale - 6;
 
       const raw = text.length > 54 ? `${text.slice(0, 51)}...` : text;
       const displayLine = this.isRunning() && st.active && !raw.endsWith('.') ? `${raw}${dots}` : raw;
@@ -934,8 +747,8 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
       const bx = Math.max(8, Math.min(this.drawRect.x + this.drawRect.w - bw - 8, ax - bw / 2));
       const by = Math.max(padTop + 4, ay - bh - 8);
 
-      // Bubble body (crisp pixel-inspired card)
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+      // Bubble body (crisp GBA dialog-box inspired card)
+      ctx.fillStyle = 'rgba(255, 251, 245, 0.96)';
       ctx.strokeStyle = profile.colorHex;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -950,7 +763,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
       ctx.lineTo(tailX, by + bh + 6);
       ctx.lineTo(tailX + 5, by + bh);
       ctx.closePath();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+      ctx.fillStyle = 'rgba(255, 251, 245, 0.96)';
       ctx.fill();
       ctx.stroke();
 
@@ -962,7 +775,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
       // Activity text
       ctx.font = '500 11px system-ui, -apple-system, sans-serif';
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#1c1917';
       lines.forEach((line, i) => {
         ctx.fillText(line, bx + 9, by + 27 + i * 14);
       });
