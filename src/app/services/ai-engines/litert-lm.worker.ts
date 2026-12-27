@@ -18,7 +18,11 @@ import type {
   OpenAiChatCompletionResponse,
   OpenAiChatMessage,
 } from './ai-engine.types';
-import { extractTextFromContent, toLiteRtContentParts } from './multimodal.utils';
+import {
+  extractTextFromContent,
+  toLiteRtContentParts,
+  toLiteRtPrefaceContentParts,
+} from './multimodal.utils';
 import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtWorkerInitPayload {
@@ -219,7 +223,7 @@ async function buildConversationConfig(
   for (const m of priorMessages) {
     prefaceMessages.push({
       role: m.role === 'assistant' ? 'assistant' : 'user',
-      content: await toLiteRtContentParts(m.content),
+      content: await toLiteRtPrefaceContentParts(m.content),
     });
   }
 

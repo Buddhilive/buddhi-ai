@@ -22,7 +22,11 @@ import type {
   LiteRtWorkerRequest,
   LiteRtWorkerResponse,
 } from './litert-lm.worker';
-import { extractTextFromContent, toLiteRtContentParts } from './multimodal.utils';
+import {
+  extractTextFromContent,
+  toLiteRtContentParts,
+  toLiteRtPrefaceContentParts,
+} from './multimodal.utils';
 import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
 
 export interface LiteRtWorkerLike {
@@ -350,7 +354,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     for (const m of priorMessages) {
       prefaceMessages.push({
         role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: await toLiteRtContentParts(m.content),
+        content: await toLiteRtPrefaceContentParts(m.content),
       });
     }
 
