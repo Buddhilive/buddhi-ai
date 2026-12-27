@@ -451,11 +451,11 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                   lkButton
                   type="button"
                   size="sm"
-                  class="w-full gap-1.5 text-xs"
+                  class="h-auto min-h-8 w-full gap-1.5 whitespace-normal px-3 py-1.5 text-center text-xs leading-snug"
                   [disabled]="!externalMetricsInput().trim() && importedFigures().length === 0"
                   (click)="onSubmitExternalResults()"
                 >
-                  <lk-icon [icon]="PlayIcon" class="size-3.5" />
+                  <lk-icon [icon]="PlayIcon" size="xs" class="shrink-0" />
                   <span>Import Results &amp; Continue to Analysis</span>
                 </button>
               </div>
@@ -477,10 +477,10 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                 lkButton
                 type="button"
                 size="sm"
-                class="w-full gap-1.5"
+                class="h-auto min-h-8 w-full gap-1.5 whitespace-normal px-3 py-1.5 text-center text-xs leading-snug"
                 (click)="onContinueCheckpoint()"
               >
-                <lk-icon [icon]="PlayIcon" class="size-3.5" />
+                <lk-icon [icon]="PlayIcon" size="xs" class="shrink-0" />
                 <span>Continue to {{ nextPhaseLabel() }}</span>
               </button>
             </div>
