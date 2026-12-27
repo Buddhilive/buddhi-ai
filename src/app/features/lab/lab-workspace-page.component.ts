@@ -60,37 +60,42 @@ import type { CanDeactivateLabWorkspace } from './lab-active-run.guard';
     LabProgressPanelComponent,
   ],
   host: {
-    class: 'flex h-full min-h-0 flex-col bg-background',
+    class: 'flex h-full min-h-0 flex-col bg-background text-foreground',
   },
   template: `
-    <!-- Top Bar -->
-    <div class="flex shrink-0 items-center justify-between border-b border-border pr-3">
-      <div class="flex min-w-0 flex-1 items-center">
-        <app-chat-header [threadTitle]="headerTitle()" class="flex-1 border-b-0" />
-      </div>
-      <div class="flex items-center gap-2">
-        <a lkButton routerLink="/app/lab" variant="ghost" size="sm" class="h-8 gap-1.5 text-xs">
-          <lk-icon [icon]="ArrowLeftIcon" class="size-3.5" />
+    <app-chat-header [threadTitle]="headerTitle()" />
+
+    <!-- Workspace Sub-Toolbar -->
+    <div
+      class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-muted/20 px-4"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <a lkButton routerLink="/app/lab" variant="ghost" size="sm" class="h-8 gap-1.5 px-2.5 text-xs">
+          <lk-icon [icon]="ArrowLeftIcon" size="xs" />
           <span>Projects</span>
         </a>
-        <button
-          lkButton
-          type="button"
-          variant="outline"
-          size="icon"
-          class="size-8"
-          (click)="panelOpen.set(!panelOpen())"
-          [title]="panelOpen() ? 'Collapse side panel' : 'Expand side panel'"
-          aria-label="Toggle research side panel"
-        >
-          <lk-icon [icon]="panelOpen() ? PanelCloseIcon : PanelOpenIcon" class="size-4" />
-        </button>
       </div>
+      <button
+        lkButton
+        type="button"
+        variant="outline"
+        size="sm"
+        class="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
+        (click)="panelOpen.set(!panelOpen())"
+        [title]="panelOpen() ? 'Collapse side panel' : 'Expand side panel'"
+        aria-label="Toggle research side panel"
+      >
+        <lk-icon [icon]="panelOpen() ? PanelCloseIcon : PanelOpenIcon" size="xs" />
+        <span class="hidden sm:inline">{{ panelOpen() ? 'Hide Console' : 'Show Console' }}</span>
+      </button>
     </div>
 
-    <!-- Main Split Layout: 3D Lab Simulation + Right Progress Panel -->
-    <div class="flex min-h-0 flex-1 overflow-hidden">
-      <div class="relative min-w-0 flex-1">
+    <!-- Main Split Layout: 2D Lab Simulation + Right Progress Panel -->
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+      <div
+        class="relative min-w-0 overflow-hidden"
+        [class]="panelOpen() ? 'h-[42%] shrink-0 lg:h-auto lg:flex-1' : 'flex-1'"
+      >
         <app-lab-simulation-canvas
           [isRunning]="workflow.isRunning()"
           [activeRole]="workflow.activeRole()"
@@ -100,7 +105,9 @@ import type { CanDeactivateLabWorkspace } from './lab-active-run.guard';
       </div>
 
       @if (panelOpen()) {
-        <aside class="w-full max-w-[400px] shrink-0 overflow-hidden sm:w-[400px]">
+        <aside
+          class="min-h-0 w-full flex-1 overflow-hidden border-t border-border lg:w-[400px] lg:flex-none lg:shrink-0 lg:border-t-0 lg:border-l"
+        >
           <app-lab-progress-panel
             [selectedRole]="selectedRole()"
             (hypothesisSubmitted)="onHypothesisSubmitted($event)"

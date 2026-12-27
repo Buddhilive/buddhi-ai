@@ -5,6 +5,7 @@ import {
   LucideArchive,
   LucideBrain,
   LucideCheckCircle2,
+  LucideClipboardList,
   LucideCpu,
   LucideDatabase,
   LucideDownload,
@@ -13,6 +14,7 @@ import {
   LucideFileCode,
   LucideFileText,
   LucideFlaskConical,
+  LucideImage,
   LucidePlay,
   LucidePrinter,
   LucideRotateCcw,
@@ -74,6 +76,15 @@ import { LabWorkflowService } from '../../../services/lab/lab-workflow.service';
 
 const paperMarked = new Marked({ gfm: true, breaks: false });
 
+function unwrapOuterMarkdownFence(raw: string): string {
+  const trimmed = raw.trim();
+  const closed = /^```(?:markdown|md)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(trimmed);
+  if (closed) return closed[1].trim();
+  const unclosed = /^```(?:markdown|md)\s*\r?\n([\s\S]+)$/i.exec(trimmed);
+  if (unclosed) return unclosed[1].trim();
+  return trimmed;
+}
+
 type EditableField = 'experimentalPlan' | 'dataPrepCode' | 'experimentCode' | 'manuscriptMarkdown';
 
 const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
@@ -111,14 +122,14 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
     LkTabsContent,
   ],
   host: {
-    class: 'flex h-full min-h-0 flex-col border-l border-border bg-background',
+    class: 'flex h-full min-h-0 flex-col bg-background',
   },
   template: `
     <!-- Panel Header -->
     <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
-      <div class="min-w-0">
+      <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
-          <lk-icon [icon]="FlaskIcon" class="size-4 text-primary" />
+          <lk-icon [icon]="FlaskIcon" size="sm" class="text-primary" />
           <h2 class="truncate text-sm font-semibold">Research Console</h2>
         </div>
         <p class="truncate text-xs text-muted-foreground">
@@ -126,13 +137,13 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
         </p>
       </div>
 
-      <div class="flex items-center gap-1">
+      <div class="flex shrink-0 items-center gap-1">
         <button
           lkButton
           type="button"
           size="sm"
           [variant]="runMode() === 'checkpoint' ? 'secondary' : 'default'"
-          class="h-7 px-2 text-[11px]"
+          class="h-7 px-2.5 text-[11px]"
           (click)="toggleRunMode()"
           [title]="
             runMode() === 'checkpoint'
@@ -147,26 +158,26 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
 
     <!-- Compute Tier & Solver Budget Controls + Progress Bar -->
     <div class="shrink-0 space-y-2 border-b border-border px-4 py-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-1.5">
-        <div class="flex items-center gap-1">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           <button
             lkButton
             type="button"
             variant="outline"
-            size="sm"
-            class="h-6 gap-1 px-2 text-[10px]"
+            size="xs"
+            class="h-6 px-2 text-[10px]"
             [disabled]="workflow.isRunning()"
             (click)="cycleComputePreference()"
             title="Switch compute routing: Auto-detect, Local Pyodide, or Google Colab Handoff"
           >
-            <lk-icon [icon]="CpuIcon" class="size-3" />
+            <lk-icon [icon]="CpuIcon" size="xs" class="size-3" />
             <span>{{ computePrefLabel() }}</span>
           </button>
           <button
             lkButton
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             class="h-6 px-2 text-[10px]"
             [disabled]="workflow.isRunning()"
             (click)="cycleSolverPreset()"
@@ -175,7 +186,7 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
             {{ solverPresetLabel() }}
           </button>
         </div>
-        <span class="text-[11px] font-medium text-foreground">
+        <span class="shrink-0 text-[11px] font-medium tabular-nums text-foreground">
           {{ workflow.progressPercent() }}%
         </span>
       </div>
@@ -183,22 +194,30 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
     </div>
 
     <!-- Tabbed Content -->
-    <lk-tabs [(value)]="activeTab" class="flex min-h-0 flex-1 flex-col">
+    <lk-tabs [(value)]="activeTab" class="flex min-h-0 flex-1 flex-col gap-0">
       <div class="shrink-0 border-b border-border px-4 py-2">
         <lk-tabs-list class="grid w-full grid-cols-3">
-          <button lkTabsTrigger value="progress" class="text-xs">Live Progress</button>
-          <button lkTabsTrigger value="artifacts" class="text-xs">
+          <button lkTabsTrigger value="progress" class="min-w-0 truncate px-1.5 text-[11px]">
+            Live Progress
+          </button>
+          <button lkTabsTrigger value="artifacts" class="min-w-0 truncate px-1.5 text-[11px]">
             Artifacts ({{ workflow.artifacts().length }})
           </button>
-          <button lkTabsTrigger value="memory" class="text-xs">Agent Memory</button>
+          <button lkTabsTrigger value="memory" class="min-w-0 truncate px-1.5 text-[11px]">
+            Agent Memory
+          </button>
         </lk-tabs-list>
       </div>
 
       <!-- TAB 1: LIVE PROGRESS -->
-      <lk-tabs-content value="progress" class="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div class="flex-1 space-y-4 overflow-y-auto p-4">
+      <lk-tabs-content
+        value="progress"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:ring-0"
+      >
+        <div class="flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4">
           @if (workflow.errorMessage(); as errMsg) {
             <lk-alert variant="destructive">
+              <lk-icon [icon]="AlertIcon" size="sm" />
               <div lkAlertTitle>Research Turn Error</div>
               <div lkAlertDescription>{{ errMsg }}</div>
             </lk-alert>
@@ -207,20 +226,21 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
           <!-- Compute Assessment Banner -->
           @if (workflow.state().computeAssessment; as assessment) {
             <div
-              class="rounded-lg border p-2.5 text-xs space-y-1"
+              class="space-y-1 rounded-lg border p-2.5 text-xs"
               [class]="
                 assessment.tier === 'heavy_external'
                   ? 'border-amber-500/40 bg-amber-500/10'
                   : 'border-border bg-muted/30'
               "
             >
-              <div class="flex items-center justify-between gap-2">
-                <span class="flex items-center gap-1.5 font-semibold">
+              <div class="flex items-start justify-between gap-2">
+                <span class="flex min-w-0 items-center gap-1.5 font-semibold">
                   <lk-icon
                     [icon]="assessment.tier === 'heavy_external' ? AlertIcon : CpuIcon"
-                    class="size-3.5"
+                    size="xs"
+                    class="shrink-0"
                   />
-                  <span>
+                  <span class="truncate">
                     {{
                       assessment.tier === 'heavy_external'
                         ? 'Heavy Compute Needed (Colab Handoff)'
@@ -228,7 +248,7 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                     }}
                   </span>
                 </span>
-                <span lkBadge variant="outline" class="text-[10px]">
+                <span lkBadge variant="outline" class="shrink-0 text-[10px]">
                   {{ assessment.recommendedHardware }}
                 </span>
               </div>
@@ -242,7 +262,7 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
 
           @if (!workflow.activeProject()) {
             <div class="rounded-lg border border-dashed border-border bg-muted/30 p-4 text-center">
-              <lk-icon [icon]="SparklesIcon" class="mx-auto mb-2 size-6 text-primary" />
+              <lk-icon [icon]="SparklesIcon" size="lg" class="mx-auto mb-2 text-primary" />
               <p class="text-sm font-medium">Scientists are idle in the lab</p>
               <p class="mt-1 text-xs text-muted-foreground">
                 Enter a research hypothesis below to run the 8-phase local ($0) research pipeline.
@@ -275,9 +295,12 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                     }
                     @if (step.output && step.status !== 'active') {
                       <div
-                        class="mt-1.5 max-h-40 overflow-y-auto rounded-md border border-border/60 bg-muted/30 p-2 text-xs"
+                        class="mt-1.5 max-h-40 overflow-x-hidden overflow-y-auto rounded-md border border-border/60 bg-muted/30 p-2 text-xs"
                       >
-                        <lk-message-response [content]="step.output.slice(0, 900)" />
+                        <lk-message-response
+                          [content]="step.output.slice(0, 900)"
+                          class="space-y-2 text-xs [&>h1]:text-xs [&>h2]:text-xs [&>h3]:text-xs"
+                        />
                       </div>
                     }
                   </lk-chain-of-thought-step>
@@ -297,11 +320,11 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                   lkButton
                   type="button"
                   variant="ghost"
-                  size="sm"
-                  class="h-6 gap-1 px-2 text-xs text-destructive hover:text-destructive"
+                  size="xs"
+                  class="h-6 shrink-0 gap-1 px-2 text-xs text-destructive hover:text-destructive"
                   (click)="workflow.abortActiveTurn()"
                 >
-                  <lk-icon [icon]="StopIcon" class="size-3" />
+                  <lk-icon [icon]="StopIcon" size="xs" class="size-3" />
                   <span>Stop</span>
                 </button>
               </div>
@@ -394,12 +417,12 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
 
               <!-- Import Results Form -->
               <div class="space-y-2 border-t border-border/70 pt-2.5">
-                <div class="flex items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="text-[11px] font-medium">Import Colab Results</span>
                   <label
-                    class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-input bg-background px-2 py-1 text-[11px] hover:bg-muted"
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-input bg-background px-2 py-1 text-[11px] hover:bg-muted"
                   >
-                    <lk-icon [icon]="UploadIcon" class="size-3" />
+                    <lk-icon [icon]="UploadIcon" size="xs" class="size-3" />
                     <span>Upload JSON / PNGs</span>
                     <input
                       type="file"
@@ -472,7 +495,7 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
               </div>
               <div class="flex items-center gap-1.5">
                 <select
-                  class="h-7 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  class="h-7 min-w-0 flex-1 truncate rounded-md border border-input bg-background px-2 text-xs text-foreground"
                   [value]="rewindPhase()"
                   (change)="rewindPhase.set($any($event.target).value)"
                 >
@@ -485,7 +508,7 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                   type="button"
                   variant="outline"
                   size="sm"
-                  class="h-7 px-2.5 text-xs"
+                  class="h-7 shrink-0 px-2.5 text-xs"
                   (click)="onRewindPhase()"
                 >
                   Re-run
@@ -508,21 +531,21 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
               (keydown.meta.enter)="onSubmitPrompt($event)"
             ></textarea>
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] text-muted-foreground">
-                Ctrl+Enter to submit • $0 Local LLM
+              <span class="min-w-0 truncate text-[11px] text-muted-foreground">
+                Ctrl+Enter • $0 Local
               </span>
               <button
                 lkButton
                 type="submit"
                 size="sm"
-                class="h-7 gap-1.5 px-3 text-xs"
+                class="h-7 shrink-0 gap-1.5 px-3 text-xs"
                 [disabled]="
                   workflow.isRunning() ||
                   isAwaitingExternalCompute() ||
                   (!promptText().trim() && !isPausedAtCheckpoint())
                 "
               >
-                <lk-icon [icon]="SendIcon" class="size-3.5" />
+                <lk-icon [icon]="SendIcon" size="xs" />
                 <span>{{ submitButtonLabel() }}</span>
               </button>
             </div>
@@ -531,7 +554,10 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
       </lk-tabs-content>
 
       <!-- TAB 2: ARTIFACTS -->
-      <lk-tabs-content value="artifacts" class="flex-1 space-y-4 overflow-y-auto p-4">
+      <lk-tabs-content
+        value="artifacts"
+        class="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4 focus-visible:ring-0"
+      >
         @if (workflow.artifacts().length === 0) {
           <p class="py-8 text-center text-xs text-muted-foreground">
             No artifacts generated yet. Start a research run to see literature notes, datasets,
@@ -539,17 +565,17 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
           </p>
         } @else {
           <!-- Export Actions -->
-          <div class="flex flex-wrap items-center gap-1.5">
+          <div class="grid grid-cols-2 gap-1.5">
             @if (workflow.state().experimentCode || workflow.state().colabNotebookJson) {
               <button
                 lkButton
                 type="button"
                 variant="outline"
                 size="sm"
-                class="h-7 gap-1 text-xs"
+                class="h-7 w-full justify-center gap-1.5 text-xs"
                 (click)="exportColabNotebook()"
               >
-                <lk-icon [icon]="DownloadIcon" class="size-3.5" />
+                <lk-icon [icon]="DownloadIcon" size="xs" />
                 <span>Colab .ipynb</span>
               </button>
             }
@@ -559,21 +585,21 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                 type="button"
                 variant="outline"
                 size="sm"
-                class="h-7 gap-1 text-xs"
+                class="h-7 w-full justify-center gap-1.5 text-xs"
                 (click)="exportMarkdown()"
               >
-                <lk-icon [icon]="FileTextIcon" class="size-3.5" />
-                <span>.md</span>
+                <lk-icon [icon]="FileTextIcon" size="xs" />
+                <span>Markdown .md</span>
               </button>
               <button
                 lkButton
                 type="button"
                 variant="outline"
                 size="sm"
-                class="h-7 gap-1 text-xs"
+                class="h-7 w-full justify-center gap-1.5 text-xs"
                 (click)="exportOverleafZip()"
               >
-                <lk-icon [icon]="ArchiveIcon" class="size-3.5" />
+                <lk-icon [icon]="ArchiveIcon" size="xs" />
                 <span>Overleaf .zip</span>
               </button>
               <button
@@ -581,10 +607,10 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                 type="button"
                 variant="outline"
                 size="sm"
-                class="h-7 gap-1 text-xs"
+                class="h-7 w-full justify-center gap-1.5 text-xs"
                 (click)="printPdf()"
               >
-                <lk-icon [icon]="PrinterIcon" class="size-3.5" />
+                <lk-icon [icon]="PrinterIcon" size="xs" />
                 <span>Print PDF</span>
               </button>
             }
@@ -593,20 +619,22 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
           <!-- Peer Review Summary & Refinement History -->
           @if (workflow.state().peerReview; as review) {
             <div class="space-y-2 rounded-lg border border-border bg-card p-3">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold">
-                  Automated Peer Review
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold">Automated Peer Review</div>
                   @if (workflow.state().refinementRoundsCompleted > 0) {
-                    <span class="font-normal text-muted-foreground">
-                      (After {{ workflow.state().refinementRoundsCompleted }} refinement{{ workflow.state().refinementRoundsCompleted > 1 ? 's' : '' }})
-                    </span>
+                    <div class="text-[11px] text-muted-foreground">
+                      After {{ workflow.state().refinementRoundsCompleted }} refinement{{ workflow.state().refinementRoundsCompleted > 1 ? 's' : '' }}
+                    </div>
                   }
-                </span>
-                <span lkBadge [variant]="review.decision === 'accept' ? 'default' : 'secondary'">
+                </div>
+                <span lkBadge [variant]="review.decision === 'accept' ? 'default' : 'secondary'" class="shrink-0">
                   {{ review.overallScore }}/10 • {{ review.decision.toUpperCase() }}
                 </span>
               </div>
-              <p class="text-xs text-muted-foreground">{{ review.summary }}</p>
+              <p class="wrap-break-word text-xs leading-relaxed text-muted-foreground">
+                {{ review.summary }}
+              </p>
               <div class="grid grid-cols-3 gap-2 pt-1 text-center text-[11px]">
                 <div class="rounded bg-muted/50 p-1.5">
                   <div class="text-muted-foreground">Novelty</div>
@@ -679,9 +707,10 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
           <!-- Generated Matplotlib Figures -->
           @if (figureArtifacts().length > 0) {
             <div class="space-y-2">
-              <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Experimental Figures
-              </h3>
+              <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <lk-icon [icon]="ImageIcon" size="xs" />
+                <span>Experimental Figures</span>
+              </div>
               @for (fig of figureArtifacts(); track fig.id) {
                 <figure class="overflow-hidden rounded-lg border border-border bg-card p-2">
                   <img
@@ -700,20 +729,21 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
           <!-- Rendered / Inline-Editable Manuscript -->
           @if (workflow.state().manuscriptMarkdown) {
             <div class="space-y-1.5">
-              <div class="flex items-center justify-between">
-                <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Research Manuscript
-                </h3>
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <lk-icon [icon]="FileTextIcon" size="xs" />
+                  <span>Research Manuscript</span>
+                </div>
                 @if (!workflow.isRunning()) {
                   <button
                     lkButton
                     type="button"
                     variant="ghost"
-                    size="sm"
-                    class="h-6 gap-1 px-2 text-[11px]"
+                    size="xs"
+                    class="h-6 shrink-0 gap-1 px-2 text-[11px]"
                     (click)="toggleEdit('manuscriptMarkdown')"
                   >
-                    <lk-icon [icon]="editingField() === 'manuscriptMarkdown' ? SaveIcon : EditIcon" class="size-3" />
+                    <lk-icon [icon]="editingField() === 'manuscriptMarkdown' ? SaveIcon : EditIcon" size="xs" class="size-3" />
                     <span>{{ editingField() === 'manuscriptMarkdown' ? 'Save' : 'Edit' }}</span>
                   </button>
                 }
@@ -726,7 +756,7 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                 ></textarea>
               } @else if (renderedManuscriptHtml(); as paperHtml) {
                 <div
-                  class="prose prose-sm dark:prose-invert max-w-none rounded-lg border border-border bg-card p-3 text-xs"
+                  class="max-w-full min-w-0 space-y-2.5 overflow-hidden rounded-lg border border-border bg-card p-3.5 text-xs leading-relaxed text-card-foreground wrap-break-word [&>h1]:mt-1 [&>h1]:border-b [&>h1]:border-border/60 [&>h1]:pb-1 [&>h1]:text-sm [&>h1]:font-semibold [&>h2]:pt-2 [&>h2]:text-[13px] [&>h2]:font-semibold [&>h3]:pt-1 [&>h3]:text-xs [&>h3]:font-semibold [&>h4]:text-xs [&>h4]:font-semibold [&>p]:leading-relaxed [&>ul]:list-disc [&>ul]:space-y-1 [&>ul]:pl-4 [&>ol]:list-decimal [&>ol]:space-y-1 [&>ol]:pl-4 [&_strong]:font-semibold [&_code:not(pre_code)]:rounded [&_code:not(pre_code)]:bg-muted [&_code:not(pre_code)]:px-1 [&_code:not(pre_code)]:py-0.5 [&_code:not(pre_code)]:font-mono [&_code:not(pre_code)]:text-[11px] [&_code:not(pre_code)]:break-all [&>pre]:max-w-full [&>pre]:overflow-x-auto [&>pre]:rounded-md [&>pre]:border [&>pre]:border-border [&>pre]:bg-muted/50 [&>pre]:p-2.5 [&>pre]:font-mono [&>pre]:text-[11px] [&>pre]:leading-normal [&>blockquote]:border-l-2 [&>blockquote]:border-border [&>blockquote]:pl-3 [&>blockquote]:text-muted-foreground [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-[11px] [&_th]:border [&_th]:border-border [&_th]:bg-muted/50 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1 [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2"
                   [innerHTML]="paperHtml"
                 ></div>
               }
@@ -736,20 +766,21 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
           <!-- Editable Experimental Plan -->
           @if (workflow.state().experimentalPlan) {
             <div class="space-y-1.5">
-              <div class="flex items-center justify-between">
-                <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Experimental Plan
-                </h3>
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <lk-icon [icon]="PlanIcon" size="xs" />
+                  <span>Experimental Plan</span>
+                </div>
                 @if (!workflow.isRunning()) {
                   <button
                     lkButton
                     type="button"
                     variant="ghost"
-                    size="sm"
-                    class="h-6 gap-1 px-2 text-[11px]"
+                    size="xs"
+                    class="h-6 shrink-0 gap-1 px-2 text-[11px]"
                     (click)="toggleEdit('experimentalPlan')"
                   >
-                    <lk-icon [icon]="editingField() === 'experimentalPlan' ? SaveIcon : EditIcon" class="size-3" />
+                    <lk-icon [icon]="editingField() === 'experimentalPlan' ? SaveIcon : EditIcon" size="xs" class="size-3" />
                     <span>{{ editingField() === 'experimentalPlan' ? 'Save' : 'Edit' }}</span>
                   </button>
                 }
@@ -761,8 +792,11 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                   (input)="editDraft.set($any($event.target).value)"
                 ></textarea>
               } @else {
-                <div class="max-h-48 overflow-y-auto rounded-lg border border-border bg-muted/30 p-2.5 text-xs">
-                  <lk-message-response [content]="workflow.state().experimentalPlan" />
+                <div class="max-h-60 overflow-x-hidden overflow-y-auto rounded-lg border border-border bg-muted/30 p-3 text-xs">
+                  <lk-message-response
+                    [content]="workflow.state().experimentalPlan"
+                    class="space-y-2 text-xs [&>h1]:text-sm [&>h2]:text-[13px] [&>h3]:text-xs"
+                  />
                 </div>
               }
             </div>
@@ -781,11 +815,11 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                     lkButton
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="xs"
                     class="h-6 gap-1 px-2 text-[11px]"
                     (click)="toggleEdit('dataPrepCode')"
                   >
-                    <lk-icon [icon]="editingField() === 'dataPrepCode' ? SaveIcon : EditIcon" class="size-3" />
+                    <lk-icon [icon]="editingField() === 'dataPrepCode' ? SaveIcon : EditIcon" size="xs" class="size-3" />
                     <span>{{ editingField() === 'dataPrepCode' ? 'Save' : 'Edit' }}</span>
                   </button>
                 }
@@ -817,11 +851,11 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
                     lkButton
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="xs"
                     class="h-6 gap-1 px-2 text-[11px]"
                     (click)="toggleEdit('experimentCode')"
                   >
-                    <lk-icon [icon]="editingField() === 'experimentCode' ? SaveIcon : EditIcon" class="size-3" />
+                    <lk-icon [icon]="editingField() === 'experimentCode' ? SaveIcon : EditIcon" size="xs" class="size-3" />
                     <span>{{ editingField() === 'experimentCode' ? 'Save' : 'Edit' }}</span>
                   </button>
                 }
@@ -843,7 +877,10 @@ const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
       </lk-tabs-content>
 
       <!-- TAB 3: AGENT MEMORY & REWARDS -->
-      <lk-tabs-content value="memory" class="flex-1 space-y-4 overflow-y-auto p-4">
+      <lk-tabs-content
+        value="memory"
+        class="min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto p-4 focus-visible:ring-0"
+      >
         <div class="rounded-lg border border-border bg-card p-3">
           <div class="flex items-center gap-2.5">
             <span
@@ -963,6 +1000,8 @@ export class LabProgressPanelComponent {
   protected readonly SaveIcon = LucideSave;
   protected readonly RewindIcon = LucideRotateCcw;
   protected readonly DatabaseIcon = LucideDatabase;
+  protected readonly ImageIcon = LucideImage;
+  protected readonly PlanIcon = LucideClipboardList;
 
   protected readonly runMode = computed<LabRunMode>(
     () => this.workflow.activeProject()?.runMode ?? this.localRunMode(),
@@ -1032,8 +1071,12 @@ export class LabProgressPanelComponent {
   });
 
   protected readonly promptPlaceholder = computed(() => {
-    if (!this.workflow.activeProject()) {
+    const proj = this.workflow.activeProject();
+    if (!proj) {
       return 'Enter your research hypothesis (e.g., "Compare L1 vs L2 regularization on noisy regression")…';
+    }
+    if (this.workflow.isRunning()) {
+      return 'Research is running…';
     }
     if (this.isAwaitingExternalCompute()) {
       return 'Import Colab results above or click "Simplify for Pyodide"…';
@@ -1041,7 +1084,10 @@ export class LabProgressPanelComponent {
     if (this.isPausedAtCheckpoint()) {
       return 'Optional steering note for the next phase…';
     }
-    return 'Research is running…';
+    if (proj.status === 'completed') {
+      return 'Research complete. Rewind a phase above to iterate…';
+    }
+    return 'Rewind a phase above to re-run with steering notes…';
   });
 
   protected readonly submitButtonLabel = computed(() => {
@@ -1068,7 +1114,8 @@ export class LabProgressPanelComponent {
   protected readonly renderedManuscriptHtml = computed<SafeHtml | null>(() => {
     const md = this.workflow.state().manuscriptMarkdown;
     if (!md.trim()) return null;
-    const rawHtml = paperMarked.parse(md, { async: false }) as string;
+    const cleaned = unwrapOuterMarkdownFence(md);
+    const rawHtml = paperMarked.parse(cleaned, { async: false }) as string;
     const withMath = renderKatexInHtml(rawHtml);
     return this.sanitizer.bypassSecurityTrustHtml(withMath);
   });
@@ -1266,7 +1313,7 @@ export class LabProgressPanelComponent {
     const proj = this.workflow.activeProject();
     const md = this.workflow.state().manuscriptMarkdown;
     if (!proj || !md) return;
-    const rawHtml = paperMarked.parse(md, { async: false }) as string;
+    const rawHtml = paperMarked.parse(unwrapOuterMarkdownFence(md), { async: false }) as string;
     openPrintToPdfWindow({
       title: proj.title,
       htmlBody: renderKatexInHtml(rawHtml),

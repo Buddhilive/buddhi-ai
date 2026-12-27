@@ -2,6 +2,7 @@ import { isPlatformBrowser } from '@angular/common';
 import {
   AfterViewInit,
   Component,
+  computed,
   DestroyRef,
   effect,
   ElementRef,
@@ -219,40 +220,40 @@ function findGridPath(start: GridPos, goal: GridPos): GridPos[] {
       ></canvas>
 
       <!-- Top-left HUD -->
-      <div class="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2">
+      <div
+        #topHud
+        class="pointer-events-none absolute top-3 right-3 left-3 z-10 flex flex-wrap items-center gap-2"
+      >
         <span
           lkBadge
           [variant]="isRunning() ? 'default' : 'secondary'"
-          class="pointer-events-auto shadow-sm backdrop-blur-sm"
+          class="pointer-events-auto max-w-full gap-1.5 shadow-sm backdrop-blur-sm"
         >
-          @if (isRunning()) {
-            <span class="mr-1.5 inline-block size-2 animate-pulse rounded-full bg-emerald-400"></span>
-            Lab Active
-          } @else {
-            <span class="mr-1.5 inline-block size-2 rounded-full bg-muted-foreground/60"></span>
-            Scientists Idle — Awaiting Hypothesis
-          }
+          <span class="size-2 shrink-0 rounded-full" [class]="hudDotClass()"></span>
+          <span class="truncate">{{ hudStatusLabel() }}</span>
         </span>
 
         @if (activeStatusBanner(); as banner) {
           <span
             lkBadge
             variant="outline"
-            class="pointer-events-auto max-w-sm truncate bg-background/90 shadow-sm backdrop-blur-sm"
+            class="pointer-events-auto min-w-0 max-w-full shrink justify-start bg-background/90 shadow-sm backdrop-blur-sm"
+            [title]="banner"
           >
-            {{ banner }}
+            <span class="truncate">{{ banner }}</span>
           </span>
         }
       </div>
 
       <!-- Bottom Agent Selector Legend -->
       <div
+        #bottomLegend
         class="absolute right-3 bottom-3 left-3 z-10 flex flex-wrap items-center justify-center gap-1.5"
       >
         @for (role of roleOrder; track role) {
           <button
             type="button"
-            class="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium shadow-sm backdrop-blur-sm transition-colors"
+            class="flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur-sm transition-colors"
             [class]="
               selectedRole() === role
                 ? 'border-primary bg-primary text-primary-foreground'
@@ -261,7 +262,9 @@ function findGridPath(start: GridPos, goal: GridPos): GridPos[] {
             (click)="selectRole(role)"
           >
             <span
-              class="inline-block size-2 rounded-full"
+              class="inline-block size-2 shrink-0 rounded-full"
+              [class.ring-1]="selectedRole() === role"
+              [class.ring-primary-foreground/80]="selectedRole() === role"
               [style.background-color]="agentProfiles[role].colorHex"
             ></span>
             <span>{{ agentProfiles[role].title }}</span>
@@ -286,10 +289,43 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
   private readonly viewportHost = viewChild<ElementRef<HTMLDivElement>>('viewportHost');
   private readonly pixelCanvas = viewChild<ElementRef<HTMLCanvasElement>>('pixelCanvas');
+  private readonly topHud = viewChild<ElementRef<HTMLDivElement>>('topHud');
+  private readonly bottomLegend = viewChild<ElementRef<HTMLDivElement>>('bottomLegend');
 
   protected readonly activeStatusBanner = signal<string | null>(null);
   protected readonly roleOrder = ROLE_ORDER;
   protected readonly agentProfiles = LAB_AGENT_PROFILES;
+
+  protected readonly hudStatusLabel = computed(() => {
+    if (this.isRunning()) return 'Lab Active';
+    switch (this.workflow.activeProject()?.status) {
+      case 'completed':
+        return 'Research Completed';
+      case 'paused_checkpoint':
+        return 'Paused at Checkpoint';
+      case 'awaiting_external_compute':
+        return 'Awaiting Colab Results';
+      case 'error':
+        return 'Needs Attention';
+      default:
+        return 'Scientists Idle — Awaiting Hypothesis';
+    }
+  });
+
+  protected readonly hudDotClass = computed(() => {
+    if (this.isRunning()) return 'animate-pulse bg-emerald-400';
+    switch (this.workflow.activeProject()?.status) {
+      case 'completed':
+        return 'bg-emerald-400';
+      case 'paused_checkpoint':
+      case 'awaiting_external_compute':
+        return 'bg-amber-400';
+      case 'error':
+        return 'bg-destructive';
+      default:
+        return 'bg-muted-foreground/60';
+    }
+  });
 
   private readonly agents = new Map<LabAgentRole, PixelAgentState>();
   private offscreen: HTMLCanvasElement | null = null;
@@ -563,17 +599,18 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     ctx.fillStyle = '#0e131f';
     ctx.fillRect(0, 0, displayW, displayH);
 
-    // Fit with crisp aspect ratio, leaving breathing room for HUD pills
+    // Fit with crisp aspect ratio, leaving exact breathing room for HUD & bottom legend
     const padX = 16;
-    const padY = 44;
+    const padTop = (this.topHud()?.nativeElement.offsetHeight ?? 28) + 20;
+    const padBottom = (this.bottomLegend()?.nativeElement.offsetHeight ?? 36) + 20;
     const availW = Math.max(120, displayW - padX * 2);
-    const availH = Math.max(100, displayH - padY * 2);
+    const availH = Math.max(100, displayH - padTop - padBottom);
     const rawScale = Math.min(availW / NATIVE_W, availH / NATIVE_H);
     const scale = rawScale >= 2 ? Math.floor(rawScale * 2) / 2 : rawScale;
     const drawW = Math.round(NATIVE_W * scale);
     const drawH = Math.round(NATIVE_H * scale);
     const drawX = Math.round((displayW - drawW) / 2);
-    const drawY = Math.round((displayH - drawH) / 2);
+    const drawY = Math.round(padTop + (availH - drawH) / 2);
 
     this.drawRect = { x: drawX, y: drawY, w: drawW, h: drawH, scale };
 
@@ -584,7 +621,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
     // Draw crisp high-res pixel-styled station labels & agent speech bubbles on top
     this.drawStationLabelsOverlay(ctx);
-    this.drawSpeechBubblesOverlay(ctx, now);
+    this.drawSpeechBubblesOverlay(ctx, now, padTop);
 
     ctx.restore();
   }
@@ -836,12 +873,13 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
     const { x, y, scale } = this.drawRect;
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
 
     const labelCoords: Record<LabStationId, { col: number; row: number }> = {
-      library: { col: 3, row: 2.3 },
-      whiteboard: { col: 10, row: 2.3 },
-      workbench: { col: 16.5, row: 2.3 },
-      critique_desk: { col: 3.2, row: 12.2 },
+      library: { col: 3, row: 0.55 },
+      whiteboard: { col: 10, row: 2.35 },
+      workbench: { col: 16.375, row: 1.2 },
+      critique_desk: { col: 3.2, row: 12.1 },
     };
 
     for (const st of STATIONS) {
@@ -850,20 +888,25 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
       const sy = y + pos.row * TILE * scale;
       const textW = ctx.measureText(st.label).width + 10;
 
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-      ctx.fillRect(sx - textW / 2, sy - 9, textW, 13);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(sx - textW / 2, sy - 7, textW, 14);
       ctx.strokeStyle = st.accent;
       ctx.lineWidth = 1;
-      ctx.strokeRect(sx - textW / 2, sy - 9, textW, 13);
+      ctx.strokeRect(sx - textW / 2, sy - 7, textW, 14);
 
       ctx.fillStyle = '#f8fafc';
-      ctx.fillText(st.label, sx, sy + 1);
+      ctx.fillText(st.label, sx, sy + 0.5);
     }
   }
 
-  private drawSpeechBubblesOverlay(ctx: CanvasRenderingContext2D, now: number): void {
+  private drawSpeechBubblesOverlay(
+    ctx: CanvasRenderingContext2D,
+    now: number,
+    padTop: number,
+  ): void {
     const { x, y, scale } = this.drawRect;
     const dots = '.'.repeat((Math.floor(now / 400) % 3) + 1);
+    ctx.textBaseline = 'alphabetic';
 
     for (const st of this.agents.values()) {
       const text = st.bubbleText;
@@ -889,7 +932,7 @@ export class LabSimulationCanvasComponent implements AfterViewInit {
 
       // Keep bubble inside canvas bounds
       const bx = Math.max(8, Math.min(this.drawRect.x + this.drawRect.w - bw - 8, ax - bw / 2));
-      const by = Math.max(38, ay - bh - 8);
+      const by = Math.max(padTop + 4, ay - bh - 8);
 
       // Bubble body (crisp pixel-inspired card)
       ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';

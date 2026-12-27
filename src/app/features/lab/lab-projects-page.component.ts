@@ -77,18 +77,18 @@ const PAGE_SIZE = 9;
     LkPaginationNext,
   ],
   host: {
-    class: 'flex h-full min-h-0 flex-col bg-background',
+    class: 'flex h-full min-h-0 flex-col bg-background text-foreground',
   },
   template: `
     <app-chat-header threadTitle="Agent Laboratory" />
 
-    <div class="flex-1 overflow-y-auto px-6 py-6">
+    <div class="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
       <div class="mx-auto flex w-full max-w-6xl flex-col gap-6">
         <!-- Header Row with Top-Right "New Research" CTA -->
         <div class="flex flex-wrap items-start justify-between gap-4">
           <div class="space-y-1">
-            <h1 class="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-              <lk-icon [icon]="FlaskIcon" class="size-6 text-primary" />
+            <h1 class="flex items-center gap-2.5 text-2xl font-semibold tracking-tight">
+              <lk-icon [icon]="FlaskIcon" size="lg" class="text-primary" />
               <span>Agent Laboratory</span>
             </h1>
             <p class="text-sm text-muted-foreground">
@@ -97,14 +97,14 @@ const PAGE_SIZE = 9;
             </p>
           </div>
 
-          <a lkButton routerLink="/app/lab/new" class="gap-2">
-            <lk-icon [icon]="PlusIcon" class="size-4" />
+          <a lkButton routerLink="/app/lab/new" class="shrink-0 gap-2">
+            <lk-icon [icon]="PlusIcon" size="sm" />
             <span>New Research</span>
           </a>
         </div>
 
         <!-- Search Bar -->
-        <div class="relative max-w-md">
+        <div class="relative max-w-xl">
           <lk-icon
             [icon]="SearchIcon"
             class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
@@ -133,7 +133,7 @@ const PAGE_SIZE = 9;
             <div
               class="mb-4 flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary"
             >
-              <lk-icon [icon]="FlaskIcon" class="size-6" />
+              <lk-icon [icon]="FlaskIcon" size="lg" />
             </div>
             <h2 class="text-base font-semibold">
               {{ searchQuery().trim() ? 'No matching research projects' : 'No projects yet' }}
@@ -155,25 +155,26 @@ const PAGE_SIZE = 9;
         } @else {
           <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             @for (project of projects(); track project.id) {
-              <div lkCard class="flex flex-col justify-between transition-colors hover:border-primary/40">
-                <div lkCardHeader class="space-y-2 pb-3">
-                  <div class="flex items-start justify-between gap-2">
+              <div
+                lkCard
+                class="flex flex-col justify-between gap-4 py-5 transition-colors hover:border-primary/40"
+              >
+                <div lkCardHeader class="gap-2">
+                  <div class="flex items-center justify-between gap-2">
                     <span lkBadge [variant]="statusVariant(project.status)" class="text-[11px]">
                       {{ statusLabel(project.status) }}
                     </span>
-                    <div class="flex items-center gap-1">
-                      <button
-                        lkButton
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        class="size-7 text-muted-foreground hover:text-destructive"
-                        aria-label="Delete project"
-                        (click)="promptDelete(project)"
-                      >
-                        <lk-icon [icon]="TrashIcon" class="size-3.5" />
-                      </button>
-                    </div>
+                    <button
+                      lkButton
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      class="-mr-1.5 size-7 text-muted-foreground hover:text-destructive"
+                      aria-label="Delete project"
+                      (click)="promptDelete(project)"
+                    >
+                      <lk-icon [icon]="TrashIcon" size="xs" />
+                    </button>
                   </div>
                   <h3 lkCardTitle class="line-clamp-2 text-base leading-snug">
                     {{ project.title }}
@@ -183,17 +184,17 @@ const PAGE_SIZE = 9;
                   </p>
                 </div>
 
-                <div lkCardContent class="space-y-3 pt-0">
-                  <div class="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Phase: {{ phaseLabel(project.currentPhase) }}</span>
+                <div lkCardContent class="space-y-3">
+                  <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span class="min-w-0 truncate">Phase: {{ phaseLabel(project.currentPhase) }}</span>
                     @if (project.rewards.peerReview > 0) {
-                      <span class="font-medium text-foreground">
+                      <span class="shrink-0 font-medium tabular-nums text-foreground">
                         Review {{ project.rewards.peerReview }}/10
                       </span>
                     }
                   </div>
-                  <div class="flex items-center justify-between border-t border-border pt-3">
-                    <span class="text-[11px] text-muted-foreground">
+                  <div class="flex items-center justify-between gap-2 border-t border-border pt-3">
+                    <span class="min-w-0 truncate text-[11px] text-muted-foreground">
                       Updated {{ formatDate(project.updatedAt) }}
                     </span>
                     <button
@@ -201,11 +202,11 @@ const PAGE_SIZE = 9;
                       type="button"
                       variant="secondary"
                       size="sm"
-                      class="h-7 gap-1 px-2.5 text-xs"
+                      class="h-7 shrink-0 gap-1 px-2.5 text-xs"
                       (click)="openProject(project.id)"
                     >
                       <span>Open Lab</span>
-                      <lk-icon [icon]="ArrowRightIcon" class="size-3.5" />
+                      <lk-icon [icon]="ArrowRightIcon" size="xs" />
                     </button>
                   </div>
                 </div>
