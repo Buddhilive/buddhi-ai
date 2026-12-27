@@ -1,6 +1,6 @@
 import { unzipSync, strFromU8 } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { buildOverleafZipBytes, renderKatexInHtml } from './lab-export.utils';
+import { buildColabNotebookJson, buildOverleafZipBytes, renderKatexInHtml } from './lab-export.utils';
 import type { LabArtifact, LabProject } from './lab.types';
 
 describe('lab-export.utils', () => {
@@ -69,5 +69,44 @@ describe('lab-export.utils', () => {
     );
     expect(strFromU8(unpacked['main.tex'])).toContain('\\section{Abstract}');
     expect(strFromU8(unpacked['references.bib'])).toContain('Ridge Regression');
+  });
+
+  it('builds a valid Google Colab .ipynb notebook with GPU metadata and results bundle exporter', () => {
+    const project: LabProject = {
+      id: 'proj-2',
+      title: 'LoRA Fine-Tuning Study',
+      hypothesis: 'LoRA rank 8 matches rank 32 on small classification tasks.',
+      modelId: 'litert-gemma-4-e4b-it',
+      status: 'awaiting_external_compute',
+      currentPhase: 'experimentation',
+      runMode: 'checkpoint',
+      rewards: { novelty: 8, rigor: 0, peerReview: 0, citationImpact: 3 },
+      createdAt: 1,
+      updatedAt: 2,
+    };
+
+    const json = buildColabNotebookJson({
+      project,
+      experimentalPlan: 'Fine-tune with PyTorch + PEFT on T4 GPU.',
+      dataPrepCode: 'print("loading dataset")',
+      experimentCode: 'print("METRICS_JSON: {\\"acc\\": 0.91}")',
+      computeAssessment: {
+        tier: 'heavy_external',
+        reasons: ['Requires PyTorch GPU'],
+        recommendedHardware: 'colab-t4-gpu',
+        detectedPackages: ['torch', 'transformers', 'numpy'],
+      },
+    });
+
+    const parsed = JSON.parse(json) as {
+      nbformat: number;
+      metadata: { accelerator?: string };
+      cells: { cell_type: string; source: string[] }[];
+    };
+    expect(parsed.nbformat).toBe(4);
+    expect(parsed.metadata.accelerator).toBe('GPU');
+    const allSource = parsed.cells.map((c) => c.source.join('')).join('\n');
+    expect(allSource).toContain('!pip install -q torch transformers');
+    expect(allSource).toContain('buddhi_lab_results.json');
   });
 });

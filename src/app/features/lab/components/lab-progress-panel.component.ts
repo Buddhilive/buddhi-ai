@@ -1,17 +1,26 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import {
+  LucideAlertTriangle,
   LucideArchive,
   LucideBrain,
   LucideCheckCircle2,
+  LucideCpu,
+  LucideDatabase,
+  LucideDownload,
+  LucideEdit3,
+  LucideExternalLink,
   LucideFileCode,
   LucideFileText,
   LucideFlaskConical,
   LucidePlay,
   LucidePrinter,
+  LucideRotateCcw,
+  LucideSave,
   LucideSend,
   LucideSparkles,
   LucideSquare,
+  LucideUpload,
 } from '@lucide/angular';
 import { Marked } from 'marked';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../../components/ui/alert';
@@ -43,6 +52,7 @@ import {
 } from '../../../components/ui/sources';
 import { LkTabs, LkTabsContent, LkTabsList, LkTabsTrigger } from '../../../components/ui/tabs';
 import {
+  buildColabNotebookJson,
   buildOverleafZipBytes,
   openPrintToPdfWindow,
   renderKatexInHtml,
@@ -51,13 +61,24 @@ import {
 import {
   LAB_AGENT_PROFILES,
   LAB_PHASE_LABELS,
+  LAB_PHASE_ORDER,
   type LabAgentRole,
+  type LabComputePreference,
+  type LabExternalResultsPayload,
+  type LabPhase,
   type LabRunMode,
+  type LabSolverPreset,
   type LabStepLog,
 } from '../../../services/lab/lab.types';
 import { LabWorkflowService } from '../../../services/lab/lab-workflow.service';
 
 const paperMarked = new Marked({ gfm: true, breaks: false });
+
+type EditableField = 'experimentalPlan' | 'dataPrepCode' | 'experimentCode' | 'manuscriptMarkdown';
+
+const REWINDABLE_PHASES: readonly LabPhase[] = LAB_PHASE_ORDER.filter(
+  (p) => p !== 'idle' && p !== 'completed',
+);
 
 @Component({
   selector: 'app-lab-progress-panel',
@@ -105,13 +126,13 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
         </p>
       </div>
 
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1">
         <button
           lkButton
           type="button"
           size="sm"
           [variant]="runMode() === 'checkpoint' ? 'secondary' : 'default'"
-          class="h-7 px-2 text-xs"
+          class="h-7 px-2 text-[11px]"
           (click)="toggleRunMode()"
           [title]="
             runMode() === 'checkpoint'
@@ -124,11 +145,39 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
       </div>
     </div>
 
-    <!-- Overall Progress Bar -->
-    <div class="shrink-0 space-y-1.5 border-b border-border px-4 py-2.5">
-      <div class="flex items-center justify-between text-xs text-muted-foreground">
-        <span>Pipeline Progress</span>
-        <span class="font-medium text-foreground">{{ workflow.progressPercent() }}%</span>
+    <!-- Compute Tier & Solver Budget Controls + Progress Bar -->
+    <div class="shrink-0 space-y-2 border-b border-border px-4 py-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-1.5">
+        <div class="flex items-center gap-1">
+          <button
+            lkButton
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-6 gap-1 px-2 text-[10px]"
+            [disabled]="workflow.isRunning()"
+            (click)="cycleComputePreference()"
+            title="Switch compute routing: Auto-detect, Local Pyodide, or Google Colab Handoff"
+          >
+            <lk-icon [icon]="CpuIcon" class="size-3" />
+            <span>{{ computePrefLabel() }}</span>
+          </button>
+          <button
+            lkButton
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-6 px-2 text-[10px]"
+            [disabled]="workflow.isRunning()"
+            (click)="cycleSolverPreset()"
+            title="Switch solver iteration depth for local models: Auto, Quick (2B/Nano), or Deep (4B+)"
+          >
+            {{ solverPresetLabel() }}
+          </button>
+        </div>
+        <span class="text-[11px] font-medium text-foreground">
+          {{ workflow.progressPercent() }}%
+        </span>
       </div>
       <lk-progress [value]="workflow.progressPercent()" class="h-1.5" />
     </div>
@@ -155,13 +204,50 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
             </lk-alert>
           }
 
+          <!-- Compute Assessment Banner -->
+          @if (workflow.state().computeAssessment; as assessment) {
+            <div
+              class="rounded-lg border p-2.5 text-xs space-y-1"
+              [class]="
+                assessment.tier === 'heavy_external'
+                  ? 'border-amber-500/40 bg-amber-500/10'
+                  : 'border-border bg-muted/30'
+              "
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="flex items-center gap-1.5 font-semibold">
+                  <lk-icon
+                    [icon]="assessment.tier === 'heavy_external' ? AlertIcon : CpuIcon"
+                    class="size-3.5"
+                  />
+                  <span>
+                    {{
+                      assessment.tier === 'heavy_external'
+                        ? 'Heavy Compute Needed (Colab Handoff)'
+                        : 'In-Browser Pyodide ($0 Local)'
+                    }}
+                  </span>
+                </span>
+                <span lkBadge variant="outline" class="text-[10px]">
+                  {{ assessment.recommendedHardware }}
+                </span>
+              </div>
+              @if (assessment.reasons.length > 0) {
+                <p class="text-[11px] text-muted-foreground">
+                  {{ assessment.reasons[0] }}
+                </p>
+              }
+            </div>
+          }
+
           @if (!workflow.activeProject()) {
             <div class="rounded-lg border border-dashed border-border bg-muted/30 p-4 text-center">
               <lk-icon [icon]="SparklesIcon" class="mx-auto mb-2 size-6 text-primary" />
               <p class="text-sm font-medium">Scientists are idle in the lab</p>
               <p class="mt-1 text-xs text-muted-foreground">
-                Enter a research hypothesis below to start the turn-based autonomous research
-                pipeline.
+                Enter a research hypothesis below to run the 8-phase local ($0) research pipeline.
+                Lightweight tasks run in Pyodide; heavy GPU tasks export a ready-to-run Colab
+                notebook.
               </p>
             </div>
           }
@@ -182,7 +268,7 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
                       <lk-chain-of-thought-search-results>
                         @for (src of step.sources.slice(0, 6); track src.id) {
                           <span lkChainOfThoughtSearchResult>
-                            {{ src.citationKey }}
+                            {{ src.isArxiv ? 'arXiv • ' : '' }}{{ src.citationKey }}
                           </span>
                         }
                       </lk-chain-of-thought-search-results>
@@ -244,21 +330,125 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
               <lk-sources-trigger [count]="workflow.state().sources.length" />
               <lk-sources-content class="w-full">
                 @for (src of workflow.state().sources; track src.id) {
-                  <lk-source [href]="src.url" [title]="src.citationKey + ' — ' + src.title" />
+                  <lk-source
+                    [href]="src.url"
+                    [title]="(src.isArxiv ? '[arXiv] ' : '') + src.citationKey + ' — ' + src.title"
+                  />
                 }
               </lk-sources-content>
             </lk-sources>
           }
 
-          <!-- Checkpoint Action Banner -->
+          <!-- External Heavy-Compute Handoff Panel -->
+          @if (isAwaitingExternalCompute()) {
+            <div class="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
+              <div class="flex items-start gap-2">
+                <lk-icon [icon]="AlertIcon" class="mt-0.5 size-4 shrink-0 text-amber-500" />
+                <div class="space-y-1 text-xs">
+                  <div class="font-semibold text-foreground">
+                    External Compute Required (Google Colab)
+                  </div>
+                  <p class="text-muted-foreground">
+                    Download the generated notebook, run it in Google Colab, then upload
+                    <code class="rounded bg-muted px-1">buddhi_lab_results.json</code> (or paste
+                    metrics below) to resume Analysis, Writing &amp; Peer Review.
+                  </p>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  lkButton
+                  type="button"
+                  size="sm"
+                  class="h-7 gap-1.5 text-xs"
+                  (click)="exportColabNotebook()"
+                >
+                  <lk-icon [icon]="DownloadIcon" class="size-3.5" />
+                  <span>Download .ipynb</span>
+                </button>
+                <a
+                  lkButton
+                  href="https://colab.research.google.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  variant="outline"
+                  size="sm"
+                  class="h-7 gap-1.5 text-xs"
+                >
+                  <lk-icon [icon]="ExternalLinkIcon" class="size-3.5" />
+                  <span>Open Colab</span>
+                </a>
+                <button
+                  lkButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  class="h-7 gap-1 text-xs"
+                  (click)="workflow.simplifyAndRunInPyodide()"
+                >
+                  <lk-icon [icon]="CpuIcon" class="size-3.5" />
+                  <span>Simplify for Pyodide</span>
+                </button>
+              </div>
+
+              <!-- Import Results Form -->
+              <div class="space-y-2 border-t border-border/70 pt-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-medium">Import Colab Results</span>
+                  <label
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-input bg-background px-2 py-1 text-[11px] hover:bg-muted"
+                  >
+                    <lk-icon [icon]="UploadIcon" class="size-3" />
+                    <span>Upload JSON / PNGs</span>
+                    <input
+                      type="file"
+                      accept=".json,image/png,image/jpeg"
+                      multiple
+                      class="hidden"
+                      (change)="onExternalResultFilesSelected($event)"
+                    />
+                  </label>
+                </div>
+
+                @if (importedFigures().length > 0) {
+                  <p class="text-[11px] text-primary">
+                    Attached {{ importedFigures().length }} figure(s) ready to import.
+                  </p>
+                }
+
+                <textarea
+                  class="min-h-16 w-full resize-y rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  placeholder='Paste METRICS_JSON or Colab stdout here (or upload buddhi_lab_results.json above)…'
+                  [value]="externalMetricsInput()"
+                  (input)="externalMetricsInput.set($any($event.target).value)"
+                ></textarea>
+
+                <button
+                  lkButton
+                  type="button"
+                  size="sm"
+                  class="w-full gap-1.5 text-xs"
+                  [disabled]="!externalMetricsInput().trim() && importedFigures().length === 0"
+                  (click)="onSubmitExternalResults()"
+                >
+                  <lk-icon [icon]="PlayIcon" class="size-3.5" />
+                  <span>Import Results &amp; Continue to Analysis</span>
+                </button>
+              </div>
+            </div>
+          }
+
+          <!-- Standard Checkpoint Action Banner + Rewind Control -->
           @if (isPausedAtCheckpoint()) {
-            <div class="rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2">
+            <div class="space-y-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3">
               <div class="flex items-center gap-2 text-xs font-medium text-foreground">
                 <lk-icon [icon]="CheckIcon" class="size-4 text-primary" />
                 <span>Checkpoint saved. Ready for next phase.</span>
               </div>
               <p class="text-xs text-muted-foreground">
-                Review artifacts or type an optional steering note below, then continue.
+                Review or inline-edit artifacts, add an optional steering note below, or rewind to an
+                earlier phase.
               </p>
               <button
                 lkButton
@@ -270,6 +460,37 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
                 <lk-icon [icon]="PlayIcon" class="size-3.5" />
                 <span>Continue to {{ nextPhaseLabel() }}</span>
               </button>
+            </div>
+          }
+
+          <!-- Rewind & Re-run Phase (available whenever paused, completed, or errored) -->
+          @if (canRewind()) {
+            <div class="space-y-1.5 rounded-lg border border-border bg-muted/20 p-2.5">
+              <div class="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                <lk-icon [icon]="RewindIcon" class="size-3.5" />
+                <span>Rewind &amp; Re-run Phase</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <select
+                  class="h-7 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                  [value]="rewindPhase()"
+                  (change)="rewindPhase.set($any($event.target).value)"
+                >
+                  @for (p of rewindablePhases; track p) {
+                    <option [value]="p">{{ phaseLabels[p] }}</option>
+                  }
+                </select>
+                <button
+                  lkButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2.5 text-xs"
+                  (click)="onRewindPhase()"
+                >
+                  Re-run
+                </button>
+              </div>
             </div>
           }
         </div>
@@ -288,14 +509,18 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
             ></textarea>
             <div class="flex items-center justify-between gap-2">
               <span class="text-[11px] text-muted-foreground">
-                Ctrl+Enter to submit
+                Ctrl+Enter to submit • $0 Local LLM
               </span>
               <button
                 lkButton
                 type="submit"
                 size="sm"
                 class="h-7 gap-1.5 px-3 text-xs"
-                [disabled]="workflow.isRunning() || (!promptText().trim() && !isPausedAtCheckpoint())"
+                [disabled]="
+                  workflow.isRunning() ||
+                  isAwaitingExternalCompute() ||
+                  (!promptText().trim() && !isPausedAtCheckpoint())
+                "
               >
                 <lk-icon [icon]="SendIcon" class="size-3.5" />
                 <span>{{ submitButtonLabel() }}</span>
@@ -309,33 +534,74 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
       <lk-tabs-content value="artifacts" class="flex-1 space-y-4 overflow-y-auto p-4">
         @if (workflow.artifacts().length === 0) {
           <p class="py-8 text-center text-xs text-muted-foreground">
-            No artifacts generated yet. Start a research run to see literature notes, Python
-            experiments, Matplotlib figures, and the final manuscript here.
+            No artifacts generated yet. Start a research run to see literature notes, datasets,
+            Python experiments, Colab notebooks, figures, and the final manuscript here.
           </p>
         } @else {
           <!-- Export Actions -->
-          @if (workflow.state().manuscriptMarkdown) {
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button lkButton type="button" variant="outline" size="sm" class="h-7 gap-1 text-xs" (click)="exportMarkdown()">
+          <div class="flex flex-wrap items-center gap-1.5">
+            @if (workflow.state().experimentCode || workflow.state().colabNotebookJson) {
+              <button
+                lkButton
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-7 gap-1 text-xs"
+                (click)="exportColabNotebook()"
+              >
+                <lk-icon [icon]="DownloadIcon" class="size-3.5" />
+                <span>Colab .ipynb</span>
+              </button>
+            }
+            @if (workflow.state().manuscriptMarkdown) {
+              <button
+                lkButton
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-7 gap-1 text-xs"
+                (click)="exportMarkdown()"
+              >
                 <lk-icon [icon]="FileTextIcon" class="size-3.5" />
                 <span>.md</span>
               </button>
-              <button lkButton type="button" variant="outline" size="sm" class="h-7 gap-1 text-xs" (click)="exportOverleafZip()">
+              <button
+                lkButton
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-7 gap-1 text-xs"
+                (click)="exportOverleafZip()"
+              >
                 <lk-icon [icon]="ArchiveIcon" class="size-3.5" />
                 <span>Overleaf .zip</span>
               </button>
-              <button lkButton type="button" variant="outline" size="sm" class="h-7 gap-1 text-xs" (click)="printPdf()">
+              <button
+                lkButton
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-7 gap-1 text-xs"
+                (click)="printPdf()"
+              >
                 <lk-icon [icon]="PrinterIcon" class="size-3.5" />
                 <span>Print PDF</span>
               </button>
-            </div>
-          }
+            }
+          </div>
 
-          <!-- Peer Review Summary -->
+          <!-- Peer Review Summary & Refinement History -->
           @if (workflow.state().peerReview; as review) {
-            <div class="rounded-lg border border-border bg-card p-3 space-y-2">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold">Automated Peer Review</span>
+            <div class="space-y-2 rounded-lg border border-border bg-card p-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold">
+                  Automated Peer Review
+                  @if (workflow.state().refinementRoundsCompleted > 0) {
+                    <span class="font-normal text-muted-foreground">
+                      (After {{ workflow.state().refinementRoundsCompleted }} refinement{{ workflow.state().refinementRoundsCompleted > 1 ? 's' : '' }})
+                    </span>
+                  }
+                </span>
                 <span lkBadge [variant]="review.decision === 'accept' ? 'default' : 'secondary'">
                   {{ review.overallScore }}/10 • {{ review.decision.toUpperCase() }}
                 </span>
@@ -358,6 +624,58 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
             </div>
           }
 
+          <!-- Discovered Hugging Face Datasets -->
+          @if (workflow.state().datasets.length > 0) {
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <lk-icon [icon]="DatabaseIcon" class="size-3.5" />
+                <span>Hugging Face Datasets ({{ workflow.state().datasets.length }})</span>
+              </div>
+              <div class="space-y-1.5">
+                @for (ds of workflow.state().datasets; track ds.id) {
+                  <a
+                    [href]="ds.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="block rounded-md border border-border bg-card p-2 text-xs transition-colors hover:border-primary/40"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="truncate font-medium text-foreground">{{ ds.id }}</span>
+                      <span class="shrink-0 text-[10px] text-muted-foreground">
+                        ↓ {{ ds.downloads }}
+                      </span>
+                    </div>
+                    <p class="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+                      {{ ds.description }}
+                    </p>
+                  </a>
+                }
+              </div>
+            </div>
+          }
+
+          <!-- mle-solver Top-K Candidates -->
+          @if (workflow.state().mleCandidates.length > 0) {
+            <div class="space-y-1.5">
+              <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                mle-solver Top Candidates
+              </h3>
+              <div class="space-y-1.5">
+                @for (cand of workflow.state().mleCandidates; track cand.attempt) {
+                  <div class="rounded-md border border-border bg-muted/20 p-2 text-xs">
+                    <div class="flex items-center justify-between">
+                      <span class="font-medium">Round {{ cand.attempt }}</span>
+                      <span lkBadge [variant]="cand.ok ? 'default' : 'destructive'" class="text-[10px]">
+                        {{ cand.score }}/10 • {{ cand.figureCount }} fig
+                      </span>
+                    </div>
+                    <p class="mt-0.5 text-[11px] text-muted-foreground">{{ cand.reflection }}</p>
+                  </div>
+                }
+              </div>
+            </div>
+          }
+
           <!-- Generated Matplotlib Figures -->
           @if (figureArtifacts().length > 0) {
             <div class="space-y-2">
@@ -369,7 +687,7 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
                   <img
                     [src]="fig.content"
                     [alt]="fig.title"
-                    class="w-full rounded object-contain bg-white"
+                    class="w-full rounded bg-white object-contain"
                   />
                   <figcaption class="mt-1.5 text-center text-[11px] text-muted-foreground">
                     {{ fig.title }}
@@ -379,29 +697,146 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
             </div>
           }
 
-          <!-- Rendered Manuscript (Markdown + KaTeX) -->
-          @if (renderedManuscriptHtml(); as paperHtml) {
+          <!-- Rendered / Inline-Editable Manuscript -->
+          @if (workflow.state().manuscriptMarkdown) {
             <div class="space-y-1.5">
-              <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Research Manuscript
-              </h3>
-              <div
-                class="prose prose-sm dark:prose-invert max-w-none rounded-lg border border-border bg-card p-3 text-xs"
-                [innerHTML]="paperHtml"
-              ></div>
+              <div class="flex items-center justify-between">
+                <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Research Manuscript
+                </h3>
+                @if (!workflow.isRunning()) {
+                  <button
+                    lkButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    class="h-6 gap-1 px-2 text-[11px]"
+                    (click)="toggleEdit('manuscriptMarkdown')"
+                  >
+                    <lk-icon [icon]="editingField() === 'manuscriptMarkdown' ? SaveIcon : EditIcon" class="size-3" />
+                    <span>{{ editingField() === 'manuscriptMarkdown' ? 'Save' : 'Edit' }}</span>
+                  </button>
+                }
+              </div>
+              @if (editingField() === 'manuscriptMarkdown') {
+                <textarea
+                  class="min-h-64 w-full rounded-lg border border-input bg-background p-2.5 font-mono text-[11px]"
+                  [value]="editDraft()"
+                  (input)="editDraft.set($any($event.target).value)"
+                ></textarea>
+              } @else if (renderedManuscriptHtml(); as paperHtml) {
+                <div
+                  class="prose prose-sm dark:prose-invert max-w-none rounded-lg border border-border bg-card p-3 text-xs"
+                  [innerHTML]="paperHtml"
+                ></div>
+              }
             </div>
           }
 
-          <!-- Experiment Code & Stdout -->
+          <!-- Editable Experimental Plan -->
+          @if (workflow.state().experimentalPlan) {
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between">
+                <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Experimental Plan
+                </h3>
+                @if (!workflow.isRunning()) {
+                  <button
+                    lkButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    class="h-6 gap-1 px-2 text-[11px]"
+                    (click)="toggleEdit('experimentalPlan')"
+                  >
+                    <lk-icon [icon]="editingField() === 'experimentalPlan' ? SaveIcon : EditIcon" class="size-3" />
+                    <span>{{ editingField() === 'experimentalPlan' ? 'Save' : 'Edit' }}</span>
+                  </button>
+                }
+              </div>
+              @if (editingField() === 'experimentalPlan') {
+                <textarea
+                  class="min-h-40 w-full rounded-lg border border-input bg-background p-2.5 font-mono text-[11px]"
+                  [value]="editDraft()"
+                  (input)="editDraft.set($any($event.target).value)"
+                ></textarea>
+              } @else {
+                <div class="max-h-48 overflow-y-auto rounded-lg border border-border bg-muted/30 p-2.5 text-xs">
+                  <lk-message-response [content]="workflow.state().experimentalPlan" />
+                </div>
+              }
+            </div>
+          }
+
+          <!-- Editable Data Prep Code -->
+          @if (workflow.state().dataPrepCode) {
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <lk-icon [icon]="CodeIcon" class="size-3.5" />
+                  <span>Data Preparation (data_prep.py)</span>
+                </div>
+                @if (!workflow.isRunning()) {
+                  <button
+                    lkButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    class="h-6 gap-1 px-2 text-[11px]"
+                    (click)="toggleEdit('dataPrepCode')"
+                  >
+                    <lk-icon [icon]="editingField() === 'dataPrepCode' ? SaveIcon : EditIcon" class="size-3" />
+                    <span>{{ editingField() === 'dataPrepCode' ? 'Save' : 'Edit' }}</span>
+                  </button>
+                }
+              </div>
+              @if (editingField() === 'dataPrepCode') {
+                <textarea
+                  class="min-h-40 w-full rounded-lg border border-input bg-background p-2.5 font-mono text-[11px]"
+                  [value]="editDraft()"
+                  (input)="editDraft.set($any($event.target).value)"
+                ></textarea>
+              } @else {
+                <pre
+                  class="max-h-48 overflow-auto rounded-lg border border-border bg-muted/40 p-2.5 font-mono text-[11px]"
+                ><code>{{ workflow.state().dataPrepCode }}</code></pre>
+              }
+            </div>
+          }
+
+          <!-- Editable Experiment Code -->
           @if (workflow.state().experimentCode) {
             <div class="space-y-1.5">
-              <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                <lk-icon [icon]="CodeIcon" class="size-3.5" />
-                <span>Pyodide Experiment (experiment.py)</span>
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <lk-icon [icon]="CodeIcon" class="size-3.5" />
+                  <span>Experiment Script (experiment.py)</span>
+                </div>
+                @if (!workflow.isRunning()) {
+                  <button
+                    lkButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    class="h-6 gap-1 px-2 text-[11px]"
+                    (click)="toggleEdit('experimentCode')"
+                  >
+                    <lk-icon [icon]="editingField() === 'experimentCode' ? SaveIcon : EditIcon" class="size-3" />
+                    <span>{{ editingField() === 'experimentCode' ? 'Save' : 'Edit' }}</span>
+                  </button>
+                }
               </div>
-              <pre
-                class="max-h-56 overflow-auto rounded-lg border border-border bg-muted/40 p-2.5 font-mono text-[11px]"
-              ><code>{{ workflow.state().experimentCode }}</code></pre>
+              @if (editingField() === 'experimentCode') {
+                <textarea
+                  class="min-h-56 w-full rounded-lg border border-input bg-background p-2.5 font-mono text-[11px]"
+                  [value]="editDraft()"
+                  (input)="editDraft.set($any($event.target).value)"
+                ></textarea>
+              } @else {
+                <pre
+                  class="max-h-56 overflow-auto rounded-lg border border-border bg-muted/40 p-2.5 font-mono text-[11px]"
+                ><code>{{ workflow.state().experimentCode }}</code></pre>
+              }
             </div>
           }
         }
@@ -409,7 +844,6 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
 
       <!-- TAB 3: AGENT MEMORY & REWARDS -->
       <lk-tabs-content value="memory" class="flex-1 space-y-4 overflow-y-auto p-4">
-        <!-- Selected Agent Profile -->
         <div class="rounded-lg border border-border bg-card p-3">
           <div class="flex items-center gap-2.5">
             <span
@@ -426,7 +860,6 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
           </p>
         </div>
 
-        <!-- Agentopia Research Reward Vector -->
         <div class="space-y-2 rounded-lg border border-border bg-card p-3">
           <div class="flex items-center gap-1.5 text-xs font-semibold">
             <lk-icon [icon]="BrainIcon" class="size-3.5 text-primary" />
@@ -452,7 +885,6 @@ const paperMarked = new Marked({ gfm: true, breaks: false });
           </div>
         </div>
 
-        <!-- Generative Agents Memory Stream -->
         <div class="space-y-2">
           <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Memory Stream ({{ filteredMemories().length }})
@@ -486,13 +918,31 @@ export class LabProgressPanelComponent {
   private readonly sanitizer = inject(DomSanitizer);
 
   readonly selectedRole = input<LabAgentRole>('professor');
-  readonly hypothesisSubmitted = output<{ readonly hypothesis: string; readonly runMode: LabRunMode }>();
+  readonly hypothesisSubmitted = output<{
+    readonly hypothesis: string;
+    readonly runMode: LabRunMode;
+    readonly computePreference: LabComputePreference;
+    readonly solverPreset: LabSolverPreset;
+  }>();
 
   protected readonly activeTab = signal<string>('progress');
   protected readonly promptText = signal<string>('');
   protected readonly localRunMode = signal<LabRunMode>('checkpoint');
+  protected readonly localComputePref = signal<LabComputePreference>('auto');
+  protected readonly localSolverPreset = signal<LabSolverPreset>('auto');
+
+  protected readonly editingField = signal<EditableField | null>(null);
+  protected readonly editDraft = signal<string>('');
+  protected readonly rewindPhase = signal<LabPhase>('planning');
+
+  protected readonly externalMetricsInput = signal<string>('');
+  protected readonly externalStdoutInput = signal<string>('');
+  protected readonly importedFigures = signal<readonly { filename: string; dataUrl: string }[]>([]);
 
   protected readonly agentProfiles = LAB_AGENT_PROFILES;
+  protected readonly phaseLabels = LAB_PHASE_LABELS;
+  protected readonly rewindablePhases = REWINDABLE_PHASES;
+
   protected readonly FlaskIcon = LucideFlaskConical;
   protected readonly SparklesIcon = LucideSparkles;
   protected readonly StopIcon = LucideSquare;
@@ -504,10 +954,46 @@ export class LabProgressPanelComponent {
   protected readonly PrinterIcon = LucidePrinter;
   protected readonly CodeIcon = LucideFileCode;
   protected readonly BrainIcon = LucideBrain;
+  protected readonly CpuIcon = LucideCpu;
+  protected readonly AlertIcon = LucideAlertTriangle;
+  protected readonly DownloadIcon = LucideDownload;
+  protected readonly UploadIcon = LucideUpload;
+  protected readonly ExternalLinkIcon = LucideExternalLink;
+  protected readonly EditIcon = LucideEdit3;
+  protected readonly SaveIcon = LucideSave;
+  protected readonly RewindIcon = LucideRotateCcw;
+  protected readonly DatabaseIcon = LucideDatabase;
 
   protected readonly runMode = computed<LabRunMode>(
     () => this.workflow.activeProject()?.runMode ?? this.localRunMode(),
   );
+
+  protected readonly computePref = computed<LabComputePreference>(() =>
+    this.workflow.activeProject() ? this.workflow.state().computePreference : this.localComputePref(),
+  );
+
+  protected readonly solverPreset = computed<LabSolverPreset>(() =>
+    this.workflow.activeProject() ? this.workflow.state().solverPreset : this.localSolverPreset(),
+  );
+
+  protected readonly computePrefLabel = computed(() => {
+    switch (this.computePref()) {
+      case 'pyodide':
+        return 'Compute: Pyodide';
+      case 'heavy_external':
+        return 'Compute: Colab';
+      default:
+        return 'Compute: Auto';
+    }
+  });
+
+  protected readonly solverPresetLabel = computed(() => {
+    const pref = this.solverPreset();
+    if (pref === 'auto') {
+      return `Solver: Auto (${this.workflow.activeSolverBudget().preset})`;
+    }
+    return pref === 'quick' ? 'Solver: Quick' : 'Solver: Deep';
+  });
 
   protected readonly currentPhaseLabel = computed(() => {
     const phase = this.workflow.activeProject()?.currentPhase ?? 'idle';
@@ -521,9 +1007,23 @@ export class LabProgressPanelComponent {
     return `${profile.name} (${profile.title}) is thinking…`;
   });
 
+  protected readonly isAwaitingExternalCompute = computed(
+    () => Boolean(this.workflow.activeProject() && this.workflow.state().awaitingExternalCompute && !this.workflow.isRunning()),
+  );
+
   protected readonly isPausedAtCheckpoint = computed(() => {
     const proj = this.workflow.activeProject();
-    return Boolean(proj && proj.status === 'paused_checkpoint' && !this.workflow.isRunning());
+    return Boolean(
+      proj &&
+        proj.status === 'paused_checkpoint' &&
+        !this.workflow.state().awaitingExternalCompute &&
+        !this.workflow.isRunning(),
+    );
+  });
+
+  protected readonly canRewind = computed(() => {
+    const proj = this.workflow.activeProject();
+    return Boolean(proj && !this.workflow.isRunning() && this.workflow.state().stepLogs.length > 0);
   });
 
   protected readonly nextPhaseLabel = computed(() => {
@@ -533,7 +1033,10 @@ export class LabProgressPanelComponent {
 
   protected readonly promptPlaceholder = computed(() => {
     if (!this.workflow.activeProject()) {
-      return 'Enter your research hypothesis (e.g., "Compare L1 vs L2 regularization on noisy synthetic regression datasets")…';
+      return 'Enter your research hypothesis (e.g., "Compare L1 vs L2 regularization on noisy regression")…';
+    }
+    if (this.isAwaitingExternalCompute()) {
+      return 'Import Colab results above or click "Simplify for Pyodide"…';
     }
     if (this.isPausedAtCheckpoint()) {
       return 'Optional steering note for the next phase…';
@@ -582,6 +1085,106 @@ export class LabProgressPanelComponent {
     this.workflow.setRunMode(next);
   }
 
+  protected cycleComputePreference(): void {
+    const order: readonly LabComputePreference[] = ['auto', 'pyodide', 'heavy_external'];
+    const next = order[(order.indexOf(this.computePref()) + 1) % order.length];
+    this.localComputePref.set(next);
+    this.workflow.setComputePreference(next);
+  }
+
+  protected cycleSolverPreset(): void {
+    const order: readonly LabSolverPreset[] = ['auto', 'quick', 'deep'];
+    const next = order[(order.indexOf(this.solverPreset()) + 1) % order.length];
+    this.localSolverPreset.set(next);
+    this.workflow.setSolverPreset(next);
+  }
+
+  protected toggleEdit(field: EditableField): void {
+    if (this.editingField() === field) {
+      const value = this.editDraft();
+      this.editingField.set(null);
+      void this.workflow.updateEditableArtifact(field, value);
+      return;
+    }
+    this.editDraft.set(this.workflow.state()[field]);
+    this.editingField.set(field);
+  }
+
+  protected onRewindPhase(): void {
+    const note = this.promptText().trim();
+    this.promptText.set('');
+    void this.workflow.rewindAndRunFromPhase(this.rewindPhase(), note || undefined);
+  }
+
+  protected async onExternalResultFilesSelected(event: Event): Promise<void> {
+    const inputEl = event.target as HTMLInputElement;
+    const files = Array.from(inputEl.files ?? []);
+    if (files.length === 0) return;
+
+    const newFigures: { filename: string; dataUrl: string }[] = [...this.importedFigures()];
+
+    for (const file of files) {
+      if (file.name.endsWith('.json') || file.type === 'application/json') {
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text) as Partial<LabExternalResultsPayload>;
+          if (parsed.metricsJson) {
+            this.externalMetricsInput.set(parsed.metricsJson);
+          }
+          if (parsed.stdout) {
+            this.externalStdoutInput.set(parsed.stdout);
+            if (!parsed.metricsJson) {
+              this.externalMetricsInput.set(parsed.stdout);
+            }
+          }
+          if (Array.isArray(parsed.figures)) {
+            for (const f of parsed.figures) {
+              if (f?.dataUrl?.startsWith('data:image/')) {
+                newFigures.push({
+                  filename: f.filename || `colab_fig_${newFigures.length + 1}.png`,
+                  dataUrl: f.dataUrl,
+                });
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed JSON files
+        }
+      } else if (file.type.startsWith('image/')) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(file);
+        });
+        if (dataUrl.startsWith('data:image/')) {
+          newFigures.push({ filename: file.name, dataUrl });
+        }
+      }
+    }
+
+    this.importedFigures.set(newFigures);
+    inputEl.value = '';
+  }
+
+  protected onSubmitExternalResults(): void {
+    const raw = this.externalMetricsInput().trim();
+    const stdout = this.externalStdoutInput().trim();
+    const figs = this.importedFigures();
+    if (!raw && figs.length === 0) return;
+
+    const isJson = raw.startsWith('{') || raw.startsWith('[');
+    this.externalMetricsInput.set('');
+    this.externalStdoutInput.set('');
+    this.importedFigures.set([]);
+
+    void this.workflow.submitExternalResults({
+      metricsJson: isJson ? raw : undefined,
+      stdout: stdout || (!isJson ? raw : undefined),
+      figures: figs,
+    });
+  }
+
   protected onSubmitPrompt(event: Event): void {
     event.preventDefault();
     if (this.workflow.isRunning()) return;
@@ -590,7 +1193,12 @@ export class LabProgressPanelComponent {
     if (!this.workflow.activeProject()) {
       if (!text) return;
       this.promptText.set('');
-      this.hypothesisSubmitted.emit({ hypothesis: text, runMode: this.localRunMode() });
+      this.hypothesisSubmitted.emit({
+        hypothesis: text,
+        runMode: this.localRunMode(),
+        computePreference: this.localComputePref(),
+        solverPreset: this.localSolverPreset(),
+      });
       return;
     }
 
@@ -604,6 +1212,27 @@ export class LabProgressPanelComponent {
     const note = this.promptText().trim();
     this.promptText.set('');
     void this.workflow.continueFromCheckpoint(note || undefined);
+  }
+
+  protected exportColabNotebook(): void {
+    const proj = this.workflow.activeProject();
+    const st = this.workflow.state();
+    if (!proj) return;
+    const notebookJson =
+      st.colabNotebookJson ||
+      buildColabNotebookJson({
+        project: proj,
+        experimentalPlan: st.experimentalPlan,
+        dataPrepCode: st.dataPrepCode,
+        experimentCode: st.experimentCode,
+        computeAssessment: st.computeAssessment,
+        datasets: st.datasets,
+      });
+    const slug = proj.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'experiment';
+    triggerBlobDownload(
+      new Blob([notebookJson], { type: 'application/x-ipynb+json;charset=utf-8' }),
+      `${slug}-colab.ipynb`,
+    );
   }
 
   protected exportMarkdown(): void {
@@ -624,6 +1253,8 @@ export class LabProgressPanelComponent {
       sources: st.sources,
       figures: this.figureArtifacts(),
       experimentCode: st.experimentCode,
+      dataPrepCode: st.dataPrepCode,
+      colabNotebookJson: st.colabNotebookJson,
     });
     const slug = proj.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'overleaf';
     const copy = new Uint8Array(bytes.byteLength);

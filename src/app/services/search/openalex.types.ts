@@ -13,6 +13,7 @@ export interface OpenAlexWork {
   readonly url: string;
   readonly doi: string | null;
   readonly abstract: string;
+  readonly isArxiv?: boolean;
   /** Short author-year key before disambiguation, e.g. "Smith et al., 2023" */
   readonly baseCitationKey: string;
   /** Disambiguated citation key used in inline text, e.g. "Smith et al., 2023a" */

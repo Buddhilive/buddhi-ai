@@ -8,6 +8,7 @@ import type {
 } from './openalex.types';
 
 const OPENALEX_API_BASE = 'https://api.openalex.org';
+const OPENALEX_ARXIV_SOURCE_ID = 'S4306400194';
 const OPENALEX_SELECT_FIELDS =
   'id,display_name,title,publication_year,doi,cited_by_count,authorships,primary_location,abstract_inverted_index';
 const DEFAULT_PER_PAGE = 5;
@@ -159,6 +160,8 @@ export class OpenAlexSearchService {
       readonly perPage?: number;
       readonly signal?: AbortSignal;
       readonly existingKeys?: readonly OpenAlexWork[];
+      readonly arxivOnly?: boolean;
+      readonly sort?: 'relevance_score:desc' | 'cited_by_count:desc' | 'publication_date:desc';
     },
   ): Promise<OpenAlexSearchResult> {
     const trimmed = query.trim();
@@ -172,6 +175,13 @@ export class OpenAlexSearchService {
       per_page: String(perPage),
       select: OPENALEX_SELECT_FIELDS,
     });
+
+    if (options?.arxivOnly) {
+      params.set('filter', `locations.source.id:${OPENALEX_ARXIV_SOURCE_ID}`);
+    }
+    if (options?.sort) {
+      params.set('sort', options.sort);
+    }
 
     const apiKey = this.settings.openAlexApiKey().trim();
     if (apiKey) {
@@ -230,6 +240,11 @@ export class OpenAlexSearchService {
         const resolvedUrl = resolveOpenAlexWorkUrl(raw);
         const abstract = reconstructAbstract(raw.abstract_inverted_index);
         const baseCitationKey = buildBaseCitationKey(authors, year, title);
+        const isArxiv =
+          Boolean(options?.arxivOnly) ||
+          /arxiv/i.test(venue ?? '') ||
+          /arxiv\.org/i.test(resolvedUrl) ||
+          /10\.48550\/arxiv/i.test(raw.doi ?? '');
 
         return {
           id: raw.id?.trim() || `openalex-${idx}-${Date.now()}`,
@@ -241,6 +256,7 @@ export class OpenAlexSearchService {
           url: resolvedUrl,
           doi: raw.doi?.trim() || null,
           abstract,
+          isArxiv,
           baseCitationKey,
           citationKey: baseCitationKey,
         };
@@ -269,6 +285,75 @@ export class OpenAlexSearchService {
         error: err instanceof Error ? err.message : 'Network error while querying OpenAlex.',
       };
     }
+  }
+
+  /**
+   * Executes multiple targeted literature queries (general + arXiv preprints + top-cited),
+   * deduplicates works, ranks by citation & abstract completeness, and disambiguates citation keys.
+   */
+  async searchMultiQuery(
+    queries: readonly string[],
+    options?: {
+      readonly perQuery?: number;
+      readonly maxTotal?: number;
+      readonly includeArxivPass?: boolean;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<OpenAlexSearchResult> {
+    const cleaned = Array.from(
+      new Set(queries.map((q) => q.trim()).filter((q) => q.length > 0)),
+    ).slice(0, 3);
+
+    if (cleaned.length === 0) {
+      return { query: '', works: [], rateLimited: false };
+    }
+
+    const perQuery = Math.max(2, Math.min(6, options?.perQuery ?? 4));
+    const maxTotal = Math.max(3, Math.min(12, options?.maxTotal ?? 8));
+
+    const tasks: Promise<OpenAlexSearchResult>[] = cleaned.map((q, idx) =>
+      this.search(q, {
+        perPage: perQuery,
+        signal: options?.signal,
+        sort: idx === 0 ? 'relevance_score:desc' : 'cited_by_count:desc',
+      }),
+    );
+
+    if (options?.includeArxivPass !== false) {
+      tasks.push(
+        this.search(cleaned[0], {
+          perPage: perQuery,
+          arxivOnly: true,
+          signal: options?.signal,
+        }),
+      );
+    }
+
+    const results = await Promise.all(tasks);
+    const rateLimited = results.some((r) => r.rateLimited);
+    const byId = new Map<string, OpenAlexWork>();
+
+    for (const res of results) {
+      for (const work of res.works) {
+        if (!byId.has(work.id)) {
+          byId.set(work.id, work);
+        }
+      }
+    }
+
+    const ranked = Array.from(byId.values())
+      .sort((a, b) => {
+        const aScore = (a.abstract ? 3 : 0) + Math.log10(a.citedByCount + 1) + (a.isArxiv ? 0.4 : 0);
+        const bScore = (b.abstract ? 3 : 0) + Math.log10(b.citedByCount + 1) + (b.isArxiv ? 0.4 : 0);
+        return bScore - aScore;
+      })
+      .slice(0, maxTotal);
+
+    return {
+      query: cleaned.join(' | '),
+      works: disambiguateCitationKeys(ranked),
+      rateLimited,
+    };
   }
 
   /**

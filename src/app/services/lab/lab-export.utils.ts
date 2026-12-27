@@ -1,6 +1,12 @@
 import { strToU8, zipSync } from 'fflate';
 import katex from 'katex';
-import type { LabArtifact, LabProject, LabSourceItem } from './lab.types';
+import type {
+  LabArtifact,
+  LabComputeAssessment,
+  LabDatasetCandidate,
+  LabProject,
+  LabSourceItem,
+} from './lab.types';
 
 /**
  * Renders inline ($...$) and block ($$...$$) LaTeX math expressions inside HTML using KaTeX.
@@ -47,8 +53,9 @@ function buildBibtex(sources: readonly LabSourceItem[]): string {
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '_')
           .replace(/^_|_$/g, '') || `ref_${idx + 1}`;
+      const entryType = src.isArxiv ? 'misc' : 'article';
       return [
-        `@article{${key},`,
+        `@${entryType}{${key},`,
         `  title = {${src.title.replaceAll('{', '').replaceAll('}', '')}},`,
         `  author = {${src.authors || 'Unknown'}},`,
         `  year = {${src.year ?? 'n.d.'}},`,
@@ -59,22 +66,103 @@ function buildBibtex(sources: readonly LabSourceItem[]): string {
     .join('\n\n');
 }
 
+function convertMarkdownTableToLatex(tableLines: readonly string[]): string {
+  const rows = tableLines
+    .map((l) =>
+      l
+        .trim()
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((c) => escapeLatex(c.trim())),
+    )
+    .filter((cells) => !cells.every((c) => /^[-:]+$/.test(c.replaceAll('\\', ''))));
+
+  if (rows.length === 0) return '';
+  const colCount = rows[0].length;
+  const colSpec = 'l'.repeat(Math.max(1, colCount));
+  const [header, ...body] = rows;
+
+  const lines = [
+    '\\begin{table}[htbp]',
+    '\\centering',
+    `\\begin{tabular}{${colSpec}}`,
+    '\\hline',
+    `${header.join(' & ')} \\\\`,
+    '\\hline',
+    ...body.map((r) => `${r.join(' & ')} \\\\`),
+    '\\hline',
+    '\\end{tabular}',
+    '\\end{table}',
+  ];
+  return lines.join('\n');
+}
+
 function markdownToBasicLatex(markdown: string, figures: readonly LabArtifact[]): string {
-  let body = markdown
+  // Handle fenced code blocks first
+  const codeBlocks: string[] = [];
+  let text = markdown.replace(/```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/g, (_m, code: string) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`\\begin{verbatim}\n${code.trimEnd()}\n\\end{verbatim}`);
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+
+  // Convert simple pipe tables line-by-line
+  const rawLines = text.split(/\r?\n/);
+  const outLines: string[] = [];
+  let i = 0;
+  while (i < rawLines.length) {
+    if (
+      rawLines[i].trim().startsWith('|') &&
+      i + 1 < rawLines.length &&
+      /^\s*\|?[\s:-]+\|/.test(rawLines[i + 1])
+    ) {
+      const tableLines: string[] = [];
+      while (i < rawLines.length && rawLines[i].trim().startsWith('|')) {
+        tableLines.push(rawLines[i]);
+        i++;
+      }
+      outLines.push(convertMarkdownTableToLatex(tableLines));
+      continue;
+    }
+
+    // Bullet lists
+    if (/^\s*[-*]\s+/.test(rawLines[i])) {
+      outLines.push('\\begin{itemize}');
+      while (i < rawLines.length && /^\s*[-*]\s+/.test(rawLines[i])) {
+        const item = rawLines[i].replace(/^\s*[-*]\s+/, '').trim();
+        outLines.push(`  \\item ${item}`);
+        i++;
+      }
+      outLines.push('\\end{itemize}');
+      continue;
+    }
+
+    outLines.push(rawLines[i]);
+    i++;
+  }
+
+  let body = outLines
+    .join('\n')
     .replace(/^### (.+)$/gm, (_m, t: string) => `\\subsubsection{${escapeLatex(t.trim())}}`)
     .replace(/^## (.+)$/gm, (_m, t: string) => `\\subsection{${escapeLatex(t.trim())}}`)
     .replace(/^# (.+)$/gm, (_m, t: string) => `\\section{${escapeLatex(t.trim())}}`)
     .replace(/\*\*(.+?)\*\*/g, (_m, t: string) => `\\textbf{${t}}`)
-    .replace(/\*(.+?)\*/g, (_m, t: string) => `\\textit{${t}}`);
+    .replace(/\*(.+?)\*/g, (_m, t: string) => `\\textit{${t}}`)
+    .replace(/`([^`]+)`/g, (_m, t: string) => `\\texttt{${escapeLatex(t)}}`);
+
+  // Restore code blocks
+  body = body.replace(/@@CODEBLOCK_(\d+)@@/g, (_m, idxStr: string) => codeBlocks[Number(idxStr)] ?? '');
 
   if (figures.length > 0) {
     const figBlocks = figures
       .map(
-        (fig, i) => `
+        (fig, idx) => `
 \\begin{figure}[htbp]
   \\centering
-  \\includegraphics[width=0.85\\linewidth]{figures/figure_${i + 1}.png}
+  \\includegraphics[width=0.85\\linewidth]{figures/figure_${idx + 1}.png}
   \\caption{${escapeLatex(fig.title)}}
+  \\label{fig:fig_${idx + 1}}
 \\end{figure}`,
       )
       .join('\n');
@@ -101,13 +189,15 @@ export function buildOverleafZipBytes(params: {
   readonly sources: readonly LabSourceItem[];
   readonly figures: readonly LabArtifact[];
   readonly experimentCode?: string;
+  readonly dataPrepCode?: string;
+  readonly colabNotebookJson?: string;
 }): Uint8Array {
   const bibtex = buildBibtex(params.sources);
   const body = markdownToBasicLatex(params.manuscriptMarkdown, params.figures);
 
   const mainTex = `\\documentclass[11pt,a4paper]{article}
 \\usepackage[utf8]{inputenc}
-\\usepackage{amsmath,amssymb,graphicx,hyperref}
+\\usepackage{amsmath,amssymb,graphicx,hyperref,booktabs}
 \\usepackage[margin=1in]{geometry}
 
 \\title{${escapeLatex(params.project.title)}}
@@ -130,8 +220,16 @@ ${body}
     'manuscript.md': strToU8(params.manuscriptMarkdown),
   };
 
+  if (params.dataPrepCode?.trim()) {
+    files['data_prep.py'] = strToU8(params.dataPrepCode);
+  }
+
   if (params.experimentCode?.trim()) {
     files['experiment.py'] = strToU8(params.experimentCode);
+  }
+
+  if (params.colabNotebookJson?.trim()) {
+    files['experiment_colab.ipynb'] = strToU8(params.colabNotebookJson);
   }
 
   params.figures.forEach((fig, idx) => {
@@ -141,6 +239,212 @@ ${body}
   });
 
   return zipSync(files, { level: 6 });
+}
+
+function toNotebookLines(text: string): readonly string[] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  return lines.map((line, i) => (i < lines.length - 1 ? `${line}\n` : line));
+}
+
+/**
+ * Generates a ready-to-run Google Colab Jupyter Notebook (.ipynb, nbformat 4.5)
+ * including pip installs, data prep, experiment execution, and a BuddhiAI results bundle exporter.
+ */
+export function buildColabNotebookJson(params: {
+  readonly project: LabProject;
+  readonly experimentalPlan: string;
+  readonly dataPrepCode?: string;
+  readonly experimentCode: string;
+  readonly computeAssessment?: LabComputeAssessment | null;
+  readonly datasets?: readonly LabDatasetCandidate[];
+}): string {
+  const pkgs = (params.computeAssessment?.detectedPackages ?? ['numpy', 'scipy', 'scikit-learn', 'matplotlib'])
+    .filter((p) => !['numpy', 'scipy', 'matplotlib', 'pandas', 'scikit-learn'].includes(p));
+
+  const hardwareHint =
+    params.computeAssessment?.recommendedHardware === 'colab-a100-gpu'
+      ? 'Runtime → Change runtime type → A100 / L4 GPU'
+      : params.computeAssessment?.recommendedHardware === 'colab-t4-gpu'
+        ? 'Runtime → Change runtime type → T4 GPU'
+        : 'Standard CPU Runtime';
+
+  const datasetList =
+    params.datasets && params.datasets.length > 0
+      ? `\n### Discovered Hugging Face Datasets\n${params.datasets
+          .slice(0, 5)
+          .map((d) => `- [\`${d.id}\`](${d.url}) — ${d.description.slice(0, 120)}`)
+          .join('\n')}`
+      : '';
+
+  const introMd = [
+    `# ${params.project.title}`,
+    '',
+    `**Generated by BuddhiAI Agent Laboratory (Local $0 Research Assistant)**`,
+    '',
+    `### Hypothesis`,
+    params.project.hypothesis,
+    '',
+    `### Recommended Colab Hardware`,
+    `- **${hardwareHint}**`,
+    ...(params.computeAssessment?.reasons.map((r) => `- ${r}`) ?? []),
+    datasetList,
+    '',
+    `### How to Bring Results Back to BuddhiAI`,
+    `1. Run all cells (**Runtime → Run all**).`,
+    `2. The final cell saves \`buddhi_lab_results.json\` (containing metrics, stdout, and base64 PNG figures).`,
+    `3. Download \`buddhi_lab_results.json\` and upload it in BuddhiAI's **Import Results** checkpoint to continue into Analysis, Manuscript Writing, and Peer Review.`,
+  ].join('\n');
+
+  const installCell =
+    pkgs.length > 0
+      ? `# Install required packages for this heavy-compute experiment\n!pip install -q ${pkgs.join(' ')}`
+      : `# Standard Colab scientific stack is pre-installed\nimport numpy, scipy, sklearn, matplotlib\nprint("Environment ready.")`;
+
+  const harnessHeader = [
+    'import base64, io, json, sys, contextlib',
+    'import matplotlib',
+    'matplotlib.use("Agg")',
+    'import matplotlib.pyplot as plt',
+    '',
+    '_buddhi_stdout_buf = io.StringIO()',
+    '_buddhi_figures = []',
+    'plt.close("all")',
+  ].join('\n');
+
+  const exportCell = [
+    '# Capture open Matplotlib figures and export buddhi_lab_results.json for BuddhiAI',
+    'for idx, fig_num in enumerate(plt.get_fignums(), start=1):',
+    '    fig = plt.figure(fig_num)',
+    '    buf = io.BytesIO()',
+    '    fig.savefig(buf, format="png", dpi=130, bbox_inches="tight")',
+    '    b64 = base64.b64encode(buf.getvalue()).decode("ascii")',
+    '    _buddhi_figures.append({"filename": f"figure_{idx}.png", "dataUrl": f"data:image/png;base64,{b64}"})',
+    '',
+    '_stdout_text = _buddhi_stdout_buf.getvalue()',
+    '_metrics_json = ""',
+    'for line in reversed(_stdout_text.splitlines()):',
+    '    if "METRICS_JSON:" in line:',
+    '        _metrics_json = line.split("METRICS_JSON:", 1)[1].strip()',
+    '        break',
+    '',
+    '_bundle = {',
+    '    "metricsJson": _metrics_json,',
+    '    "stdout": _stdout_text,',
+    '    "figures": _buddhi_figures,',
+    '}',
+    'with open("buddhi_lab_results.json", "w", encoding="utf-8") as f:',
+    '    json.dump(_bundle, f, indent=2)',
+    'print(f"Saved buddhi_lab_results.json ({len(_buddhi_figures)} figures). Upload this file back into BuddhiAI!")',
+    'try:',
+    '    from google.colab import files',
+    '    files.download("buddhi_lab_results.json")',
+    'except Exception:',
+    '    pass',
+  ].join('\n');
+
+  const wrappedExperiment = [
+    'with contextlib.redirect_stdout(_buddhi_stdout_buf):',
+    ...(params.experimentCode.trim()
+      ? params.experimentCode.replace(/\r\n/g, '\n').split('\n').map((l) => `    ${l}`)
+      : ['    print("METRICS_JSON: {}")']),
+    'print(_buddhi_stdout_buf.getvalue())',
+  ].join('\n');
+
+  const cells: unknown[] = [
+    {
+      cell_type: 'markdown',
+      metadata: {},
+      source: toNotebookLines(introMd),
+    },
+    {
+      cell_type: 'code',
+      execution_count: null,
+      metadata: {},
+      outputs: [],
+      source: toNotebookLines(installCell),
+    },
+    {
+      cell_type: 'code',
+      execution_count: null,
+      metadata: {},
+      outputs: [],
+      source: toNotebookLines(harnessHeader),
+    },
+  ];
+
+  if (params.dataPrepCode?.trim()) {
+    cells.push(
+      {
+        cell_type: 'markdown',
+        metadata: {},
+        source: toNotebookLines('## Data Preparation'),
+      },
+      {
+        cell_type: 'code',
+        execution_count: null,
+        metadata: {},
+        outputs: [],
+        source: toNotebookLines(params.dataPrepCode.trim()),
+      },
+    );
+  }
+
+  cells.push(
+    {
+      cell_type: 'markdown',
+      metadata: {},
+      source: toNotebookLines('## Experiment Execution'),
+    },
+    {
+      cell_type: 'code',
+      execution_count: null,
+      metadata: {},
+      outputs: [],
+      source: toNotebookLines(wrappedExperiment),
+    },
+    {
+      cell_type: 'markdown',
+      metadata: {},
+      source: toNotebookLines('## Export Results Bundle for BuddhiAI'),
+    },
+    {
+      cell_type: 'code',
+      execution_count: null,
+      metadata: {},
+      outputs: [],
+      source: toNotebookLines(exportCell),
+    },
+  );
+
+  const notebook = {
+    nbformat: 4,
+    nbformat_minor: 5,
+    metadata: {
+      colab: {
+        name: `${params.project.title.slice(0, 48)}.ipynb`,
+        provenance: [],
+        ...(params.computeAssessment?.recommendedHardware !== 'browser-wasm' &&
+        params.computeAssessment?.recommendedHardware !== 'colab-cpu'
+          ? { gpuType: 'T4' }
+          : {}),
+      },
+      ...(params.computeAssessment?.recommendedHardware !== 'browser-wasm' &&
+      params.computeAssessment?.recommendedHardware !== 'colab-cpu'
+        ? { accelerator: 'GPU' }
+        : {}),
+      kernelspec: {
+        display_name: 'Python 3',
+        language: 'python',
+        name: 'python3',
+      },
+      language_info: {
+        name: 'python',
+      },
+    },
+    cells,
+  };
+
+  return JSON.stringify(notebook, null, 2);
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {

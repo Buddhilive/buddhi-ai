@@ -12,34 +12,52 @@ export type LabPhase =
   | 'idle'
   | 'literature_review'
   | 'planning'
+  | 'data_preparation'
   | 'experimentation'
   | 'analysis'
   | 'writing'
   | 'peer_review'
+  | 'report_refinement'
   | 'completed';
 
 export type LabRunMode = 'checkpoint' | 'autonomous';
 
-export type LabProjectStatus = 'idle' | 'running' | 'paused_checkpoint' | 'completed' | 'error';
+export type LabComputeTier = 'pyodide' | 'heavy_external';
+
+export type LabComputePreference = 'auto' | LabComputeTier;
+
+export type LabSolverPreset = 'auto' | 'quick' | 'deep';
+
+export type LabProjectStatus =
+  | 'idle'
+  | 'running'
+  | 'paused_checkpoint'
+  | 'awaiting_external_compute'
+  | 'completed'
+  | 'error';
 
 export const LAB_PHASE_ORDER: readonly LabPhase[] = [
   'literature_review',
   'planning',
+  'data_preparation',
   'experimentation',
   'analysis',
   'writing',
   'peer_review',
+  'report_refinement',
   'completed',
 ] as const;
 
 export const LAB_PHASE_LABELS: Record<LabPhase, string> = {
   idle: 'Idle (Awaiting Hypothesis)',
   literature_review: 'Literature Review',
-  planning: 'Experimental Planning',
-  experimentation: 'Experiment Execution',
+  planning: 'Plan Formulation',
+  data_preparation: 'Data Preparation',
+  experimentation: 'Experiment Execution (mle-solver)',
   analysis: 'Results & Figure Analysis',
-  writing: 'Manuscript Writing',
+  writing: 'Manuscript Writing (paper-solver)',
   peer_review: 'Automated Peer Review',
+  report_refinement: 'Report Refinement',
   completed: 'Completed',
 };
 
@@ -62,7 +80,7 @@ export const LAB_AGENT_PROFILES: Record<LabAgentRole, LabAgentProfile> = {
     colorHex: '#6366f1',
     personaId: 'lab_professor',
     systemInstruction:
-      'You are the Principal Investigator (Professor) of an AI Research Laboratory. You guide research direction, synthesize findings into cohesive scientific prose, enforce methodological rigor, and ensure all claims are strictly grounded in observed data and verified citations.',
+      'You are the Principal Investigator (Professor) of an AI Research Laboratory. You guide research direction, synthesize findings into cohesive scientific prose section by section, address peer-review critiques thoroughly, and ensure all claims are strictly grounded in observed data and verified citations.',
   },
   postdoc: {
     role: 'postdoc',
@@ -72,7 +90,7 @@ export const LAB_AGENT_PROFILES: Record<LabAgentRole, LabAgentProfile> = {
     colorHex: '#14b8a6',
     personaId: 'lab_postdoc',
     systemInstruction:
-      'You are a Postdoctoral Researcher specializing in experimental design, hypothesis formulation, baseline selection, and quantitative analysis. Design clean, reproducible, browser-executable Python experiments (NumPy, SciPy, scikit-learn, Matplotlib) that directly test the hypothesis.',
+      'You are a Postdoctoral Researcher specializing in experimental design, hypothesis formulation, baseline selection, compute feasibility assessment, and quantitative analysis. Design clean, reproducible experiments that directly test the hypothesis and honestly flag when GPU/heavy compute is required.',
   },
   phd_student: {
     role: 'phd_student',
@@ -82,7 +100,7 @@ export const LAB_AGENT_PROFILES: Record<LabAgentRole, LabAgentProfile> = {
     colorHex: '#f59e0b',
     personaId: 'lab_phd_student',
     systemInstruction:
-      'You are a PhD Student researcher. You conduct thorough literature reviews across OpenAlex and local knowledge bases, identify genuine research gaps, extract key findings with accurate author-year citations, and draft structured academic sections.',
+      'You are a PhD Student researcher. You conduct thorough multi-query literature reviews across OpenAlex (including arXiv preprints) and local knowledge bases, identify genuine research gaps, extract key findings with accurate author-year citations, and formulate testable sub-hypotheses.',
   },
   engineer: {
     role: 'engineer',
@@ -92,7 +110,7 @@ export const LAB_AGENT_PROFILES: Record<LabAgentRole, LabAgentProfile> = {
     colorHex: '#ec4899',
     personaId: 'lab_engineer',
     systemInstruction:
-      'You are an ML & Software Engineer running experiments in a sandboxed Pyodide Python environment (numpy, scipy, scikit-learn, matplotlib, pandas). Write self-contained, deterministic Python code that prints structured JSON metrics and saves clear Matplotlib figures. Never fabricate numbers.',
+      'You are an ML & Software Engineer responsible for Data Preparation and iterative Experimentation (mle-solver). For lightweight browser tasks you write self-contained, deterministic Pyodide Python (numpy, scipy, scikit-learn, matplotlib, pandas). For heavy GPU/ML tasks you produce clean, well-documented Google Colab Python scripts. Always print structured METRICS_JSON and save clear Matplotlib figures. Never fabricate numbers.',
   },
   reviewer: {
     role: 'reviewer',
@@ -102,7 +120,7 @@ export const LAB_AGENT_PROFILES: Record<LabAgentRole, LabAgentProfile> = {
     colorHex: '#8b5cf6',
     personaId: 'lab_reviewer',
     systemInstruction:
-      'You are an independent, rigorous Academic Peer Reviewer (NeurIPS/ICML standards). Evaluate novelty, empirical soundness, clarity, reproducibility, and citation grounding. Flag any unsupported claims or hallucinated metrics ruthlessly.',
+      'You are an independent, rigorous Academic Peer Reviewer (NeurIPS/ICLR standards). Evaluate novelty, empirical soundness, clarity, reproducibility, and citation grounding. Provide actionable section-level critiques and flag any unsupported claims or hallucinated metrics ruthlessly.',
   },
 };
 
@@ -113,6 +131,12 @@ export interface LabResearchRewards {
   readonly citationImpact: number; // count / normalized score
 }
 
+export interface LabReviewSectionCritique {
+  readonly section: string;
+  readonly issue: string;
+  readonly suggestion: string;
+}
+
 export interface LabPeerReview {
   readonly overallScore: number; // 1-10
   readonly noveltyScore: number; // 1-10
@@ -121,7 +145,9 @@ export interface LabPeerReview {
   readonly decision: 'accept' | 'revise' | 'reject';
   readonly strengths: readonly string[];
   readonly weaknesses: readonly string[];
+  readonly sectionCritiques?: readonly LabReviewSectionCritique[];
   readonly summary: string;
+  readonly revisionRound?: number;
   readonly createdAt: number;
 }
 
@@ -134,6 +160,47 @@ export interface LabSourceItem {
   readonly url: string;
   readonly abstract: string;
   readonly origin: 'openalex' | 'knowledge_base';
+  readonly isArxiv?: boolean;
+  readonly citedByCount?: number;
+}
+
+export interface LabDatasetCandidate {
+  readonly id: string;
+  readonly author: string;
+  readonly description: string;
+  readonly downloads: number;
+  readonly likes: number;
+  readonly tags: readonly string[];
+  readonly url: string;
+}
+
+export interface LabComputeAssessment {
+  readonly tier: LabComputeTier;
+  readonly reasons: readonly string[];
+  readonly recommendedHardware: 'browser-wasm' | 'colab-cpu' | 'colab-t4-gpu' | 'colab-a100-gpu';
+  readonly detectedPackages: readonly string[];
+  readonly overriddenByUser?: boolean;
+}
+
+export interface LabMleCandidate {
+  readonly attempt: number;
+  readonly code: string;
+  readonly ok: boolean;
+  readonly score: number; // 0-10
+  readonly metricsJson: string | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: string;
+  readonly figureCount: number;
+  readonly durationMs: number;
+  readonly reflection: string;
+}
+
+export interface LabExternalResultsPayload {
+  readonly metricsJson?: string;
+  readonly stdout?: string;
+  readonly figures?: readonly { readonly filename: string; readonly dataUrl: string }[];
+  readonly notes?: string;
 }
 
 export interface LabStepLog {
@@ -162,9 +229,19 @@ export interface LabArtifact {
   readonly id: string;
   readonly projectId: string;
   readonly phase: LabPhase;
-  readonly kind: 'literature' | 'plan' | 'code' | 'stdout' | 'figure' | 'analysis' | 'manuscript' | 'review';
+  readonly kind:
+    | 'literature'
+    | 'plan'
+    | 'dataset'
+    | 'code'
+    | 'notebook'
+    | 'stdout'
+    | 'figure'
+    | 'analysis'
+    | 'manuscript'
+    | 'review';
   readonly title: string;
-  readonly content: string; // text, python code, markdown, or data:image/png;base64,...
+  readonly content: string; // text, python code, ipynb json, markdown, or data:image/png;base64,...
   readonly mimeType: string;
   readonly metadata: Readonly<Record<string, unknown>>;
   readonly createdAt: number;
@@ -172,17 +249,27 @@ export interface LabArtifact {
 
 export interface LabCheckpointState {
   readonly phase: LabPhase;
+  readonly computePreference: LabComputePreference;
+  readonly solverPreset: LabSolverPreset;
+  readonly computeAssessment: LabComputeAssessment | null;
+  readonly awaitingExternalCompute: boolean;
   readonly literatureSummary: string;
   readonly sources: readonly LabSourceItem[];
   readonly openAlexWorks: readonly OpenAlexWork[];
   readonly experimentalPlan: string;
+  readonly datasets: readonly LabDatasetCandidate[];
+  readonly dataPrepCode: string;
   readonly experimentCode: string;
+  readonly colabNotebookJson: string;
+  readonly mleCandidates: readonly LabMleCandidate[];
   readonly experimentStdout: string;
   readonly experimentMetricsJson: string;
   readonly figureArtifactIds: readonly string[];
   readonly analysisSummary: string;
   readonly manuscriptMarkdown: string;
   readonly peerReview: LabPeerReview | null;
+  readonly peerReviewHistory: readonly LabPeerReview[];
+  readonly refinementRoundsCompleted: number;
   readonly humanSteeringNotes: readonly { readonly phase: LabPhase; readonly note: string; readonly createdAt: number }[];
   readonly stepLogs: readonly LabStepLog[];
   readonly agentMemories: readonly LabMemoryEntry[];
@@ -230,6 +317,7 @@ export type LabEvent =
   | { readonly type: 'code_run'; readonly role: LabAgentRole; readonly status: 'running' | 'success' | 'error'; readonly summary: string }
   | { readonly type: 'phase_complete'; readonly phase: LabPhase; readonly projectId: string }
   | { readonly type: 'checkpoint_paused'; readonly phase: LabPhase; readonly projectId: string }
+  | { readonly type: 'external_compute_required'; readonly projectId: string; readonly reasons: readonly string[] }
   | { readonly type: 'lab_idle' };
 
 export interface ComputeFigure {
@@ -266,17 +354,27 @@ export interface ComputeExecutionBackend {
 export function createInitialCheckpointState(): LabCheckpointState {
   return {
     phase: 'idle',
+    computePreference: 'auto',
+    solverPreset: 'auto',
+    computeAssessment: null,
+    awaitingExternalCompute: false,
     literatureSummary: '',
     sources: [],
     openAlexWorks: [],
     experimentalPlan: '',
+    datasets: [],
+    dataPrepCode: '',
     experimentCode: '',
+    colabNotebookJson: '',
+    mleCandidates: [],
     experimentStdout: '',
     experimentMetricsJson: '',
     figureArtifactIds: [],
     analysisSummary: '',
     manuscriptMarkdown: '',
     peerReview: null,
+    peerReviewHistory: [],
+    refinementRoundsCompleted: 0,
     humanSteeringNotes: [],
     stepLogs: [],
     agentMemories: [],
@@ -285,6 +383,39 @@ export function createInitialCheckpointState(): LabCheckpointState {
       rigor: 0,
       peerReview: 0,
       citationImpact: 0,
+    },
+  };
+}
+
+/**
+ * Safely hydrates older persisted checkpoints missing newer v2 fields.
+ */
+export function normalizeCheckpointState(
+  raw: Partial<LabCheckpointState> | null | undefined,
+): LabCheckpointState {
+  const base = createInitialCheckpointState();
+  if (!raw) return base;
+  return {
+    ...base,
+    ...raw,
+    computePreference: raw.computePreference ?? 'auto',
+    solverPreset: raw.solverPreset ?? 'auto',
+    computeAssessment: raw.computeAssessment ?? null,
+    awaitingExternalCompute: Boolean(raw.awaitingExternalCompute),
+    datasets: Array.isArray(raw.datasets) ? raw.datasets : [],
+    dataPrepCode: raw.dataPrepCode ?? '',
+    colabNotebookJson: raw.colabNotebookJson ?? '',
+    mleCandidates: Array.isArray(raw.mleCandidates) ? raw.mleCandidates : [],
+    peerReviewHistory: Array.isArray(raw.peerReviewHistory)
+      ? raw.peerReviewHistory
+      : raw.peerReview
+        ? [raw.peerReview]
+        : [],
+    refinementRoundsCompleted:
+      typeof raw.refinementRoundsCompleted === 'number' ? raw.refinementRoundsCompleted : 0,
+    rewards: {
+      ...base.rewards,
+      ...(raw.rewards ?? {}),
     },
   };
 }

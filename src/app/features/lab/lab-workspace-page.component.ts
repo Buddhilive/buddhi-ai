@@ -28,7 +28,12 @@ import {
 } from '../../components/ui/alert-dialog';
 import { LkButton } from '../../components/ui/button';
 import { LkIcon } from '../../components/ui/icon/icon';
-import type { LabAgentRole, LabRunMode } from '../../services/lab/lab.types';
+import type {
+  LabAgentRole,
+  LabComputePreference,
+  LabRunMode,
+  LabSolverPreset,
+} from '../../services/lab/lab.types';
 import { LabWorkflowService } from '../../services/lab/lab-workflow.service';
 import { LkToastService } from '../../services/toast.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
@@ -209,9 +214,14 @@ export class LabWorkspacePageComponent implements OnInit, CanDeactivateLabWorksp
   protected async onHypothesisSubmitted(payload: {
     readonly hypothesis: string;
     readonly runMode: LabRunMode;
+    readonly computePreference: LabComputePreference;
+    readonly solverPreset: LabSolverPreset;
   }): Promise<void> {
     try {
-      const project = await this.workflow.startNewResearch(payload.hypothesis, payload.runMode);
+      const project = await this.workflow.startNewResearch(payload.hypothesis, payload.runMode, {
+        computePreference: payload.computePreference,
+        solverPreset: payload.solverPreset,
+      });
       await this.router.navigate(['/app/lab/project', project.id], { replaceUrl: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to start research project.';

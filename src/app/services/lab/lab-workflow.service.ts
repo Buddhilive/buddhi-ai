@@ -8,28 +8,41 @@ import { ModelManagementService } from '../model-management.service';
 import { MemoryService } from '../memory/memory.service';
 import { KnowledgeBaseService } from '../rag/knowledge-base.service';
 import {
+  formatDatasetsContextBlock,
+  HfDatasetSearchService,
+} from '../search/hf-dataset-search.service';
+import {
   formatOpenAlexAuthorsSummary,
   formatOpenAlexContextBlock,
   OpenAlexSearchService,
 } from '../search/openalex-search.service';
+import { assessComputeRequirements, resolveSolverBudget } from './lab-compute-router';
+import { buildColabNotebookJson } from './lab-export.utils';
 import { LabPersistenceService } from './lab-persistence.service';
-import { PyodideComputeBackend } from './pyodide-compute.backend';
 import { LocalBridgeComputeBackend } from './local-bridge-compute.backend';
+import { PyodideComputeBackend } from './pyodide-compute.backend';
 import {
   createInitialCheckpointState,
   LAB_AGENT_PROFILES,
   LAB_PHASE_LABELS,
   LAB_PHASE_ORDER,
+  normalizeCheckpointState,
   type ComputeExecutionBackend,
+  type ComputeExecutionResult,
   type LabAgentRole,
   type LabArtifact,
   type LabCheckpointState,
+  type LabComputePreference,
   type LabEvent,
+  type LabExternalResultsPayload,
   type LabMemoryEntry,
+  type LabMleCandidate,
   type LabPeerReview,
   type LabPhase,
   type LabProject,
+  type LabReviewSectionCritique,
   type LabRunMode,
+  type LabSolverPreset,
   type LabSourceItem,
   type LabStepLog,
 } from './lab.types';
@@ -37,11 +50,13 @@ import {
 const NEXT_PHASE_MAP: Partial<Record<LabPhase, LabPhase>> = {
   idle: 'literature_review',
   literature_review: 'planning',
-  planning: 'experimentation',
+  planning: 'data_preparation',
+  data_preparation: 'experimentation',
   experimentation: 'analysis',
   analysis: 'writing',
   writing: 'peer_review',
-  peer_review: 'completed',
+  peer_review: 'report_refinement',
+  report_refinement: 'completed',
 };
 
 function extractPythonCodeBlock(raw: string): string {
@@ -59,16 +74,77 @@ function deriveProjectTitle(hypothesis: string): string {
   return sentence.length > 72 ? `${sentence.slice(0, 69).trimEnd()}…` : sentence;
 }
 
-function parsePeerReviewJson(raw: string): LabPeerReview {
+function deriveSearchQueries(hypothesis: string, maxQueries: number): readonly string[] {
+  const cleaned = hypothesis.replace(/[^\w\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const queries = [cleaned.slice(0, 140)];
+  const words = cleaned
+    .split(' ')
+    .filter((w) => w.length > 3 && !/^(with|from|that|this|into|over|under|using|between|compare|comparing|evaluate|evaluating|study|impact|effect|analysis)$/i.test(w));
+  if (words.length >= 4 && maxQueries >= 2) {
+    queries.push(words.slice(0, 6).join(' '));
+  }
+  if (words.length >= 6 && maxQueries >= 3) {
+    queries.push(words.slice(-5).join(' '));
+  }
+  return Array.from(new Set(queries)).slice(0, maxQueries);
+}
+
+function scoreMleCandidate(res: ComputeExecutionResult): { readonly score: number; readonly reflection: string } {
+  if (!res.ok) {
+    return {
+      score: 1.5,
+      reflection: `Execution failed: ${(res.error ?? res.stderr ?? 'runtime error').slice(0, 180)}`,
+    };
+  }
+  let score = 5.5;
+  const notes: string[] = ['Executed cleanly'];
+  if (res.metricsJson) {
+    try {
+      const parsed = JSON.parse(res.metricsJson) as Record<string, unknown>;
+      const keyCount = Object.keys(parsed).length;
+      score += keyCount >= 3 ? 2.5 : 1.5;
+      notes.push(`logged ${keyCount} structured metric(s)`);
+    } catch {
+      score += 0.5;
+      notes.push('METRICS_JSON line present but non-standard JSON');
+    }
+  } else {
+    notes.push('missing METRICS_JSON output');
+  }
+  if (res.figures.length > 0) {
+    score += Math.min(1.5, res.figures.length * 0.8);
+    notes.push(`generated ${res.figures.length} figure(s)`);
+  } else {
+    notes.push('no Matplotlib figures captured');
+  }
+  if (res.stderr.trim().length === 0) {
+    score += 0.5;
+  }
+  return {
+    score: Math.min(10, Math.round(score * 10) / 10),
+    reflection: notes.join('; '),
+  };
+}
+
+function parsePeerReviewJson(raw: string, revisionRound = 0): LabPeerReview {
   const fallback: LabPeerReview = {
     overallScore: 7,
     noveltyScore: 7,
     soundnessScore: 7,
     clarityScore: 7,
-    decision: 'accept',
-    strengths: ['Clear research framing and reproducible in-browser experiment.'],
-    weaknesses: ['Limited compute budget inherent to local browser execution.'],
+    decision: 'revise',
+    strengths: ['Clear research framing and grounded experimental methodology.'],
+    weaknesses: ['Could strengthen baseline comparison and ablation discussion.'],
+    sectionCritiques: [
+      {
+        section: 'Experiments & Results',
+        issue: 'Limited discussion of variance and edge cases.',
+        suggestion: 'Expand quantitative interpretation and explicitly discuss limitations.',
+      },
+    ],
     summary: raw.slice(0, 600),
+    revisionRound,
     createdAt: Date.now(),
   };
 
@@ -83,30 +159,47 @@ function parsePeerReviewJson(raw: string): LabPeerReview {
       decision: string;
       strengths: string[];
       weaknesses: string[];
+      section_critiques: { section?: string; issue?: string; suggestion?: string }[];
       summary: string;
     }>;
     const clamp = (n: unknown, def: number): number => {
       const v = Number(n);
       return Number.isFinite(v) ? Math.max(1, Math.min(10, Math.round(v * 10) / 10)) : def;
     };
-    const decisionRaw = String(parsed.decision ?? 'accept').toLowerCase();
+    const decisionRaw = String(parsed.decision ?? 'revise').toLowerCase();
     const decision: LabPeerReview['decision'] =
-      decisionRaw === 'reject' ? 'reject' : decisionRaw === 'revise' ? 'revise' : 'accept';
+      decisionRaw === 'reject' ? 'reject' : decisionRaw === 'accept' ? 'accept' : 'revise';
+    const sectionCritiques: LabReviewSectionCritique[] = Array.isArray(parsed.section_critiques)
+      ? parsed.section_critiques
+          .filter((c) => c && (c.section || c.issue))
+          .slice(0, 5)
+          .map((c) => ({
+            section: String(c.section ?? 'General').trim(),
+            issue: String(c.issue ?? '').trim(),
+            suggestion: String(c.suggestion ?? '').trim(),
+          }))
+      : [];
+
     return {
       overallScore: clamp(parsed.overall_score, 7),
       noveltyScore: clamp(parsed.novelty_score, 7),
       soundnessScore: clamp(parsed.soundness_score, 7),
       clarityScore: clamp(parsed.clarity_score, 7),
       decision,
-      strengths: Array.isArray(parsed.strengths) && parsed.strengths.length > 0
-        ? parsed.strengths.map(String).slice(0, 5)
-        : fallback.strengths,
-      weaknesses: Array.isArray(parsed.weaknesses) && parsed.weaknesses.length > 0
-        ? parsed.weaknesses.map(String).slice(0, 5)
-        : fallback.weaknesses,
-      summary: typeof parsed.summary === 'string' && parsed.summary.trim()
-        ? parsed.summary.trim()
-        : fallback.summary,
+      strengths:
+        Array.isArray(parsed.strengths) && parsed.strengths.length > 0
+          ? parsed.strengths.map(String).slice(0, 5)
+          : fallback.strengths,
+      weaknesses:
+        Array.isArray(parsed.weaknesses) && parsed.weaknesses.length > 0
+          ? parsed.weaknesses.map(String).slice(0, 5)
+          : fallback.weaknesses,
+      sectionCritiques: sectionCritiques.length > 0 ? sectionCritiques : fallback.sectionCritiques,
+      summary:
+        typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? parsed.summary.trim()
+          : fallback.summary,
+      revisionRound,
       createdAt: Date.now(),
     };
   } catch {
@@ -120,6 +213,7 @@ export class LabWorkflowService {
   private readonly modelManagement = inject(ModelManagementService);
   private readonly persistence = inject(LabPersistenceService);
   private readonly openAlex = inject(OpenAlexSearchService);
+  private readonly hfDatasets = inject(HfDatasetSearchService);
   private readonly kb = inject(KnowledgeBaseService);
   private readonly memory = inject(MemoryService);
   private readonly pyodideBackend = inject(PyodideComputeBackend);
@@ -143,8 +237,13 @@ export class LabWorkflowService {
   });
 
   readonly progressPercent = computed(() => {
-    const total = LAB_PHASE_ORDER.length - 1; // 6 active phases
+    const total = LAB_PHASE_ORDER.length - 1; // 8 active phases
     return Math.min(100, Math.round((this.completedPhaseCount() / total) * 100));
+  });
+
+  readonly activeSolverBudget = computed(() => {
+    const modelId = this.activeProject()?.modelId ?? this.resolveChatModelId();
+    return resolveSolverBudget(this.state().solverPreset, modelId);
   });
 
   private readonly eventSubject = new Subject<LabEvent>();
@@ -179,7 +278,7 @@ export class LabWorkflowService {
     ]);
 
     this.activeProject.set(project);
-    this.state.set(checkpoint?.state ?? createInitialCheckpointState());
+    this.state.set(normalizeCheckpointState(checkpoint?.state));
     this.artifacts.set(projectArtifacts);
     this.activeRole.set(null);
     this.streamingText.set('');
@@ -196,13 +295,223 @@ export class LabWorkflowService {
     void this.persistence.upsertProject(updated);
   }
 
+  setComputePreference(preference: LabComputePreference): void {
+    const proj = this.activeProject();
+    this.state.update((st) => {
+      const updatedAssessment = proj
+        ? assessComputeRequirements({
+            hypothesis: proj.hypothesis,
+            plan: st.experimentalPlan,
+            dataPrepCode: st.dataPrepCode,
+            experimentCode: st.experimentCode,
+            datasets: st.datasets,
+            preference,
+          })
+        : st.computeAssessment;
+      return {
+        ...st,
+        computePreference: preference,
+        computeAssessment: updatedAssessment,
+      };
+    });
+    if (proj) {
+      void this.saveCheckpoint(this.state().phase, this.state());
+    }
+  }
+
+  setSolverPreset(preset: LabSolverPreset): void {
+    this.state.update((st) => ({ ...st, solverPreset: preset }));
+    const proj = this.activeProject();
+    if (proj) {
+      void this.saveCheckpoint(this.state().phase, this.state());
+    }
+  }
+
+  /**
+   * Inline co-pilot editing of plan, data-prep code, experiment code, or manuscript at checkpoints.
+   */
+  async updateEditableArtifact(
+    field: 'experimentalPlan' | 'dataPrepCode' | 'experimentCode' | 'manuscriptMarkdown',
+    content: string,
+  ): Promise<void> {
+    const proj = this.activeProject();
+    if (!proj || this.isRunning()) return;
+
+    this.state.update((st) => {
+      const next = { ...st, [field]: content };
+      if (field === 'experimentalPlan' || field === 'dataPrepCode' || field === 'experimentCode') {
+        const assessment = assessComputeRequirements({
+          hypothesis: proj.hypothesis,
+          plan: next.experimentalPlan,
+          dataPrepCode: next.dataPrepCode,
+          experimentCode: next.experimentCode,
+          datasets: next.datasets,
+          preference: next.computePreference,
+        });
+        return { ...next, computeAssessment: assessment };
+      }
+      return next;
+    });
+
+    const artifactMeta: Record<
+      typeof field,
+      { phase: LabPhase; kind: LabArtifact['kind']; title: string; mimeType: string }
+    > = {
+      experimentalPlan: {
+        phase: 'planning',
+        kind: 'plan',
+        title: 'Experimental Plan (Edited)',
+        mimeType: 'text/markdown',
+      },
+      dataPrepCode: {
+        phase: 'data_preparation',
+        kind: 'dataset',
+        title: 'data_prep.py (Edited)',
+        mimeType: 'text/x-python',
+      },
+      experimentCode: {
+        phase: 'experimentation',
+        kind: 'code',
+        title: 'experiment.py (Edited)',
+        mimeType: 'text/x-python',
+      },
+      manuscriptMarkdown: {
+        phase: 'writing',
+        kind: 'manuscript',
+        title: 'Research Manuscript (Edited)',
+        mimeType: 'text/markdown',
+      },
+    };
+
+    const meta = artifactMeta[field];
+    await this.recordArtifact(proj.id, meta.phase, meta.kind, meta.title, content, meta.mimeType);
+    await this.saveCheckpoint(this.state().phase, this.state());
+  }
+
+  /**
+   * Rewinds the pipeline to any target phase and re-runs from there (Co-pilot rewind).
+   */
+  async rewindAndRunFromPhase(targetPhase: LabPhase, steeringNote?: string): Promise<void> {
+    const proj = this.activeProject();
+    if (!proj || this.isRunning() || targetPhase === 'idle' || targetPhase === 'completed') return;
+
+    const trimmedNote = steeringNote?.trim();
+    this.state.update((st) => ({
+      ...st,
+      awaitingExternalCompute: false,
+      humanSteeringNotes: trimmedNote
+        ? [...st.humanSteeringNotes, { phase: targetPhase, note: trimmedNote, createdAt: Date.now() }]
+        : st.humanSteeringNotes,
+    }));
+
+    await this.saveCheckpoint(this.state().phase, this.state());
+    await this.runFromPhase(targetPhase);
+  }
+
+  /**
+   * Imports results executed externally (e.g., Google Colab buddhi_lab_results.json or pasted metrics/figures)
+   * and resumes into Results Analysis → Writing → Peer Review → Refinement.
+   */
+  async submitExternalResults(payload: LabExternalResultsPayload): Promise<void> {
+    const proj = this.activeProject();
+    if (!proj || this.isRunning()) return;
+
+    const metricsJson = (payload.metricsJson ?? '').trim();
+    const stdoutText = [
+      payload.stdout?.trim() ? `COLAB STDOUT:\n${payload.stdout.trim()}` : '',
+      payload.notes?.trim() ? `RESEARCHER NOTES:\n${payload.notes.trim()}` : '',
+      metricsJson ? `METRICS_JSON: ${metricsJson}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    await this.recordArtifact(
+      proj.id,
+      'experimentation',
+      'stdout',
+      'Imported External Compute Results (Colab)',
+      stdoutText || '(imported metrics)',
+      'text/plain',
+    );
+
+    const figureIds: string[] = [];
+    for (const fig of payload.figures ?? []) {
+      if (fig.dataUrl.startsWith('data:image/')) {
+        const art = await this.recordArtifact(
+          proj.id,
+          'experimentation',
+          'figure',
+          fig.filename || `colab_figure_${figureIds.length + 1}.png`,
+          fig.dataUrl,
+          'image/png',
+        );
+        figureIds.push(art.id);
+      }
+    }
+
+    const rigorScore = Math.min(
+      10,
+      7.0 + (metricsJson ? 1.5 : 0) + (figureIds.length > 0 ? 1.5 : 0),
+    );
+
+    const stepId = this.startStep(
+      'experimentation',
+      'engineer',
+      'Imported External Colab Experiment Results',
+    );
+    this.finishStep(
+      stepId,
+      'complete',
+      `Imported external experiment output (${figureIds.length} figure(s)${metricsJson ? ', structured metrics attached' : ''}). Ready for analysis.`,
+    );
+
+    await this.recordMemory(
+      'engineer',
+      `Imported external Colab compute results (${figureIds.length} figures, metrics: ${metricsJson || 'stdout'}).`,
+      'observation',
+      9,
+    );
+
+    const updatedState: LabCheckpointState = {
+      ...this.state(),
+      phase: 'experimentation',
+      awaitingExternalCompute: false,
+      experimentStdout: stdoutText,
+      experimentMetricsJson: metricsJson,
+      figureArtifactIds: figureIds,
+      rewards: { ...this.state().rewards, rigor: Math.round(rigorScore * 10) / 10 },
+    };
+    this.state.set(updatedState);
+    await this.saveCheckpoint('experimentation', updatedState);
+    this.emitEvent({ type: 'phase_complete', phase: 'experimentation', projectId: proj.id });
+
+    await this.runFromPhase('analysis');
+  }
+
+  /**
+   * Pivots a heavy-compute task back to a lightweight in-browser Pyodide proxy experiment.
+   */
+  async simplifyAndRunInPyodide(): Promise<void> {
+    const proj = this.activeProject();
+    if (!proj || this.isRunning()) return;
+
+    this.setComputePreference('pyodide');
+    await this.rewindAndRunFromPhase(
+      'experimentation',
+      'Simplify the experiment into a fast, deterministic, self-contained Pyodide-compatible proxy using only numpy, scipy, scikit-learn, and matplotlib (no torch/transformers/external downloads).',
+    );
+  }
+
   /**
    * Starts a brand-new research project from a user hypothesis.
-   * Persists the project immediately and begins Phase 1 (Literature Review).
    */
   async startNewResearch(
     hypothesis: string,
     runMode: LabRunMode = 'checkpoint',
+    options?: {
+      readonly computePreference?: LabComputePreference;
+      readonly solverPreset?: LabSolverPreset;
+    },
   ): Promise<LabProject> {
     const trimmed = hypothesis.trim();
     if (!trimmed) {
@@ -224,7 +533,16 @@ export class LabWorkflowService {
       updatedAt: now,
     };
 
-    const initialState = createInitialCheckpointState();
+    const initialState: LabCheckpointState = {
+      ...createInitialCheckpointState(),
+      computePreference: options?.computePreference ?? 'auto',
+      solverPreset: options?.solverPreset ?? 'auto',
+      computeAssessment: assessComputeRequirements({
+        hypothesis: trimmed,
+        preference: options?.computePreference ?? 'auto',
+      }),
+    };
+
     this.activeProject.set(project);
     this.state.set(initialState);
     this.artifacts.set([]);
@@ -233,7 +551,6 @@ export class LabWorkflowService {
     await this.persistence.upsertProject(project);
     await this.saveCheckpoint('idle', initialState);
 
-    // Kick off execution asynchronously so the caller can immediately update the route to /app/lab/project/:id
     void this.runFromPhase('literature_review');
     return project;
   }
@@ -244,6 +561,7 @@ export class LabWorkflowService {
   async continueFromCheckpoint(steeringNote?: string): Promise<void> {
     const proj = this.activeProject();
     if (!proj || this.isRunning()) return;
+    if (this.state().awaitingExternalCompute) return;
 
     const trimmedNote = steeringNote?.trim();
     if (trimmedNote) {
@@ -310,6 +628,9 @@ export class LabWorkflowService {
           case 'planning':
             await this.runPlanningPhase(controller.signal);
             break;
+          case 'data_preparation':
+            await this.runDataPreparationPhase(controller.signal);
+            break;
           case 'experimentation':
             await this.runExperimentationPhase(controller.signal);
             break;
@@ -322,12 +643,29 @@ export class LabWorkflowService {
           case 'peer_review':
             await this.runPeerReviewPhase(controller.signal);
             break;
+          case 'report_refinement':
+            await this.runReportRefinementPhase(controller.signal);
+            break;
           default:
             phase = 'completed';
             continue;
         }
 
-        // Persist checkpoint immediately after each completed state
+        // If experimentation detected heavy compute and handed off to Google Colab, stop cleanly and wait for user import
+        if (phase === 'experimentation' && this.state().awaitingExternalCompute) {
+          const pausedState: LabCheckpointState = { ...this.state(), phase: 'experimentation' };
+          this.state.set(pausedState);
+          await this.saveCheckpoint('experimentation', pausedState);
+          await this.updateProjectStatus('awaiting_external_compute', 'experimentation');
+          this.emitEvent({
+            type: 'external_compute_required',
+            projectId: proj.id,
+            reasons: pausedState.computeAssessment?.reasons ?? [],
+          });
+          break;
+        }
+
+        // Persist checkpoint immediately after each completed phase
         const completedState: LabCheckpointState = { ...this.state(), phase };
         this.state.set(completedState);
         await this.saveCheckpoint(phase, completedState);
@@ -376,21 +714,34 @@ export class LabWorkflowService {
   private async runLiteratureReviewPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'phd_student';
-    const stepId = this.startStep('literature_review', role, 'Literature Review & Source Search');
+    const budget = this.activeSolverBudget();
+    const stepId = this.startStep(
+      'literature_review',
+      role,
+      'Literature Review (OpenAlex + arXiv Preprints + KB)',
+    );
 
     this.emitEvent({
       type: 'agent_moved',
       role,
       station: 'library',
-      label: 'Querying OpenAlex & Knowledge Base…',
+      label: 'Running multi-query OpenAlex & arXiv literature search…',
     });
 
+    const queries = deriveSearchQueries(proj.hypothesis, budget.literatureQueries);
     const [openAlexRes, kbHits] = await Promise.all([
-      this.openAlex.search(proj.hypothesis, { perPage: 5, signal }).catch(() => ({
-        query: proj.hypothesis,
-        works: [],
-        rateLimited: false,
-      })),
+      this.openAlex
+        .searchMultiQuery(queries, {
+          perQuery: 4,
+          maxTotal: 8,
+          includeArxivPass: true,
+          signal,
+        })
+        .catch(() => ({
+          query: proj.hypothesis,
+          works: [],
+          rateLimited: false,
+        })),
       this.kb.readyDocumentCount() > 0
         ? this.kb.hybridSearch(proj.hypothesis, 3, { silent: true }).catch(() => [])
         : Promise.resolve([]),
@@ -407,6 +758,8 @@ export class LabWorkflowService {
         url: w.url,
         abstract: w.abstract,
         origin: 'openalex',
+        isArxiv: w.isArxiv,
+        citedByCount: w.citedByCount,
       });
     }
     for (const k of kbHits) {
@@ -422,7 +775,7 @@ export class LabWorkflowService {
       });
     }
 
-    const openAlexBlock = formatOpenAlexContextBlock(openAlexRes.works, 1200).text;
+    const openAlexBlock = formatOpenAlexContextBlock(openAlexRes.works, 1400).text;
     const kbBlock = kbHits
       .map((k) => `[Local KB] ${k.documentTitle}: ${k.matchedExcerpt}`)
       .join('\n\n');
@@ -430,7 +783,9 @@ export class LabWorkflowService {
     const prompt = [
       `Research Hypothesis:\n${proj.hypothesis}`,
       this.formatSteeringContext(),
-      openAlexBlock ? `OpenAlex Literature:\n${openAlexBlock}` : 'No OpenAlex results returned.',
+      openAlexBlock
+        ? `OpenAlex & arXiv Literature (ranked by relevance & citations):\n${openAlexBlock}`
+        : 'No OpenAlex results returned.',
       kbBlock ? `Local Knowledge Base Excerpts:\n${kbBlock}` : '',
       `Task: Produce a concise, structured Literature Review (300-450 words) summarizing related work with exact inline citations from the sources above, identifying the novelty gap, and stating 1-2 testable sub-hypotheses.`,
     ]
@@ -439,10 +794,23 @@ export class LabWorkflowService {
 
     const { content, reasoning } = await this.runAgentTurn(role, 'literature_review', prompt, signal);
 
-    await this.recordArtifact(proj.id, 'literature_review', 'literature', 'Literature Review', content, 'text/markdown');
-    await this.recordMemory(role, `Completed literature review for "${proj.title}" with ${sources.length} grounded sources.`, 'observation', 7);
+    await this.recordArtifact(
+      proj.id,
+      'literature_review',
+      'literature',
+      'Literature Review',
+      content,
+      'text/markdown',
+    );
+    await this.recordMemory(
+      role,
+      `Completed multi-query literature review for "${proj.title}" with ${sources.length} grounded sources (${sources.filter((s) => s.isArxiv).length} arXiv preprints).`,
+      'observation',
+      7,
+    );
 
-    const noveltyEstimate = sources.length > 0 ? Math.min(9.5, 6.5 + Math.min(3, sources.length * 0.4)) : 6.0;
+    const noveltyEstimate =
+      sources.length > 0 ? Math.min(9.5, 6.5 + Math.min(3, sources.length * 0.35)) : 6.0;
     this.state.update((st) => ({
       ...st,
       literatureSummary: content,
@@ -461,120 +829,390 @@ export class LabWorkflowService {
   private async runPlanningPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'postdoc';
-    const stepId = this.startStep('planning', role, 'Experimental Plan & Methodology');
+    const budget = this.activeSolverBudget();
+    const stepId = this.startStep('planning', role, 'Plan Formulation & Compute Feasibility');
 
     this.emitEvent({
       type: 'agent_moved',
       role,
       station: 'whiteboard',
-      label: 'Designing experimental protocol at Whiteboard…',
+      label: 'Formulating experimental plan & compute tier at Whiteboard…',
     });
 
     const st = this.state();
+    const prefHint =
+      st.computePreference === 'pyodide'
+        ? 'Constraint: User forced browser-local Pyodide mode (numpy, scipy, scikit-learn, matplotlib only; no GPU or internet downloads).'
+        : st.computePreference === 'heavy_external'
+          ? 'Note: User selected external Google Colab GPU/CPU handoff mode; you may design PyTorch/Transformers/HuggingFace experiments.'
+          : 'Compute Policy: If the hypothesis can be rigorously tested with lightweight numerical/ML Python (numpy, scipy, scikit-learn, matplotlib), design it for browser-local Pyodide ($0). If it genuinely requires GPU, PyTorch/Transformers, or large datasets, explicitly state that heavy compute (Google Colab) is required.';
+
     const prompt = [
       `Research Hypothesis:\n${proj.hypothesis}`,
-      `Literature Summary:\n${st.literatureSummary.slice(0, 1800)}`,
+      `Literature Summary:\n${st.literatureSummary.slice(0, budget.maxContextChars)}`,
+      prefHint,
       this.formatSteeringContext(),
-      `Task: Design a rigorous, reproducible experimental plan executable in browser-local Python (Pyodide with numpy, scipy, scikit-learn, matplotlib). Specify:`,
-      `1. Exact quantitative hypothesis & baseline comparison.`,
-      `2. Synthetic or lightweight dataset construction (no external internet downloads).`,
-      `3. Evaluation metrics to log as JSON.`,
+      `Task: Design a rigorous, reproducible experimental plan specifying:`,
+      `1. Exact quantitative hypothesis, baseline(s), and proposed method.`,
+      `2. Dataset requirements (synthetic/sklearn or specific Hugging Face dataset).`,
+      `3. Evaluation metrics to log as METRICS_JSON.`,
       `4. 1-2 clear Matplotlib figures to generate.`,
+      `5. Compute Tier assessment (Lightweight Pyodide vs. Heavy Compute / Google Colab GPU).`,
     ].join('\n\n');
 
     const { content, reasoning } = await this.runAgentTurn(role, 'planning', prompt, signal);
-    await this.recordArtifact(proj.id, 'planning', 'plan', 'Experimental Plan', content, 'text/markdown');
-    await this.recordMemory(role, `Formulated experimental plan for "${proj.title}".`, 'plan', 8);
+    const assessment = assessComputeRequirements({
+      hypothesis: proj.hypothesis,
+      plan: content,
+      datasets: st.datasets,
+      preference: st.computePreference,
+    });
 
-    this.state.update((prev) => ({ ...prev, experimentalPlan: content }));
+    await this.recordArtifact(proj.id, 'planning', 'plan', 'Experimental Plan', content, 'text/markdown');
+    await this.recordMemory(
+      role,
+      `Formulated experimental plan for "${proj.title}" (compute tier: ${assessment.tier}, hardware: ${assessment.recommendedHardware}).`,
+      'plan',
+      8,
+    );
+
+    this.state.update((prev) => ({
+      ...prev,
+      experimentalPlan: content,
+      computeAssessment: assessment,
+    }));
     this.finishStep(stepId, 'complete', content, reasoning);
   }
 
-  private async runExperimentationPhase(signal: AbortSignal): Promise<void> {
+  private async runDataPreparationPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'engineer';
-    const stepId = this.startStep('experimentation', role, 'Sandboxed Experiment Execution (Pyodide)');
+    const budget = this.activeSolverBudget();
+    const stepId = this.startStep(
+      'data_preparation',
+      role,
+      'Data Preparation & Hugging Face Dataset Discovery',
+    );
 
     this.emitEvent({
       type: 'agent_moved',
       role,
       station: 'workbench',
-      label: 'Writing & running Python experiment…',
+      label: 'Discovering Hugging Face datasets & preparing data loader…',
     });
 
     const st = this.state();
+    const datasetQuery = deriveSearchQueries(proj.hypothesis, 1)[0] ?? proj.title;
+    const hfRes = await this.hfDatasets
+      .searchDatasets(datasetQuery, { limit: 5, signal })
+      .catch(() => ({ query: datasetQuery, datasets: [] }));
+
+    const datasetsBlock = formatDatasetsContextBlock(hfRes.datasets);
+    const tier = st.computeAssessment?.tier ?? 'pyodide';
+
+    const prompt = [
+      `Hypothesis: ${proj.hypothesis}`,
+      `Experimental Plan:\n${st.experimentalPlan.slice(0, budget.maxContextChars)}`,
+      datasetsBlock
+        ? `Discovered Hugging Face Datasets:\n${datasetsBlock}`
+        : 'No matching Hugging Face datasets found (use synthetic or scikit-learn built-in datasets).',
+      `Detected Compute Tier: ${tier === 'heavy_external' ? 'Heavy Compute (Google Colab)' : 'Lightweight Browser Pyodide'}`,
+      this.formatSteeringContext(),
+      tier === 'heavy_external'
+        ? `Task: Write a clean, self-contained Python data preparation module (\`data_prep.py\`) for Google Colab that loads/preprocesses the chosen dataset (e.g., via Hugging Face \`datasets\` or synthetic fallback) and prints dataset statistics. Return ONLY a single \`\`\`python code block.`
+        : `Task: Write a fast, deterministic Python data preparation module (\`data_prep.py\`) runnable in browser Pyodide (numpy, scipy, scikit-learn, pandas only — NO external internet downloads) that defines a \`prepare_data(seed=42)\` function and prints dataset shapes. Return ONLY a single \`\`\`python code block.`,
+    ].join('\n\n');
+
+    const { content, reasoning } = await this.runAgentTurn(role, 'data_preparation', prompt, signal);
+    const dataPrepCode = extractPythonCodeBlock(content);
+
+    const updatedAssessment = assessComputeRequirements({
+      hypothesis: proj.hypothesis,
+      plan: st.experimentalPlan,
+      dataPrepCode,
+      datasets: hfRes.datasets,
+      preference: st.computePreference,
+    });
+
+    await this.recordArtifact(
+      proj.id,
+      'data_preparation',
+      'dataset',
+      'data_prep.py',
+      dataPrepCode,
+      'text/x-python',
+    );
+    await this.recordMemory(
+      role,
+      `Prepared dataset pipeline (${hfRes.datasets.length} HF candidates inspected, compute tier: ${updatedAssessment.tier}).`,
+      'observation',
+      7,
+    );
+
+    this.state.update((prev) => ({
+      ...prev,
+      datasets: hfRes.datasets,
+      dataPrepCode,
+      computeAssessment: updatedAssessment,
+    }));
+
+    const summary = [
+      `Inspected **${hfRes.datasets.length}** Hugging Face dataset candidate(s) and generated \`data_prep.py\`.`,
+      `Compute Routing: **${updatedAssessment.tier === 'heavy_external' ? 'Heavy Compute (Google Colab Handoff)' : 'In-Browser Pyodide ($0)'}**`,
+      ...updatedAssessment.reasons.slice(0, 2).map((r) => `- ${r}`),
+    ].join('\n');
+
+    this.finishStep(stepId, 'complete', summary, reasoning);
+  }
+
+  private async runExperimentationPhase(signal: AbortSignal): Promise<void> {
+    const proj = this.activeProject()!;
+    const st = this.state();
+    const assessment = assessComputeRequirements({
+      hypothesis: proj.hypothesis,
+      plan: st.experimentalPlan,
+      dataPrepCode: st.dataPrepCode,
+      datasets: st.datasets,
+      preference: st.computePreference,
+    });
+
+    this.state.update((prev) => ({ ...prev, computeAssessment: assessment }));
+
+    if (assessment.tier === 'heavy_external') {
+      await this.runHeavyComputeHandoff(signal, assessment);
+      return;
+    }
+
+    await this.runPyodideMleSolver(signal);
+  }
+
+  private async runHeavyComputeHandoff(
+    signal: AbortSignal,
+    assessment: NonNullable<LabCheckpointState['computeAssessment']>,
+  ): Promise<void> {
+    const proj = this.activeProject()!;
+    const role: LabAgentRole = 'engineer';
+    const budget = this.activeSolverBudget();
+    const st = this.state();
+
+    const stepId = this.startStep(
+      'experimentation',
+      role,
+      'Heavy Compute Detected — Generating Google Colab Notebook (.ipynb)',
+    );
+
+    this.emitEvent({
+      type: 'agent_moved',
+      role,
+      station: 'workbench',
+      label: 'Generating Google Colab notebook for heavy-compute handoff…',
+    });
+
+    const prompt = [
+      `Hypothesis: ${proj.hypothesis}`,
+      `Experimental Plan:\n${st.experimentalPlan.slice(0, budget.maxContextChars)}`,
+      st.dataPrepCode ? `Data Preparation Code:\n\`\`\`python\n${st.dataPrepCode.slice(0, 1200)}\n\`\`\`` : '',
+      this.formatSteeringContext(),
+      `Task: This experiment requires heavy compute (${assessment.reasons.join('; ')}).`,
+      `Write a clean, self-contained Python 3 script meant to run on Google Colab (${assessment.recommendedHardware}).`,
+      `Requirements:`,
+      `- Deterministic seed (42).`,
+      `- Generate 1-2 clean Matplotlib figures with titles, labels, and legends (do NOT call plt.show()).`,
+      `- Print a final summary line starting strictly with: METRICS_JSON: {"baseline": ..., "proposed": ..., "improvement": ...}`,
+      `- Return ONLY a single \`\`\`python code block.`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const { content, reasoning } = await this.runAgentTurn(role, 'experimentation', prompt, signal);
+    const colabCode = extractPythonCodeBlock(content);
+
+    const notebookJson = buildColabNotebookJson({
+      project: proj,
+      experimentalPlan: st.experimentalPlan,
+      dataPrepCode: st.dataPrepCode,
+      experimentCode: colabCode,
+      computeAssessment: assessment,
+      datasets: st.datasets,
+    });
+
+    await this.recordArtifact(proj.id, 'experimentation', 'code', 'experiment.py', colabCode, 'text/x-python');
+    await this.recordArtifact(
+      proj.id,
+      'experimentation',
+      'notebook',
+      'experiment_colab.ipynb',
+      notebookJson,
+      'application/x-ipynb+json',
+    );
+    await this.recordMemory(
+      role,
+      `Flagged heavy compute (${assessment.recommendedHardware}) and exported Google Colab notebook for user execution.`,
+      'plan',
+      8,
+    );
+
+    this.state.update((prev) => ({
+      ...prev,
+      experimentCode: colabCode,
+      colabNotebookJson: notebookJson,
+      awaitingExternalCompute: true,
+    }));
+
+    const handoffSummary = [
+      `**Heavy compute required** — browser Pyodide cannot run this workload directly:`,
+      ...assessment.reasons.map((r) => `- ${r}`),
+      ``,
+      `Generated \`experiment_colab.ipynb\` (${assessment.recommendedHardware}). Download and run it in Google Colab, then upload \`buddhi_lab_results.json\` below (or click **Simplify for Pyodide** to run a lightweight proxy locally).`,
+    ].join('\n');
+
+    this.finishStep(stepId, 'complete', handoffSummary, reasoning);
+  }
+
+  private async runPyodideMleSolver(signal: AbortSignal): Promise<void> {
+    const proj = this.activeProject()!;
+    const role: LabAgentRole = 'engineer';
+    const budget = this.activeSolverBudget();
+    const st = this.state();
+
+    const stepId = this.startStep(
+      'experimentation',
+      role,
+      `Iterative mle-solver (${budget.preset.toUpperCase()} • up to ${budget.mleMaxIterations} rounds)`,
+    );
+
+    this.emitEvent({
+      type: 'agent_moved',
+      role,
+      station: 'workbench',
+      label: 'Running mle-solver iterations in Pyodide…',
+    });
+
     const backend = await this.resolveComputeBackend();
 
     let codePrompt = [
       `Hypothesis: ${proj.hypothesis}`,
-      `Experimental Plan:\n${st.experimentalPlan.slice(0, 1800)}`,
+      `Experimental Plan:\n${st.experimentalPlan.slice(0, budget.maxContextChars)}`,
+      st.dataPrepCode
+        ? `Data Prep Reference:\n\`\`\`python\n${st.dataPrepCode.slice(0, 1000)}\n\`\`\``
+        : '',
       this.formatSteeringContext(),
-      `Write a SINGLE self-contained Python 3 script runnable in Pyodide (only use standard library, numpy, scipy, matplotlib, scikit-learn).`,
+      `Write a SINGLE self-contained Python 3 script runnable in Pyodide (only standard library, numpy, scipy, matplotlib, scikit-learn, pandas).`,
       `Requirements:`,
       `- Deterministic seed (np.random.seed(42)).`,
       `- Fast execution (<15 seconds).`,
+      `- Compare a clear baseline vs. proposed method.`,
       `- Create 1-2 clean Matplotlib figures with titles, axis labels, and legends (do NOT call plt.show()).`,
       `- Print a final summary line starting strictly with: METRICS_JSON: {"baseline": ..., "proposed": ..., "improvement": ...}`,
       `- Return ONLY a single \`\`\`python code block.`,
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
-    let lastCode = '';
-    let lastResult = null as Awaited<ReturnType<ComputeExecutionBackend['execute']>> | null;
+    const candidates: LabMleCandidate[] = [];
+    let bestResult: ComputeExecutionResult | null = null;
+    let bestCandidate: LabMleCandidate | null = null;
     let combinedReasoning = '';
-    const maxAttempts = 3;
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    for (let attempt = 1; attempt <= budget.mleMaxIterations; attempt++) {
       const { content, reasoning } = await this.runAgentTurn(role, 'experimentation', codePrompt, signal);
       if (reasoning) combinedReasoning += (combinedReasoning ? '\n' : '') + reasoning;
-      lastCode = extractPythonCodeBlock(content);
+      const candidateCode = extractPythonCodeBlock(content);
 
       this.emitEvent({
         type: 'code_run',
         role,
         status: 'running',
-        summary: `Running Pyodide experiment (attempt ${attempt}/${maxAttempts})…`,
+        summary: `mle-solver round ${attempt}/${budget.mleMaxIterations} executing in Pyodide…`,
       });
 
       const res = await backend.execute({
-        code: lastCode,
+        code: candidateCode,
         packages: ['numpy', 'matplotlib'],
         timeoutMs: 60_000,
         signal,
       });
-      lastResult = res;
 
-      if (res.ok) {
-        this.emitEvent({
-          type: 'code_run',
-          role,
-          status: 'success',
-          summary: `Experiment succeeded in ${(res.durationMs / 1000).toFixed(1)}s (${res.figures.length} figures).`,
-        });
-        break;
+      const { score, reflection } = scoreMleCandidate(res);
+      const candidate: LabMleCandidate = {
+        attempt,
+        code: candidateCode,
+        ok: res.ok,
+        score,
+        metricsJson: res.metricsJson,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        error: res.error,
+        figureCount: res.figures.length,
+        durationMs: res.durationMs,
+        reflection,
+      };
+      candidates.push(candidate);
+
+      if (!bestCandidate || candidate.score > bestCandidate.score) {
+        bestCandidate = candidate;
+        bestResult = res;
       }
 
       this.emitEvent({
         type: 'code_run',
         role,
-        status: 'error',
-        summary: `Attempt ${attempt} failed: ${(res.error ?? 'Runtime error').slice(0, 120)}`,
+        status: res.ok ? 'success' : 'error',
+        summary: res.ok
+          ? `Round ${attempt} succeeded (score ${score}/10, ${res.figures.length} fig) in ${(res.durationMs / 1000).toFixed(1)}s.`
+          : `Round ${attempt} failed: ${(res.error ?? 'Runtime error').slice(0, 120)}`,
       });
 
-      if (attempt < maxAttempts) {
-        codePrompt = [
-          `Your previous Python script failed with this error:\n${res.error}\n${res.stderr}`,
-          `Previous code:\n\`\`\`python\n${lastCode}\n\`\`\``,
-          `Fix the bug and return ONLY the corrected \`\`\`python code block. Keep it fast, deterministic, and ensure it prints METRICS_JSON: {...}.`,
-        ].join('\n\n');
+      // Early exit if we already have an excellent candidate with metrics + figures
+      if (res.ok && score >= 9.0 && attempt >= Math.min(2, budget.mleMaxIterations)) {
+        break;
+      }
+
+      if (attempt < budget.mleMaxIterations) {
+        if (!res.ok) {
+          codePrompt = [
+            `mle-solver Round ${attempt} FAILED with error:\n${res.error ?? ''}\n${res.stderr.slice(0, 800)}`,
+            `Previous code:\n\`\`\`python\n${candidateCode}\n\`\`\``,
+            `Fix the bug surgically and return ONLY the corrected \`\`\`python code block. Keep it fast, deterministic, and ensure it prints METRICS_JSON: {...} and creates 1-2 Matplotlib figures.`,
+          ].join('\n\n');
+        } else {
+          codePrompt = [
+            `mle-solver Round ${attempt} succeeded with score ${score}/10 (${reflection}).`,
+            `Observed METRICS_JSON: ${res.metricsJson ?? '(missing)'}`,
+            `Best code so far:\n\`\`\`python\n${bestCandidate.code}\n\`\`\``,
+            `Self-reflection improvement task: Improve experimental rigor (e.g., add cross-validation/error bars, an ablation or stronger baseline, ensure METRICS_JSON includes numeric baseline/proposed/improvement, and make plots publication-clear). Return ONLY the improved \`\`\`python code block.`,
+          ].join('\n\n');
+        }
       }
     }
 
-    await this.recordArtifact(proj.id, 'experimentation', 'code', 'experiment.py', lastCode, 'text/x-python');
+    const topK = [...candidates].sort((a, b) => b.score - a.score).slice(0, budget.mleTopK);
+    const chosen = bestCandidate ?? candidates[candidates.length - 1];
+    const chosenCode = chosen?.code ?? '';
+
+    const notebookJson = buildColabNotebookJson({
+      project: proj,
+      experimentalPlan: st.experimentalPlan,
+      dataPrepCode: st.dataPrepCode,
+      experimentCode: chosenCode,
+      computeAssessment: st.computeAssessment,
+      datasets: st.datasets,
+    });
+
+    await this.recordArtifact(proj.id, 'experimentation', 'code', 'experiment.py', chosenCode, 'text/x-python');
+    await this.recordArtifact(
+      proj.id,
+      'experimentation',
+      'notebook',
+      'experiment_colab.ipynb',
+      notebookJson,
+      'application/x-ipynb+json',
+    );
 
     const stdoutText = [
-      lastResult?.stdout ? `STDOUT:\n${lastResult.stdout}` : '',
-      lastResult?.stderr ? `STDERR:\n${lastResult.stderr}` : '',
-      lastResult?.error ? `ERROR:\n${lastResult.error}` : '',
+      bestResult?.stdout ? `STDOUT:\n${bestResult.stdout}` : '',
+      bestResult?.stderr ? `STDERR:\n${bestResult.stderr}` : '',
+      bestResult?.error ? `ERROR:\n${bestResult.error}` : '',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -589,7 +1227,7 @@ export class LabWorkflowService {
     );
 
     const figureIds: string[] = [];
-    for (const fig of lastResult?.figures ?? []) {
+    for (const fig of bestResult?.figures ?? []) {
       const art = await this.recordArtifact(
         proj.id,
         'experimentation',
@@ -601,37 +1239,39 @@ export class LabWorkflowService {
       figureIds.push(art.id);
     }
 
-    const rigorScore = lastResult?.ok
-      ? Math.min(10, 6.5 + (lastResult.metricsJson ? 2 : 0) + (figureIds.length > 0 ? 1.5 : 0))
-      : 3.0;
+    const rigorScore = chosen?.ok ? chosen.score : 3.0;
 
     await this.recordMemory(
       role,
-      lastResult?.ok
-        ? `Executed Pyodide experiment successfully (${figureIds.length} figures, metrics: ${lastResult.metricsJson ?? 'stdout'}).`
-        : `Pyodide experiment encountered errors after ${maxAttempts} attempts: ${lastResult?.error ?? 'unknown'}.`,
+      chosen?.ok
+        ? `mle-solver selected best candidate (round ${chosen.attempt}/${candidates.length}, score ${chosen.score}/10, ${figureIds.length} figures, metrics: ${chosen.metricsJson ?? 'stdout'}).`
+        : `mle-solver encountered errors after ${candidates.length} rounds: ${chosen?.error ?? 'unknown'}.`,
       'observation',
       8,
     );
 
     this.state.update((prev) => ({
       ...prev,
-      experimentCode: lastCode,
+      awaitingExternalCompute: false,
+      experimentCode: chosenCode,
+      colabNotebookJson: notebookJson,
+      mleCandidates: topK,
       experimentStdout: stdoutText,
-      experimentMetricsJson: lastResult?.metricsJson ?? '',
+      experimentMetricsJson: bestResult?.metricsJson ?? '',
       figureArtifactIds: figureIds,
       rewards: { ...prev.rewards, rigor: Math.round(rigorScore * 10) / 10 },
     }));
 
-    const summary = lastResult?.ok
-      ? `Executed Python experiment in ${(lastResult.durationMs / 1000).toFixed(1)}s. Generated ${figureIds.length} figure(s).\n\n${lastResult.metricsJson ? `Metrics: \`${lastResult.metricsJson}\`` : ''}`
-      : `Experiment finished with errors: ${lastResult?.error ?? 'Unknown error'}`;
-    this.finishStep(stepId, lastResult?.ok ? 'complete' : 'error', summary, combinedReasoning);
+    const summary = chosen?.ok
+      ? `**mle-solver** evaluated ${candidates.length} round(s), selecting Round ${chosen.attempt} (**${chosen.score}/10**) in ${(chosen.durationMs / 1000).toFixed(1)}s with ${figureIds.length} figure(s).\n\n${chosen.metricsJson ? `Metrics: \`${chosen.metricsJson}\`` : ''}`
+      : `mle-solver finished with errors after ${candidates.length} round(s): ${chosen?.error ?? 'Unknown error'}`;
+    this.finishStep(stepId, chosen?.ok ? 'complete' : 'error', summary, combinedReasoning);
   }
 
   private async runAnalysisPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'postdoc';
+    const budget = this.activeSolverBudget();
     const stepId = this.startStep('analysis', role, 'Quantitative & Visual Figure Analysis');
 
     this.emitEvent({
@@ -647,9 +1287,9 @@ export class LabWorkflowService {
     const textPrompt = [
       `Hypothesis: ${proj.hypothesis}`,
       `Observed Metrics JSON:\n${st.experimentMetricsJson || '(none)'}`,
-      `Experiment Output:\n${st.experimentStdout.slice(0, 1600)}`,
+      `Experiment Output:\n${st.experimentStdout.slice(0, budget.maxContextChars)}`,
       this.formatSteeringContext(),
-      `Task: Analyze the observed quantitative results${figureArtifacts.length > 0 ? ' and attached experimental figures' : ''}. State clearly whether the hypothesis is supported, partially supported, or refuted, cite exact observed numbers only (never invent metrics), and note limitations.`,
+      `Task: Analyze the observed quantitative results${figureArtifacts.length > 0 ? ' and attached experimental figures' : ''}. Include a compact Markdown summary table of observed metrics, state clearly whether the hypothesis is supported/partially supported/refuted, cite ONLY observed numbers, and note methodological limitations.`,
     ].join('\n\n');
 
     const { content, reasoning } = await this.runAgentTurn(
@@ -667,16 +1307,21 @@ export class LabWorkflowService {
     this.finishStep(stepId, 'complete', content, reasoning);
   }
 
+  /**
+   * Section-by-section paper-solver adapted for 2B-4B local models:
+   * splits manuscript drafting into 3 focused turns to prevent context drift and truncation.
+   */
   private async runWritingPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'professor';
-    const stepId = this.startStep('writing', role, 'Drafting Research Manuscript');
+    const budget = this.activeSolverBudget();
+    const stepId = this.startStep('writing', role, 'Section-by-Section Manuscript Drafting (paper-solver)');
 
     this.emitEvent({
       type: 'agent_moved',
       role,
       station: 'critique_desk',
-      label: 'Synthesizing publication-ready manuscript…',
+      label: 'Drafting research manuscript section by section…',
     });
 
     const st = this.state();
@@ -684,57 +1329,74 @@ export class LabWorkflowService {
       .map((s) => `- (${s.citationKey}) ${s.title} — ${s.authors} (${s.year ?? 'n.d.'})`)
       .join('\n');
 
-    const prompt = [
+    const part1Prompt = [
       `Title: ${proj.title}`,
       `Hypothesis: ${proj.hypothesis}`,
-      `Literature Review:\n${st.literatureSummary.slice(0, 1200)}`,
-      `Experimental Plan:\n${st.experimentalPlan.slice(0, 1000)}`,
-      `Observed Metrics:\n${st.experimentMetricsJson || st.experimentStdout.slice(0, 800)}`,
-      `Results Analysis:\n${st.analysisSummary.slice(0, 1200)}`,
-      citationList ? `Verified References (use ONLY these citations):\n${citationList}` : '',
+      `Literature Review:\n${st.literatureSummary.slice(0, budget.maxContextChars)}`,
+      citationList ? `Verified References (use ONLY these):\n${citationList}` : '',
       this.formatSteeringContext(),
-      `Task: Write a complete academic research paper in Markdown (with LaTeX math using $...$ / $$...$$ where appropriate) containing sections: # Abstract, # 1. Introduction, # 2. Related Work, # 3. Methodology, # 4. Experiments & Results, # 5. Discussion & Limitations, # 6. Conclusion, and # References. Ground every number in the observed metrics above.`,
+      `Task (Part 1 of 3): Write ONLY these Markdown sections: # Abstract, # 1. Introduction, and # 2. Related Work. Use LaTeX math ($...$) where helpful and cite ONLY verified references above.`,
     ]
       .filter(Boolean)
       .join('\n\n');
 
-    const { content, reasoning } = await this.runAgentTurn(role, 'writing', prompt, signal);
-    await this.recordArtifact(proj.id, 'writing', 'manuscript', 'Research Manuscript', content, 'text/markdown');
-    await this.recordMemory(role, `Drafted complete research manuscript for "${proj.title}".`, 'observation', 9);
+    const part1 = await this.runAgentTurn(role, 'writing', part1Prompt, signal);
 
-    this.state.update((prev) => ({ ...prev, manuscriptMarkdown: content }));
-    this.finishStep(stepId, 'complete', content, reasoning);
+    const part2Prompt = [
+      `Title: ${proj.title}`,
+      `Experimental Plan:\n${st.experimentalPlan.slice(0, budget.maxContextChars)}`,
+      `Observed Metrics:\n${st.experimentMetricsJson || st.experimentStdout.slice(0, 1000)}`,
+      `Results Analysis:\n${st.analysisSummary.slice(0, budget.maxContextChars)}`,
+      this.formatSteeringContext(),
+      `Task (Part 2 of 3): Write ONLY these Markdown sections: # 3. Methodology and # 4. Experiments & Results (include a clean Markdown results table and reference the generated figures). Ground EVERY number strictly in the observed metrics above.`,
+    ].join('\n\n');
+
+    const part2 = await this.runAgentTurn(role, 'writing', part2Prompt, signal);
+
+    const part3Prompt = [
+      `Title: ${proj.title}`,
+      `Results Analysis:\n${st.analysisSummary.slice(0, budget.maxContextChars)}`,
+      citationList ? `Verified References:\n${citationList}` : '',
+      this.formatSteeringContext(),
+      `Task (Part 3 of 3): Write ONLY these Markdown sections: # 5. Discussion & Limitations, # 6. Conclusion, and # References (listing ONLY the verified references used).`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const part3 = await this.runAgentTurn(role, 'writing', part3Prompt, signal);
+
+    const manuscript = [part1.content, part2.content, part3.content].filter(Boolean).join('\n\n');
+    const combinedReasoning = [part1.reasoning, part2.reasoning, part3.reasoning]
+      .filter(Boolean)
+      .join('\n\n');
+
+    await this.recordArtifact(proj.id, 'writing', 'manuscript', 'Research Manuscript', manuscript, 'text/markdown');
+    await this.recordMemory(role, `Drafted complete 3-part research manuscript for "${proj.title}".`, 'observation', 9);
+
+    this.state.update((prev) => ({ ...prev, manuscriptMarkdown: manuscript }));
+    this.finishStep(stepId, 'complete', manuscript, combinedReasoning);
   }
 
   private async runPeerReviewPhase(signal: AbortSignal): Promise<void> {
     const proj = this.activeProject()!;
     const role: LabAgentRole = 'reviewer';
-    const stepId = this.startStep('peer_review', role, 'Automated Peer Review');
+    const stepId = this.startStep('peer_review', role, 'Automated Peer Review (NeurIPS/ICLR Rubric)');
 
     this.emitEvent({
       type: 'agent_moved',
       role,
       station: 'critique_desk',
-      label: 'Conducting NeurIPS-style peer review…',
+      label: 'Conducting NeurIPS/ICLR-style peer review…',
     });
 
     const st = this.state();
-    const prompt = [
-      `Review the following manuscript strictly against the observed experiment output.`,
-      `Observed Metrics:\n${st.experimentMetricsJson || st.experimentStdout.slice(0, 600)}`,
-      `Manuscript:\n${st.manuscriptMarkdown.slice(0, 3200)}`,
-      `Return ONLY a valid JSON object with keys:`,
-      `{"overall_score": 1-10, "novelty_score": 1-10, "soundness_score": 1-10, "clarity_score": 1-10, "decision": "accept"|"revise"|"reject", "strengths": ["..."], "weaknesses": ["..."], "summary": "..."}`,
-    ].join('\n\n');
-
-    const { content, reasoning } = await this.runAgentTurn(role, 'peer_review', prompt, signal);
-    const review = parsePeerReviewJson(content);
+    const { review, reasoning } = await this.executePeerReviewTurn(st.manuscriptMarkdown, 0, signal);
 
     await this.recordArtifact(
       proj.id,
       'peer_review',
       'review',
-      `Peer Review (${review.overallScore}/10 — ${review.decision.toUpperCase()})`,
+      `Peer Review R0 (${review.overallScore}/10 — ${review.decision.toUpperCase()})`,
       JSON.stringify(review, null, 2),
       'application/json',
     );
@@ -754,20 +1416,172 @@ export class LabWorkflowService {
     this.state.update((prev) => ({
       ...prev,
       peerReview: review,
+      peerReviewHistory: [...prev.peerReviewHistory, review],
       rewards: updatedRewards,
     }));
 
-    const currentProj = this.activeProject()!;
-    const projWithRewards: LabProject = {
-      ...currentProj,
-      rewards: updatedRewards,
-      updatedAt: Date.now(),
-    };
-    this.activeProject.set(projWithRewards);
-    await this.persistence.upsertProject(projWithRewards);
+    await this.persistRewards(updatedRewards);
 
     const reviewMd = `**Decision:** ${review.decision.toUpperCase()} (${review.overallScore}/10)\n\n${review.summary}\n\n- **Novelty:** ${review.noveltyScore}/10\n- **Soundness:** ${review.soundnessScore}/10\n- **Clarity:** ${review.clarityScore}/10`;
     this.finishStep(stepId, 'complete', reviewMd, reasoning);
+  }
+
+  /**
+   * Report Refinement phase (paper-solver refinement loop):
+   * addresses peer reviewer weaknesses & section critiques across 1-2 bounded rounds.
+   */
+  private async runReportRefinementPhase(signal: AbortSignal): Promise<void> {
+    const proj = this.activeProject()!;
+    const budget = this.activeSolverBudget();
+    const st = this.state();
+    const initialReview = st.peerReview;
+
+    if (initialReview && initialReview.decision === 'accept' && initialReview.overallScore >= 8.5) {
+      const stepId = this.startStep(
+        'report_refinement',
+        'professor',
+        'Report Refinement (Accepted — No Major Revisions Needed)',
+      );
+      this.finishStep(
+        stepId,
+        'complete',
+        `Manuscript already achieved **${initialReview.overallScore}/10 (ACCEPT)**. Finalizing camera-ready version.`,
+      );
+      return;
+    }
+
+    const stepId = this.startStep(
+      'report_refinement',
+      'professor',
+      `Report Refinement (up to ${budget.refinementMaxRounds} revision cycle${budget.refinementMaxRounds > 1 ? 's' : ''})`,
+    );
+
+    let currentManuscript = st.manuscriptMarkdown;
+    let currentReview = initialReview;
+    let roundsDone = st.refinementRoundsCompleted;
+    let combinedReasoning = '';
+
+    for (let round = 1; round <= budget.refinementMaxRounds; round++) {
+      this.emitEvent({
+        type: 'agent_moved',
+        role: 'professor',
+        station: 'critique_desk',
+        label: `Revising manuscript (refinement round ${round}/${budget.refinementMaxRounds})…`,
+      });
+
+      const critiquesBlock = currentReview
+        ? [
+            `Decision: ${currentReview.decision.toUpperCase()} (${currentReview.overallScore}/10)`,
+            `Weaknesses:\n${currentReview.weaknesses.map((w) => `- ${w}`).join('\n')}`,
+            currentReview.sectionCritiques?.length
+              ? `Section Critiques:\n${currentReview.sectionCritiques
+                  .map((c) => `- [${c.section}] ${c.issue} → ${c.suggestion}`)
+                  .join('\n')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : 'Polish clarity, structure, and explicit discussion of limitations.';
+
+      const revisionPrompt = [
+        `Revise the research manuscript below to address EVERY reviewer critique while preserving all observed metrics and verified citations verbatim.`,
+        `Observed Metrics:\n${st.experimentMetricsJson || st.experimentStdout.slice(0, 600)}`,
+        `Peer Review Feedback:\n${critiquesBlock}`,
+        this.formatSteeringContext(),
+        `Current Manuscript:\n${currentManuscript.slice(0, 4800)}`,
+        `Return the complete, improved Markdown manuscript.`,
+      ].join('\n\n');
+
+      const revised = await this.runAgentTurn('professor', 'report_refinement', revisionPrompt, signal);
+      if (revised.reasoning) combinedReasoning += (combinedReasoning ? '\n' : '') + revised.reasoning;
+      if (revised.content.length > 200) {
+        currentManuscript = revised.content;
+      }
+
+      // Re-review the revised manuscript
+      this.emitEvent({
+        type: 'agent_moved',
+        role: 'reviewer',
+        station: 'critique_desk',
+        label: `Re-evaluating revised manuscript (round ${round})…`,
+      });
+      const reReview = await this.executePeerReviewTurn(currentManuscript, round, signal);
+      currentReview = reReview.review;
+      roundsDone = round;
+
+      await this.recordArtifact(
+        proj.id,
+        'report_refinement',
+        'manuscript',
+        `Revised Manuscript (Round ${round})`,
+        currentManuscript,
+        'text/markdown',
+      );
+      await this.recordArtifact(
+        proj.id,
+        'report_refinement',
+        'review',
+        `Peer Review R${round} (${currentReview.overallScore}/10 — ${currentReview.decision.toUpperCase()})`,
+        JSON.stringify(currentReview, null, 2),
+        'application/json',
+      );
+
+      this.state.update((prev) => ({
+        ...prev,
+        manuscriptMarkdown: currentManuscript,
+        peerReview: currentReview,
+        peerReviewHistory: currentReview ? [...prev.peerReviewHistory, currentReview] : prev.peerReviewHistory,
+        refinementRoundsCompleted: roundsDone,
+      }));
+
+      if (currentReview.decision === 'accept' && currentReview.overallScore >= 8.0) {
+        break;
+      }
+    }
+
+    if (currentReview) {
+      const updatedRewards = {
+        ...this.state().rewards,
+        novelty: currentReview.noveltyScore,
+        peerReview: currentReview.overallScore,
+      };
+      this.state.update((prev) => ({ ...prev, rewards: updatedRewards }));
+      await this.persistRewards(updatedRewards);
+    }
+
+    await this.recordMemory(
+      'professor',
+      `Completed ${roundsDone} report refinement round(s). Updated review score: ${currentReview?.overallScore ?? 'n/a'}/10 (${currentReview?.decision ?? 'revised'}).`,
+      'reflection',
+      9,
+    );
+
+    const summary = currentReview
+      ? `Completed **${roundsDone}** refinement round(s). Updated Peer Review: **${currentReview.overallScore}/10 (${currentReview.decision.toUpperCase()})**.\n\n${currentReview.summary}`
+      : `Completed **${roundsDone}** refinement round(s).`;
+
+    this.finishStep(stepId, 'complete', summary, combinedReasoning);
+  }
+
+  private async executePeerReviewTurn(
+    manuscriptMarkdown: string,
+    revisionRound: number,
+    signal: AbortSignal,
+  ): Promise<{ readonly review: LabPeerReview; readonly reasoning: string }> {
+    const st = this.state();
+    const prompt = [
+      `Review the following manuscript strictly against the observed experiment output.`,
+      `Observed Metrics:\n${st.experimentMetricsJson || st.experimentStdout.slice(0, 600)}`,
+      `Manuscript:\n${manuscriptMarkdown.slice(0, 3600)}`,
+      `Return ONLY a valid JSON object with keys:`,
+      `{"overall_score": 1-10, "novelty_score": 1-10, "soundness_score": 1-10, "clarity_score": 1-10, "decision": "accept"|"revise"|"reject", "strengths": ["..."], "weaknesses": ["..."], "section_critiques": [{"section": "...", "issue": "...", "suggestion": "..."}], "summary": "..."}`,
+    ].join('\n\n');
+
+    const { content, reasoning } = await this.runAgentTurn('reviewer', 'peer_review', prompt, signal);
+    return {
+      review: parsePeerReviewJson(content, revisionRound),
+      reasoning,
+    };
   }
 
   private async runAgentTurn(
@@ -819,7 +1633,10 @@ export class LabWorkflowService {
     const request = {
       model: proj.modelId,
       messages,
-      temperature: phase === 'peer_review' || phase === 'experimentation' ? 0.3 : 0.6,
+      temperature:
+        phase === 'peer_review' || phase === 'experimentation' || phase === 'data_preparation'
+          ? 0.3
+          : 0.6,
       rawMode: true,
       stream: Boolean(engine.chat.completionStream),
       litertConfig: {
@@ -866,7 +1683,6 @@ export class LabWorkflowService {
     );
     if (available) return available.id;
 
-    // Default to Gemma 4 E2B or Gemini Nano Prompt API
     const fallback = MODEL_CATALOG.find((m) => m.id === 'gemini-nano-prompt') ?? MODEL_CATALOG[0];
     return fallback.id;
   }
@@ -958,7 +1774,6 @@ export class LabWorkflowService {
     };
     this.state.update((st) => ({ ...st, agentMemories: [...st.agentMemories, entry] }));
 
-    // Also mirror into BuddhiAI's persona-scoped archival memory for cross-session persistence
     const profile = LAB_AGENT_PROFILES[role];
     const proj = this.activeProject();
     void this.memory
@@ -972,6 +1787,18 @@ export class LabWorkflowService {
       .catch(() => {
         // Non-fatal if archival memory worker isn't ready
       });
+  }
+
+  private async persistRewards(rewards: LabProject['rewards']): Promise<void> {
+    const currentProj = this.activeProject();
+    if (!currentProj) return;
+    const projWithRewards: LabProject = {
+      ...currentProj,
+      rewards,
+      updatedAt: Date.now(),
+    };
+    this.activeProject.set(projWithRewards);
+    await this.persistence.upsertProject(projWithRewards);
   }
 
   private async saveCheckpoint(phase: LabPhase, state: LabCheckpointState): Promise<void> {

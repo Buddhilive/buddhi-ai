@@ -344,6 +344,8 @@ export class LabProjectsPageComponent implements OnInit {
         return 'Running';
       case 'paused_checkpoint':
         return 'Checkpoint';
+      case 'awaiting_external_compute':
+        return 'Colab Handoff';
       case 'completed':
         return 'Completed';
       case 'error':
