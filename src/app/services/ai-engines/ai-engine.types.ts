@@ -60,6 +60,10 @@ export interface OpenAiChatCompletionRequest {
   readonly reasoning?: {
     readonly enabled: boolean;
   };
+  /** Bypass persona/humanizer/history trimming for stateless utility calls (e.g. Mem0 extraction). */
+  readonly rawMode?: boolean;
+  /** Optional JSON Schema passed to engines supporting native structured output (e.g. Chrome responseConstraint). */
+  readonly responseSchema?: Readonly<Record<string, unknown>>;
   readonly litertConfig?: LiteRtRequestConfig;
 }
 

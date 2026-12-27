@@ -27,6 +27,7 @@ export interface MemGptPreTurnContext {
   readonly budget: ContextBudgetBreakdown;
   readonly recallHits: number;
   readonly archivalHits: number;
+  readonly graphHits?: number;
   readonly recallMode: 'hybrid' | 'fts' | 'recent';
   readonly archivalMode: 'hybrid' | 'fts' | 'recent';
 }
@@ -73,24 +74,51 @@ export class MemGptOrchestratorService {
     });
 
     try {
-      const [coreBlocks, recallRes, archivalRes] = await Promise.all([
-        this.memory.getCoreBlocks(),
-        this.memory.searchRecall({
-          threadId: params.threadId,
-          query: params.prompt,
-          limit: 4,
-        }),
+      const memoryMode = config.mode ?? (config.enabled ? 'memgpt' : 'off');
+      const useCoreAndRecall = memoryMode === 'memgpt' || memoryMode === 'hybrid';
+      const useMem0g = memoryMode === 'mem0' || memoryMode === 'hybrid';
+
+      const [coreBlocks, recallRes, archivalRes, graphHits] = await Promise.all([
+        useCoreAndRecall ? this.memory.getCoreBlocks() : Promise.resolve([] as readonly CoreMemoryBlock[]),
+        useCoreAndRecall
+          ? this.memory.searchRecall({
+              threadId: params.threadId,
+              query: params.prompt,
+              limit: 4,
+            })
+          : Promise.resolve({ items: [], mode: 'recent' as const, totalCount: 0 }),
         this.memory.searchArchival({
           query: params.prompt,
-          limit: 4,
+          threadId: params.threadId,
+          useScopeFilter: useMem0g,
+          includeInactive: false,
+          limit: useMem0g ? 6 : 4,
         }),
+        useMem0g
+          ? this.memory.searchGraph({
+              query: params.prompt,
+              threadId: params.threadId,
+              maxHops: config.mem0MaxGraphHops ?? 2,
+              limit: 12,
+            })
+          : Promise.resolve([]),
       ]);
 
-      const coreXml = formatCoreMemoryBlockXml(coreBlocks);
+      const coreXml = useCoreAndRecall ? formatCoreMemoryBlockXml(coreBlocks) : '';
       const retrievedParts: string[] = [];
       if (archivalRes.items.length > 0) {
+        const heading = useMem0g ? '[Long-Term Facts (Mem0)]' : '[Archival Memory]';
         retrievedParts.push(
-          `[Archival Memory]\n${archivalRes.items.map((a) => `- ${a.content}`).join('\n')}`,
+          `${heading}\n${archivalRes.items
+            .map((a) => (useMem0g ? `- [${a.scope ?? 'user'}] ${a.content}` : `- ${a.content}`))
+            .join('\n')}`,
+        );
+      }
+      if (graphHits.length > 0) {
+        retrievedParts.push(
+          `[Knowledge Graph Relations (Mem0g)]\n${graphHits
+            .map((g) => `- ${g.sourceName} -[${g.relation}]-> ${g.targetName}`)
+            .join('\n')}`,
         );
       }
       if (recallRes.items.length > 0) {
@@ -121,7 +149,7 @@ export class MemGptOrchestratorService {
       });
 
       const protocol =
-        mode === 'capable'
+        memoryMode === 'memgpt' && mode === 'capable'
           ? buildMemGptProtocolInstructions(draftBudget.pressureLevel !== 'ok')
           : '';
       const systemMemorySection = [coreXml, protocol].filter(Boolean).join('\n\n');
@@ -147,11 +175,13 @@ export class MemGptOrchestratorService {
         durationMs: Math.max(0, performance.now() - startedMs),
         output: {
           mode,
+          memoryMode,
           coreBlocksLoaded: coreBlocks.length,
           recallHits: recallRes.items.length,
           recallMode: recallRes.mode,
           archivalHits: archivalRes.items.length,
           archivalMode: archivalRes.mode,
+          graphHits: graphHits.length,
         },
         metadata: { budget: finalBudget },
       });
@@ -164,6 +194,7 @@ export class MemGptOrchestratorService {
         budget: finalBudget,
         recallHits: recallRes.items.length,
         archivalHits: archivalRes.items.length,
+        graphHits: graphHits.length,
         recallMode: recallRes.mode,
         archivalMode: archivalRes.mode,
       };
@@ -284,7 +315,8 @@ export class MemGptOrchestratorService {
       },
     ]);
 
-    if (params.mode === 'fallback' && this.settings.memGpt().autoExtract) {
+    const memoryMode = this.settings.memGpt().mode;
+    if (memoryMode === 'memgpt' && params.mode === 'fallback' && this.settings.memGpt().autoExtract) {
       const fact = extractSalientFactHeuristic(params.userPrompt);
       if (fact) {
         await this.executeToolCalls({

@@ -10,7 +10,14 @@ import type {
   ArchivalSearchOptions,
   CoreMemoryBlock,
   CoreMemoryLabel,
+  Mem0Entity,
+  Mem0FactOperation,
+  Mem0GraphTripletHit,
+  Mem0HistoryEvent,
+  Mem0Relation,
+  Mem0RelationOperation,
   MemoryBackup,
+  MemoryScope,
   MemorySearchResult,
   MemoryStats,
   RecallMemoryMessage,
@@ -179,6 +186,8 @@ export class MemoryService {
     content: string,
     options?: {
       readonly threadId?: string | null;
+      readonly scope?: MemoryScope;
+      readonly personaId?: string;
       readonly tags?: readonly string[];
       readonly source?: ArchivalMemorySource;
     },
@@ -194,6 +203,8 @@ export class MemoryService {
       payload: {
         id: nanoid(),
         threadId: options?.threadId ?? null,
+        scope: options?.scope ?? 'user',
+        personaId: options?.personaId ?? DEFAULT_PERSONA_ID,
         tags: options?.tags ?? [],
         content: trimmed,
         source: options?.source ?? 'agent',
@@ -270,6 +281,7 @@ export class MemoryService {
       const pending = await this.kb.executeWorkerRpc<{
         readonly recall: readonly { readonly id: string; readonly content: string }[];
         readonly archival: readonly { readonly id: string; readonly content: string }[];
+        readonly entities: readonly { readonly id: string; readonly content: string }[];
       }>({
         id: 0,
         type: 'memGetPendingEmbeddings',
@@ -316,11 +328,186 @@ export class MemoryService {
         });
       }
 
+      if (pending.entities && pending.entities.length > 0) {
+        const res = await this.embeddingEngine.embeddings.create({
+          model: KB_EMBEDDING_MODEL_ID,
+          input: pending.entities.map((e) => e.content),
+          taskType: 'search_document',
+          normalize: true,
+        });
+        const updates = pending.entities
+          .map((item, i) => {
+            const vec = res.data[i]?.embedding;
+            return { id: item.id, embedding: Array.isArray(vec) ? vec : [] };
+          })
+          .filter((u) => u.embedding.length > 0);
+        updated += await this.kb.executeWorkerRpc<number>({
+          id: 0,
+          type: 'memSetEmbeddings',
+          payload: { table: 'entities', updates },
+        });
+      }
+
       await this.refreshStats();
       return updated;
     } finally {
       this.isBackfilling.set(false);
     }
+  }
+
+  async applyMem0Batch(params: {
+    readonly threadId: string | null;
+    readonly personaId?: string;
+    readonly factOps: readonly Mem0FactOperation[];
+    readonly relationOps: readonly Mem0RelationOperation[];
+  }): Promise<{
+    readonly factsAdded: number;
+    readonly factsUpdated: number;
+    readonly factsDeleted: number;
+    readonly relationsAdded: number;
+    readonly relationsUpdated: number;
+    readonly relationsDeleted: number;
+  }> {
+    if (!this.isBrowser) {
+      return {
+        factsAdded: 0,
+        factsUpdated: 0,
+        factsDeleted: 0,
+        relationsAdded: 0,
+        relationsUpdated: 0,
+        relationsDeleted: 0,
+      };
+    }
+
+    const enrichedFactOps = await Promise.all(
+      params.factOps.map(async (op) => ({
+        ...op,
+        newId: op.op === 'ADD' || op.op === 'UPDATE' ? nanoid() : undefined,
+        embedding:
+          (op.op === 'ADD' || op.op === 'UPDATE') && op.text.trim()
+            ? await this.tryEmbed(op.text, 'search_document')
+            : null,
+      })),
+    );
+
+    const entityEmbedCache = new Map<string, readonly number[] | null>();
+    const embedEntity = async (name: string): Promise<readonly number[] | null> => {
+      const key = name.trim().toLowerCase();
+      if (!key) return null;
+      if (entityEmbedCache.has(key)) return entityEmbedCache.get(key) ?? null;
+      const vec = await this.tryEmbed(name.trim(), 'search_document');
+      entityEmbedCache.set(key, vec);
+      return vec;
+    };
+
+    const enrichedRelOps = await Promise.all(
+      params.relationOps.map(async (op) => ({
+        ...op,
+        newId: op.op === 'ADD' || op.op === 'UPDATE' ? nanoid() : undefined,
+        sourceEntityId: op.op === 'ADD' || op.op === 'UPDATE' ? nanoid() : undefined,
+        targetEntityId: op.op === 'ADD' || op.op === 'UPDATE' ? nanoid() : undefined,
+        sourceEmbedding: op.op === 'ADD' || op.op === 'UPDATE' ? await embedEntity(op.source) : null,
+        targetEmbedding: op.op === 'ADD' || op.op === 'UPDATE' ? await embedEntity(op.target) : null,
+      })),
+    );
+
+    const result = await this.kb.executeWorkerRpc<{
+      readonly factsAdded: number;
+      readonly factsUpdated: number;
+      readonly factsDeleted: number;
+      readonly relationsAdded: number;
+      readonly relationsUpdated: number;
+      readonly relationsDeleted: number;
+    }>({
+      id: 0,
+      type: 'memApplyMem0Batch',
+      payload: {
+        threadId: params.threadId,
+        personaId: params.personaId ?? DEFAULT_PERSONA_ID,
+        factOps: enrichedFactOps,
+        relationOps: enrichedRelOps,
+      },
+    });
+    void this.refreshStats();
+    return result;
+  }
+
+  async searchGraph(options: {
+    readonly query: string;
+    readonly personaId?: string;
+    readonly threadId?: string | null;
+    readonly maxHops?: number;
+    readonly limit?: number;
+  }): Promise<readonly Mem0GraphTripletHit[]> {
+    if (!this.isBrowser || !options.query.trim()) return [];
+    const queryEmbedding = await this.tryEmbed(options.query, 'search_query');
+    return this.kb.executeWorkerRpc<readonly Mem0GraphTripletHit[]>({
+      id: 0,
+      type: 'memSearchGraph',
+      payload: {
+        query: options.query,
+        queryEmbedding,
+        personaId: options.personaId ?? DEFAULT_PERSONA_ID,
+        threadId: options.threadId ?? null,
+        maxHops: options.maxHops ?? 2,
+        limit: options.limit ?? 12,
+      },
+    });
+  }
+
+  async listEntities(options?: {
+    readonly query?: string;
+    readonly scope?: MemoryScope | null;
+    readonly limit?: number;
+  }): Promise<readonly Mem0Entity[]> {
+    if (!this.isBrowser) return [];
+    return this.kb.executeWorkerRpc<readonly Mem0Entity[]>({
+      id: 0,
+      type: 'memListEntities',
+      payload: {
+        query: options?.query,
+        scope: options?.scope ?? null,
+        limit: options?.limit ?? 80,
+      },
+    });
+  }
+
+  async listRelations(options?: {
+    readonly query?: string;
+    readonly scope?: MemoryScope | null;
+    readonly includeInactive?: boolean;
+    readonly limit?: number;
+  }): Promise<readonly Mem0Relation[]> {
+    if (!this.isBrowser) return [];
+    return this.kb.executeWorkerRpc<readonly Mem0Relation[]>({
+      id: 0,
+      type: 'memListRelations',
+      payload: {
+        query: options?.query,
+        scope: options?.scope ?? null,
+        includeInactive: options?.includeInactive ?? false,
+        limit: options?.limit ?? 100,
+      },
+    });
+  }
+
+  async getHistory(targetId: string): Promise<readonly Mem0HistoryEvent[]> {
+    if (!this.isBrowser) return [];
+    return this.kb.executeWorkerRpc<readonly Mem0HistoryEvent[]>({
+      id: 0,
+      type: 'memGetHistory',
+      payload: { targetId },
+    });
+  }
+
+  async toggleFactActive(id: string, active: boolean): Promise<void> {
+    if (!this.isBrowser) return;
+    await this.kb.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'memToggleFactActive',
+      payload: { id, active },
+    });
+    void this.refreshStats();
   }
 
   async exportAll(): Promise<MemoryBackup> {

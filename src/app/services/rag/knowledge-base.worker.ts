@@ -36,17 +36,23 @@ import {
 } from './rag-chunker.utils';
 import { MEMORY_SCHEMA_SQL } from '../memory/memory-db.sql';
 import {
+  handleMemApplyMem0Batch,
   handleMemDeleteArchival,
   handleMemExportAll,
   handleMemGetCoreBlocks,
+  handleMemGetHistory,
   handleMemGetPendingEmbeddings,
   handleMemGetStats,
   handleMemInsertArchival,
+  handleMemListEntities,
+  handleMemListRelations,
   handleMemMarkRecallEvicted,
   handleMemRestoreAll,
   handleMemSearchArchival,
+  handleMemSearchGraph,
   handleMemSearchRecall,
   handleMemSetEmbeddings,
+  handleMemToggleFactActive,
   handleMemUpdateArchival,
   handleMemUpsertCoreBlock,
   handleMemUpsertRecallMessages,
@@ -661,6 +667,29 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
           req.payload.backup,
           req.payload.mode,
         );
+        break;
+      case 'memApplyMem0Batch':
+        result = await handleMemApplyMem0Batch(await ensureDb(), req.payload);
+        break;
+      case 'memSearchGraph':
+        result = await handleMemSearchGraph(await ensureDb(), req.payload);
+        break;
+      case 'memListEntities':
+        result = await handleMemListEntities(await ensureDb(), req.payload);
+        break;
+      case 'memListRelations':
+        result = await handleMemListRelations(await ensureDb(), req.payload);
+        break;
+      case 'memGetHistory':
+        result = await handleMemGetHistory(await ensureDb(), req.payload.targetId);
+        break;
+      case 'memToggleFactActive':
+        await handleMemToggleFactActive(
+          await ensureDb(),
+          req.payload.id,
+          req.payload.active,
+        );
+        result = true;
         break;
     }
 

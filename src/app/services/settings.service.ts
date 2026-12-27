@@ -385,8 +385,16 @@ export class SettingsService {
 
   private mergeMemGpt(raw?: Partial<MemGptConfig>): MemGptConfig {
     if (!raw || typeof raw !== 'object') return DEFAULT_MEMGPT_CONFIG;
+    const validModes = ['off', 'memgpt', 'mem0', 'hybrid'] as const;
+    const mode =
+      raw.mode && validModes.includes(raw.mode)
+        ? raw.mode
+        : raw.enabled === true
+          ? 'memgpt'
+          : 'off';
     return {
-      enabled: raw.enabled === true,
+      mode,
+      enabled: mode !== 'off',
       warnRatio:
         typeof raw.warnRatio === 'number' && raw.warnRatio > 0.2 && raw.warnRatio < 1
           ? raw.warnRatio
@@ -404,6 +412,19 @@ export class SettingsService {
           ? Math.round(raw.maxContextTokens)
           : DEFAULT_MEMGPT_CONFIG.maxContextTokens,
       autoExtract: raw.autoExtract !== false,
+      mem0BatchTurnInterval:
+        typeof raw.mem0BatchTurnInterval === 'number' &&
+        raw.mem0BatchTurnInterval >= 1 &&
+        raw.mem0BatchTurnInterval <= 50
+          ? Math.round(raw.mem0BatchTurnInterval)
+          : DEFAULT_MEMGPT_CONFIG.mem0BatchTurnInterval,
+      mem0PreferBuiltInAi: raw.mem0PreferBuiltInAi !== false,
+      mem0MaxGraphHops:
+        typeof raw.mem0MaxGraphHops === 'number' &&
+        raw.mem0MaxGraphHops >= 1 &&
+        raw.mem0MaxGraphHops <= 3
+          ? Math.round(raw.mem0MaxGraphHops)
+          : DEFAULT_MEMGPT_CONFIG.mem0MaxGraphHops,
     };
   }
 

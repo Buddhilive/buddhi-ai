@@ -12,6 +12,7 @@ import {
 } from '../../services/ai-persona';
 import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
 import { MemGptOrchestratorService } from '../../services/memory/memgpt-orchestrator.service';
+import { Mem0ConsolidatorService } from '../../services/memory/mem0-consolidator.service';
 import { SettingsService } from '../../services/settings.service';
 import type { RetrievedContext } from '../../services/rag/knowledge-base.types';
 import type {
@@ -190,6 +191,7 @@ export class ChatEngineProvider implements ChatResponseProvider {
   private readonly coordinator = inject(ModelEngineCoordinatorService);
   private readonly knowledgeBase = inject(KnowledgeBaseService);
   private readonly memGpt = inject(MemGptOrchestratorService);
+  private readonly mem0Consolidator = inject(Mem0ConsolidatorService);
   private readonly settings = inject(SettingsService);
 
   streamResponse(request: ChatResponseRequest, callbacks: ChatResponseCallbacks): () => void {
@@ -207,6 +209,8 @@ export class ChatEngineProvider implements ChatResponseProvider {
     callbacks: ChatResponseCallbacks,
     signal: AbortSignal,
   ): Promise<void> {
+    // Active chat turns always preempt background Mem0g consolidation.
+    this.mem0Consolidator.abortIfRunning();
     const requestStartMs = performance.now();
     let reasoningStartMs: number | null = null;
     let reasoningEndMs: number | null = null;
@@ -422,7 +426,8 @@ export class ChatEngineProvider implements ChatResponseProvider {
 
       let memGptBudget: unknown;
       let memGptMode: 'capable' | 'fallback' | null = null;
-      const memGptEnabled = this.settings.memGpt().enabled;
+      const memoryMode = this.settings.memGpt().mode ?? (this.settings.memGpt().enabled ? 'memgpt' : 'off');
+      const memGptEnabled = memoryMode !== 'off';
       if (memGptEnabled) {
         try {
           const ragSystemText = messages
@@ -727,7 +732,7 @@ export class ChatEngineProvider implements ChatResponseProvider {
       });
 
       if (memGptEnabled && memGptMode) {
-        if (memGptMode === 'capable') {
+        if (memoryMode === 'memgpt' && memGptMode === 'capable') {
           const maxHeartbeats = Math.max(1, this.settings.memGpt().maxHeartbeats);
           let currentText = fullContent;
           let hb = 1;
@@ -814,6 +819,34 @@ export class ChatEngineProvider implements ChatResponseProvider {
           });
         } catch (syncErr) {
           console.warn('[ChatEngineProvider] MemGPT post-turn sync failed:', syncErr);
+        }
+
+        if (
+          (memoryMode === 'mem0' || memoryMode === 'hybrid') &&
+          this.mem0Consolidator.recordTurnAndCheckDue(request.threadId)
+        ) {
+          const nowIso = new Date().toISOString();
+          const turnMessages: ChatMessage[] = [
+            ...(request.history ?? []),
+            {
+              id: request.messageId,
+              role: 'user',
+              content: request.prompt,
+              timestamp: nowIso,
+            },
+            {
+              id: request.branchId,
+              role: 'assistant',
+              content: fullContent,
+              timestamp: nowIso,
+            },
+          ];
+          void this.mem0Consolidator.consolidateThread({
+            threadId: request.threadId,
+            messages: turnMessages,
+            activeModelId: request.model.id,
+            rollingSummary: request.compactedSummary,
+          });
         }
       }
 

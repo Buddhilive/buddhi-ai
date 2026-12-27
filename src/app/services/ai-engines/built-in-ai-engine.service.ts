@@ -44,6 +44,7 @@ interface PromptApiPromptOptions {
   readonly signal?: AbortSignal;
   readonly includeThoughts?: boolean;
   readonly thinking?: { readonly effort?: 'none' | 'low' | 'medium' | 'high' };
+  readonly responseConstraint?: Readonly<Record<string, unknown>>;
 }
 
 interface PromptApiSession extends LanguageModelSessionLike {
@@ -271,14 +272,16 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
     let shouldDestroyExecutionSession = false;
 
     try {
+      const isRawMode = request.rawMode === true;
+      const forcePlain = forceStandardSession || isRawMode;
       const systemMessages = request.messages.filter((m) => m.role === 'system');
       const { hasImage, hasAudio } = detectModalities(request.messages);
       const isMultimodal = hasImage || hasAudio;
       const api = this.getLanguageModelApi();
-      const thinkingEnabled = !forceStandardSession && (request.reasoning?.enabled ?? false);
+      const thinkingEnabled = !forcePlain && (request.reasoning?.enabled ?? false);
 
       if (
-        (systemMessages.length > 0 || isMultimodal || (!forceStandardSession && request.reasoning !== undefined)) &&
+        (isRawMode || systemMessages.length > 0 || isMultimodal || (!forcePlain && request.reasoning !== undefined)) &&
         api
       ) {
         const expectedInputs: { type: string; languages?: readonly string[] }[] = [
@@ -305,7 +308,7 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
           this.destroySession();
         }
 
-        if (forceStandardSession) {
+        if (forcePlain) {
           executionSession = await api.create({
             expectedInputs,
             expectedOutputs: [{ type: 'text', languages: ['en'] }],
@@ -364,9 +367,34 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
       let fullContent = '';
       let fullReasoning = '';
 
-      if (executionSession.promptStreaming) {
-        const stream = forceStandardSession
-          ? executionSession.promptStreaming(promptInput, { signal: options?.signal })
+      if (isRawMode && executionSession.prompt && !options?.onChunk) {
+        let text: string;
+        if (request.responseSchema) {
+          try {
+            text = await executionSession.prompt(promptInput, {
+              signal: options?.signal,
+              responseConstraint: request.responseSchema,
+            });
+          } catch (constraintErr) {
+            if (this.isAbortError(constraintErr)) throw constraintErr;
+            console.warn(
+              '[BuiltInAiEngine] responseConstraint rejected by browser; falling back to unconstrained prompt.',
+              constraintErr,
+            );
+            text = await executionSession.prompt(promptInput, { signal: options?.signal });
+          }
+        } else {
+          text = await executionSession.prompt(promptInput, { signal: options?.signal });
+        }
+        fullContent = text;
+      } else if (executionSession.promptStreaming) {
+        const stream = forcePlain
+          ? executionSession.promptStreaming(promptInput, {
+              signal: options?.signal,
+              ...(isRawMode && request.responseSchema
+                ? { responseConstraint: request.responseSchema }
+                : {}),
+            })
           : this.openPromptStreamWithThinkingFallback(
               executionSession,
               promptInput,

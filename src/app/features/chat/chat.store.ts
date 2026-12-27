@@ -16,6 +16,7 @@ import type { ChatThreadSummary } from '../../services/chat-db.types';
 import { ModelManagementService } from '../../services/model-management.service';
 import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
 import { MemoryService } from '../../services/memory/memory.service';
+import { Mem0ConsolidatorService } from '../../services/memory/mem0-consolidator.service';
 import type {
   ManagedModelView,
   SummarizerApiLike,
@@ -111,6 +112,7 @@ export class ChatStore implements OnDestroy {
   private readonly engineCoordinator = inject(ModelEngineCoordinatorService);
   private readonly compaction = inject(ChatCompactionService);
   private readonly memory = inject(MemoryService);
+  private readonly mem0Consolidator = inject(Mem0ConsolidatorService);
   private readonly chatDb = inject(ChatDbService);
   private readonly settings = inject(SettingsService);
   private readonly usageAnalytics = inject(UsageAnalyticsService);
@@ -1049,11 +1051,12 @@ export class ChatStore implements OnDestroy {
           compactedSummary: result.compactedSummary,
         },
       });
-      if (this.settings.memGpt().enabled) {
+      const memoryMode = this.settings.memGpt().mode ?? (this.settings.memGpt().enabled ? 'memgpt' : 'off');
+      if (memoryMode !== 'off') {
         const upToIdx = target.messages.findIndex((m) => m.id === result.compactedUpToMessageId);
-        const evictedIds =
-          upToIdx >= 0 ? target.messages.slice(0, upToIdx + 1).map((m) => m.id) : [];
-        if (evictedIds.length > 0) {
+        const evictedMessages = upToIdx >= 0 ? target.messages.slice(0, upToIdx + 1) : [];
+        const evictedIds = evictedMessages.map((m) => m.id);
+        if (evictedIds.length > 0 && (memoryMode === 'memgpt' || memoryMode === 'hybrid')) {
           const evictSpanId = `${traceId}-mem-evict`;
           const evictStart = performance.now();
           this.applyTraceEventToThread(threadId, traceId, {
@@ -1087,6 +1090,14 @@ export class ChatStore implements OnDestroy {
               error: evictErr instanceof Error ? evictErr.message : String(evictErr),
             });
           }
+        }
+        if (evictedMessages.length > 0 && (memoryMode === 'mem0' || memoryMode === 'hybrid')) {
+          void this.mem0Consolidator.consolidateThread({
+            threadId,
+            messages: evictedMessages,
+            activeModelId: target.modelId,
+            rollingSummary: result.compactedSummary,
+          });
         }
       }
       this.applyTraceEventToThread(threadId, traceId, {

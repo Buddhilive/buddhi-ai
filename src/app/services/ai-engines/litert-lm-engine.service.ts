@@ -161,6 +161,19 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     request: OpenAiChatCompletionRequest,
     signal?: AbortSignal,
   ): Promise<OpenAiChatCompletionRequest> {
+    if (request.rawMode) {
+      return {
+        ...request,
+        reasoning: { enabled: false },
+        litertConfig: {
+          samplerParams: {
+            ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+            ...(request.top_p !== undefined ? { p: request.top_p } : {}),
+          },
+        },
+      };
+    }
+
     const currentVersion = this.settings.aiSettingsVersion();
     if (this.appliedSettingsVersion !== currentVersion && this.worker) {
       await this.sendWorkerRpc({ id: 0, type: 'resetConversation' }, signal).catch(() => {});

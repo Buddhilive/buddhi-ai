@@ -3,7 +3,10 @@ import type {
   ArchivalMemorySource,
   ArchivalSearchOptions,
   CoreMemoryBlock,
+  Mem0FactOperation,
+  Mem0RelationOperation,
   MemoryBackup,
+  MemoryScope,
   RecallMemoryMessage,
   RecallSearchOptions,
 } from '../memory/memory.types';
@@ -193,6 +196,8 @@ export type KbWorkerRequest =
       readonly payload: {
         readonly id: string;
         readonly threadId: string | null;
+        readonly scope?: MemoryScope;
+        readonly personaId?: string;
         readonly tags: readonly string[];
         readonly content: string;
         readonly source: ArchivalMemorySource;
@@ -229,9 +234,73 @@ export type KbWorkerRequest =
       readonly id: number;
       readonly type: 'memSetEmbeddings';
       readonly payload: {
-        readonly table: 'recall' | 'archival';
+        readonly table: 'recall' | 'archival' | 'entities';
         readonly updates: readonly { readonly id: string; readonly embedding: readonly number[] }[];
       };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memApplyMem0Batch';
+      readonly payload: {
+        readonly threadId: string | null;
+        readonly personaId: string;
+        readonly factOps: readonly (Mem0FactOperation & {
+          readonly newId?: string;
+          readonly embedding?: readonly number[] | null;
+        })[];
+        readonly relationOps: readonly (Mem0RelationOperation & {
+          readonly newId?: string;
+          readonly sourceEntityId?: string;
+          readonly targetEntityId?: string;
+          readonly sourceEmbedding?: readonly number[] | null;
+          readonly targetEmbedding?: readonly number[] | null;
+          readonly factId?: string | null;
+        })[];
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memSearchGraph';
+      readonly payload: {
+        readonly query: string;
+        readonly queryEmbedding?: readonly number[] | null;
+        readonly personaId: string;
+        readonly threadId: string | null;
+        readonly maxHops?: number;
+        readonly limit?: number;
+        readonly seedLimit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memListEntities';
+      readonly payload: {
+        readonly query?: string;
+        readonly scope?: MemoryScope | null;
+        readonly personaId?: string | null;
+        readonly threadId?: string | null;
+        readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memListRelations';
+      readonly payload: {
+        readonly query?: string;
+        readonly scope?: MemoryScope | null;
+        readonly includeInactive?: boolean;
+        readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memGetHistory';
+      readonly payload: { readonly targetId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memToggleFactActive';
+      readonly payload: { readonly id: string; readonly active: boolean };
     }
   | { readonly id: number; readonly type: 'memExportAll' }
   | {
