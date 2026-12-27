@@ -77,7 +77,16 @@ export interface ChatMessage {
 
 export type ChatTraceStatus = 'running' | 'success' | 'error' | 'aborted' | 'skipped';
 
-export type ChatTraceSpanKind = 'init' | 'rag' | 'prompt' | 'generation' | 'compaction';
+export type ChatTraceSpanKind =
+  | 'init'
+  | 'rag'
+  | 'prompt'
+  | 'generation'
+  | 'compaction'
+  | 'memory_load'
+  | 'memory_tool'
+  | 'memory_evict'
+  | 'heartbeat';
 
 export interface ChatTraceSpan {
   readonly id: string;
@@ -99,7 +108,7 @@ export interface ChatTrace {
   readonly threadId: string;
   readonly messageId?: string;
   readonly branchId?: string;
-  readonly kind: 'turn' | 'compaction';
+  readonly kind: 'turn' | 'compaction' | 'memory_maintenance';
   readonly name: string;
   readonly status: Exclude<ChatTraceStatus, 'skipped'>;
   readonly startedAt: string;

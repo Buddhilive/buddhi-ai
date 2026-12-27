@@ -1,4 +1,12 @@
 import type { KnowledgeBaseBackup, RestoreMode } from '../backup.types';
+import type {
+  ArchivalMemorySource,
+  ArchivalSearchOptions,
+  CoreMemoryBlock,
+  MemoryBackup,
+  RecallMemoryMessage,
+  RecallSearchOptions,
+} from '../memory/memory.types';
 
 export type KnowledgeDocumentStatus = 'indexing' | 'ready' | 'failed';
 
@@ -143,6 +151,93 @@ export type KbWorkerRequest =
       readonly id: number;
       readonly type: 'restoreAll';
       readonly payload: { readonly backup: KnowledgeBaseBackup; readonly mode: RestoreMode };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memGetCoreBlocks';
+      readonly payload: { readonly personaId?: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memUpsertCoreBlock';
+      readonly payload: {
+        readonly id: string;
+        readonly personaId: string;
+        readonly label: string;
+        readonly content: string;
+        readonly charLimit: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memUpsertRecallMessages';
+      readonly payload: {
+        readonly messages: readonly (Omit<RecallMemoryMessage, 'hasEmbedding' | 'score'> & {
+          readonly embedding?: readonly number[] | null;
+        })[];
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memMarkRecallEvicted';
+      readonly payload: { readonly threadId: string; readonly messageIds: readonly string[] };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memSearchRecall';
+      readonly payload: RecallSearchOptions & { readonly queryEmbedding?: readonly number[] | null };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memInsertArchival';
+      readonly payload: {
+        readonly id: string;
+        readonly threadId: string | null;
+        readonly tags: readonly string[];
+        readonly content: string;
+        readonly source: ArchivalMemorySource;
+        readonly embedding?: readonly number[] | null;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memUpdateArchival';
+      readonly payload: {
+        readonly id: string;
+        readonly content: string;
+        readonly tags: readonly string[];
+        readonly embedding?: readonly number[] | null;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memDeleteArchival';
+      readonly payload: { readonly id: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memSearchArchival';
+      readonly payload: ArchivalSearchOptions & { readonly queryEmbedding?: readonly number[] | null };
+    }
+  | { readonly id: number; readonly type: 'memGetStats' }
+  | {
+      readonly id: number;
+      readonly type: 'memGetPendingEmbeddings';
+      readonly payload: { readonly limit: number };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'memSetEmbeddings';
+      readonly payload: {
+        readonly table: 'recall' | 'archival';
+        readonly updates: readonly { readonly id: string; readonly embedding: readonly number[] }[];
+      };
+    }
+  | { readonly id: number; readonly type: 'memExportAll' }
+  | {
+      readonly id: number;
+      readonly type: 'memRestoreAll';
+      readonly payload: { readonly backup: MemoryBackup; readonly mode: RestoreMode };
     };
 
 export type KbWorkerResponse =

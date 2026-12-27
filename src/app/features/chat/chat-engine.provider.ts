@@ -11,6 +11,7 @@ import {
   sanitizeAssistantOutput,
 } from '../../services/ai-persona';
 import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
+import { MemGptOrchestratorService } from '../../services/memory/memgpt-orchestrator.service';
 import { SettingsService } from '../../services/settings.service';
 import type { RetrievedContext } from '../../services/rag/knowledge-base.types';
 import type {
@@ -188,6 +189,7 @@ function formatUserError(err: unknown, fallback: string): string {
 export class ChatEngineProvider implements ChatResponseProvider {
   private readonly coordinator = inject(ModelEngineCoordinatorService);
   private readonly knowledgeBase = inject(KnowledgeBaseService);
+  private readonly memGpt = inject(MemGptOrchestratorService);
   private readonly settings = inject(SettingsService);
 
   streamResponse(request: ChatResponseRequest, callbacks: ChatResponseCallbacks): () => void {
@@ -418,6 +420,41 @@ export class ChatEngineProvider implements ChatResponseProvider {
         }
       }
 
+      let memGptBudget: unknown;
+      let memGptMode: 'capable' | 'fallback' | null = null;
+      const memGptEnabled = this.settings.memGpt().enabled;
+      if (memGptEnabled) {
+        try {
+          const ragSystemText = messages
+            .filter((m) => m.role === 'system')
+            .map((m) => (typeof m.content === 'string' ? m.content : ''))
+            .join('\n');
+          const memCtx = await this.memGpt.prepareTurnContext({
+            threadId: request.threadId,
+            modelId: request.model.id,
+            prompt: request.prompt,
+            baseSystemPrompt: persona.identityStatement,
+            summaryText: request.compactedSummary ?? '',
+            ragText: ragSystemText,
+            fifoMessages: request.history ?? [],
+            onTraceEvent: callbacks.onTraceEvent,
+          });
+          memGptBudget = memCtx.budget;
+          memGptMode = memCtx.mode;
+          const memSystemParts = [memCtx.systemMemorySection, memCtx.retrievedMemoryText].filter(
+            Boolean,
+          );
+          if (memSystemParts.length > 0) {
+            messages.unshift({
+              role: 'system',
+              content: memSystemParts.join('\n\n'),
+            });
+          }
+        } catch (memErr) {
+          console.warn('[ChatEngineProvider] MemGPT pre-turn load failed:', memErr);
+        }
+      }
+
       emitSpanStart({
         id: `${request.branchId}-prompt`,
         kind: 'prompt',
@@ -428,8 +465,10 @@ export class ChatEngineProvider implements ChatResponseProvider {
           messageCount: messages.length,
           hasCompactedSummary: Boolean(request.compactedSummary),
           ragEnabled: Boolean(request.ragEnabled),
+          memGptEnabled,
           reasoningEnabled: request.reasoningEnabled,
         },
+        ...(memGptBudget ? { metadata: { budget: memGptBudget } } : {}),
       });
       emitSpanEnd(`${request.branchId}-prompt`, 'success', {
         output: {
@@ -686,6 +725,98 @@ export class ChatEngineProvider implements ChatResponseProvider {
             : {}),
         },
       });
+
+      if (memGptEnabled && memGptMode) {
+        if (memGptMode === 'capable') {
+          const maxHeartbeats = Math.max(1, this.settings.memGpt().maxHeartbeats);
+          let currentText = fullContent;
+          let hb = 1;
+          while (hb <= maxHeartbeats && !signal.aborted) {
+            const parsed = this.memGpt.parseOutput(currentText);
+            if (parsed.calls.length === 0) {
+              fullContent = parsed.visibleText || currentText;
+              break;
+            }
+            const hbSpan = this.memGpt.createHeartbeatSpan(hb);
+            const hbStart = performance.now();
+            callbacks.onTraceEvent?.({ type: 'span-start', span: hbSpan });
+            const toolResults = await this.memGpt.executeToolCalls({
+              threadId: request.threadId,
+              calls: parsed.calls,
+              parentSpanId: hbSpan.id,
+              onTraceEvent: callbacks.onTraceEvent,
+            });
+            const shouldLoop = parsed.calls.some((c) => c.heartbeat) && hb < maxHeartbeats;
+            if (!shouldLoop) {
+              fullContent = parsed.visibleText || currentText;
+              callbacks.onTraceEvent?.({
+                type: 'span-end',
+                spanId: hbSpan.id,
+                status: 'success',
+                endedAt: new Date().toISOString(),
+                durationMs: Math.max(1, Math.round(performance.now() - hbStart)),
+                output: { toolCount: toolResults.length, continued: false },
+              });
+              break;
+            }
+            messages.push({ role: 'assistant', content: currentText });
+            messages.push({ role: 'user', content: this.memGpt.formatObservation(toolResults) });
+            const followUpSpanId = `${hbSpan.id}-gen`;
+            const followUpStart = performance.now();
+            callbacks.onTraceEvent?.({
+              type: 'span-start',
+              span: {
+                id: followUpSpanId,
+                parentSpanId: hbSpan.id,
+                kind: 'generation',
+                name: `Heartbeat #${hb} Generation`,
+                status: 'running',
+                startedAt: new Date().toISOString(),
+                input: { messageCount: messages.length },
+              },
+            });
+            const followUp = await engine.chat.completion(
+              { model: request.model.id, messages, stream: false },
+              { signal },
+            );
+            currentText = followUp.choices[0]?.message?.content ?? '';
+            callbacks.onTraceEvent?.({
+              type: 'span-end',
+              spanId: followUpSpanId,
+              status: 'success',
+              endedAt: new Date().toISOString(),
+              durationMs: Math.max(1, Math.round(performance.now() - followUpStart)),
+              output: { content: currentText },
+            });
+            callbacks.onTraceEvent?.({
+              type: 'span-end',
+              spanId: hbSpan.id,
+              status: 'success',
+              endedAt: new Date().toISOString(),
+              durationMs: Math.max(1, Math.round(performance.now() - hbStart)),
+              output: { toolCount: toolResults.length, continued: true },
+            });
+            fullContent = this.memGpt.parseOutput(currentText).visibleText || currentText;
+            callbacks.onPatchBranch((b) => ({ ...b, content: fullContent }));
+            hb++;
+          }
+        }
+
+        try {
+          await this.memGpt.postTurnSync({
+            threadId: request.threadId,
+            userMessageId: request.messageId,
+            userPrompt: request.prompt,
+            assistantMessageId: request.branchId,
+            assistantContent: fullContent,
+            mode: memGptMode,
+            onTraceEvent: callbacks.onTraceEvent,
+          });
+        } catch (syncErr) {
+          console.warn('[ChatEngineProvider] MemGPT post-turn sync failed:', syncErr);
+        }
+      }
+
       callbacks.onTraceEvent?.({
         type: 'trace-finish',
         status: 'success',

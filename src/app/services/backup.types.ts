@@ -11,17 +11,19 @@ import type {
 } from './rag/knowledge-base.types';
 import type { ColorMode } from './theme.service';
 import type { UsageEventRecord } from './usage-analytics.types';
+import type { MemoryBackup, MemGptConfig } from './memory/memory.types';
 
 export const BACKUP_SCHEMA_VERSION = 1 as const;
 export const MAX_BACKUP_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
 export const KB_EMBEDDING_DIMENSIONS = 768;
 
-export type BackupCategory = 'chats' | 'knowledgeBase' | 'settings' | 'usage';
+export type BackupCategory = 'chats' | 'knowledgeBase' | 'memory' | 'settings' | 'usage';
 export type RestoreMode = 'merge' | 'replace';
 
 export const ALL_BACKUP_CATEGORIES: readonly BackupCategory[] = [
   'chats',
   'knowledgeBase',
+  'memory',
   'settings',
   'usage',
 ];
@@ -61,6 +63,7 @@ export interface SettingsBackup {
   readonly persona?: AgentPersona;
   readonly humanizer?: HumanizerConfig;
   readonly engineOverrides?: EngineOverridesConfig;
+  readonly memGpt?: MemGptConfig;
   readonly theme?: ThemeBackupPreferences;
 }
 
@@ -69,6 +72,7 @@ export interface BuddhiBackupV1 {
   readonly exportedAt: string;
   readonly chats?: readonly ChatBackupRecord[];
   readonly knowledgeBase?: KnowledgeBaseBackup;
+  readonly memory?: MemoryBackup;
   readonly settings?: SettingsBackup;
   readonly usage?: readonly UsageEventRecord[];
 }
@@ -77,6 +81,9 @@ export interface BackupCategoryCounts {
   readonly chats: number;
   readonly knowledgeDocuments: number;
   readonly knowledgeChunks: number;
+  readonly memoryCoreBlocks?: number;
+  readonly memoryArchivalEntries?: number;
+  readonly memoryRecallMessages?: number;
   readonly hasSettings: boolean;
   readonly usageEvents: number;
 }

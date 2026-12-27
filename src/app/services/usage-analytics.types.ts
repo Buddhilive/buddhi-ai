@@ -2,7 +2,7 @@ import type { EngineKind } from './ai-engines/ai-engine.types';
 
 export type UsageTimeRange = '24h' | '7d' | '30d' | 'all';
 
-export type UsageOperationKind = 'turn' | 'compaction';
+export type UsageOperationKind = 'turn' | 'compaction' | 'memory_maintenance';
 
 export type UsageEventStatus = 'success' | 'error' | 'aborted';
 

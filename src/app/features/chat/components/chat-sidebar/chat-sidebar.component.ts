@@ -3,6 +3,7 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
   LucideArchive,
   LucideBarChart3,
+  LucideBrain,
   LucideChevronsUpDown,
   LucideCpu,
   LucideDatabase,
@@ -351,6 +352,17 @@ import type { ChatThread } from '../../chat.models';
                 </a>
                 <a
                   lkDropdownMenuItem
+                  routerLink="/app/memory"
+                  routerLinkActive="bg-accent text-accent-foreground font-medium"
+                  #memoryLink="routerLinkActive"
+                  [attr.aria-current]="memoryLink.isActive ? 'page' : null"
+                  data-testid="sidebar-memory-link"
+                >
+                  <lk-icon [icon]="BrainIcon" class="size-4 text-muted-foreground" />
+                  <span>Memory</span>
+                </a>
+                <a
+                  lkDropdownMenuItem
                   routerLink="/app/settings"
                   routerLinkActive="bg-accent text-accent-foreground font-medium"
                   #settingsLink="routerLinkActive"
@@ -399,6 +411,7 @@ export class ChatSidebarComponent {
 
   protected readonly ArchiveIcon = LucideArchive;
   protected readonly BarChart3Icon = LucideBarChart3;
+  protected readonly BrainIcon = LucideBrain;
   protected readonly ChevronsIcon = LucideChevronsUpDown;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;

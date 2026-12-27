@@ -18,6 +18,17 @@ interface RagPassageView {
   readonly snippet?: string;
 }
 
+interface BudgetView {
+  readonly maxTokens: number;
+  readonly systemAndCoreUsed: number;
+  readonly summaryUsed: number;
+  readonly retrievedUsed: number;
+  readonly fifoUsed: number;
+  readonly totalUsed: number;
+  readonly usageRatio: number;
+  readonly pressureLevel?: 'ok' | 'warn' | 'evict';
+}
+
 function formatJson(value: unknown): string {
   if (value === undefined) return '';
   if (typeof value === 'string') return value;
@@ -99,6 +110,56 @@ function formatJson(value: unknown): string {
           </div>
         }
 
+        @if (budgetBreakdown(); as b) {
+          <section class="flex flex-col gap-2" aria-label="Context budget breakdown">
+            <div class="flex items-center justify-between text-xs">
+              <h4 class="font-semibold uppercase tracking-wide text-muted-foreground">
+                Context Budget ({{ b.totalUsed }} / {{ b.maxTokens }} tok · {{ Math.round(b.usageRatio * 100) }}%)
+              </h4>
+              @if (b.pressureLevel && b.pressureLevel !== 'ok') {
+                <span
+                  class="rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase"
+                  [class]="
+                    b.pressureLevel === 'evict'
+                      ? 'border-destructive/30 bg-destructive/15 text-destructive'
+                      : 'border-amber-500/30 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  "
+                >
+                  {{ b.pressureLevel }}
+                </span>
+              }
+            </div>
+            <div class="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                class="bg-sky-500"
+                [style.width.%]="(b.systemAndCoreUsed / Math.max(1, b.maxTokens)) * 100"
+                title="System + Core Memory"
+              ></div>
+              <div
+                class="bg-amber-500"
+                [style.width.%]="(b.summaryUsed / Math.max(1, b.maxTokens)) * 100"
+                title="Recursive Summary"
+              ></div>
+              <div
+                class="bg-emerald-500"
+                [style.width.%]="(b.retrievedUsed / Math.max(1, b.maxTokens)) * 100"
+                title="Retrieved (RAG + Memory)"
+              ></div>
+              <div
+                class="bg-indigo-500"
+                [style.width.%]="(b.fifoUsed / Math.max(1, b.maxTokens)) * 100"
+                title="FIFO Messages"
+              ></div>
+            </div>
+            <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+              <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-sky-500"></span>Sys+Core {{ b.systemAndCoreUsed }}</span>
+              <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-amber-500"></span>Summary {{ b.summaryUsed }}</span>
+              <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-emerald-500"></span>Retrieved {{ b.retrievedUsed }}</span>
+              <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-indigo-500"></span>FIFO {{ b.fifoUsed }}</span>
+            </div>
+          </section>
+        }
+
         @if (ragPassages().length > 0) {
           <section class="flex flex-col gap-2" aria-label="Retrieved RAG passages">
             <h4 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -173,6 +234,7 @@ export class ChatTraceInspectorComponent implements OnDestroy {
   protected readonly AlertIcon = LucideAlertCircle;
   protected readonly CheckIcon = LucideCheck;
   protected readonly CopyIcon = LucideCopy;
+  protected readonly Math = Math;
 
   protected readonly formatTraceDuration = formatTraceDuration;
   protected readonly statusLabel = statusLabel;
@@ -180,6 +242,14 @@ export class ChatTraceInspectorComponent implements OnDestroy {
   protected readonly spanKindLabel = spanKindLabel;
 
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  protected readonly budgetBreakdown = computed<BudgetView | null>(() => {
+    const sel = this.selection();
+    if (!sel || sel.kind !== 'span') return null;
+    const budget = (sel.span.metadata as { budget?: BudgetView } | undefined)?.budget;
+    if (!budget || typeof budget.maxTokens !== 'number') return null;
+    return budget;
+  });
 
   protected readonly ragPassages = computed<readonly RagPassageView[]>(() => {
     const sel = this.selection();

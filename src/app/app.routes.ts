@@ -49,6 +49,12 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'memory',
+        title: 'Memory | BuddhiAI',
+        loadComponent: () =>
+          import('./features/memory/memory-page.component').then((m) => m.MemoryPageComponent),
+      },
+      {
         path: 'customizations',
         title: 'Customizations | BuddhiAI',
         loadComponent: () =>

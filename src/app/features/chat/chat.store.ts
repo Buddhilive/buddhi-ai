@@ -15,6 +15,7 @@ import { UsageAnalyticsService } from '../../services/usage-analytics.service';
 import type { ChatThreadSummary } from '../../services/chat-db.types';
 import { ModelManagementService } from '../../services/model-management.service';
 import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
+import { MemoryService } from '../../services/memory/memory.service';
 import type {
   ManagedModelView,
   SummarizerApiLike,
@@ -109,6 +110,7 @@ export class ChatStore implements OnDestroy {
   private readonly knowledgeBase = inject(KnowledgeBaseService);
   private readonly engineCoordinator = inject(ModelEngineCoordinatorService);
   private readonly compaction = inject(ChatCompactionService);
+  private readonly memory = inject(MemoryService);
   private readonly chatDb = inject(ChatDbService);
   private readonly settings = inject(SettingsService);
   private readonly usageAnalytics = inject(UsageAnalyticsService);
@@ -1047,6 +1049,46 @@ export class ChatStore implements OnDestroy {
           compactedSummary: result.compactedSummary,
         },
       });
+      if (this.settings.memGpt().enabled) {
+        const upToIdx = target.messages.findIndex((m) => m.id === result.compactedUpToMessageId);
+        const evictedIds =
+          upToIdx >= 0 ? target.messages.slice(0, upToIdx + 1).map((m) => m.id) : [];
+        if (evictedIds.length > 0) {
+          const evictSpanId = `${traceId}-mem-evict`;
+          const evictStart = performance.now();
+          this.applyTraceEventToThread(threadId, traceId, {
+            type: 'span-start',
+            span: {
+              id: evictSpanId,
+              kind: 'memory_evict',
+              name: 'FIFO Evict to Recall',
+              status: 'running',
+              startedAt: new Date().toISOString(),
+              input: { evictedCount: evictedIds.length, upToMessageId: result.compactedUpToMessageId },
+            },
+          });
+          try {
+            const marked = await this.memory.markRecallEvicted(threadId, evictedIds);
+            this.applyTraceEventToThread(threadId, traceId, {
+              type: 'span-end',
+              spanId: evictSpanId,
+              status: 'success',
+              endedAt: new Date().toISOString(),
+              durationMs: Math.max(1, Math.round(performance.now() - evictStart)),
+              output: { markedEvicted: marked },
+            });
+          } catch (evictErr) {
+            this.applyTraceEventToThread(threadId, traceId, {
+              type: 'span-end',
+              spanId: evictSpanId,
+              status: 'error',
+              endedAt: new Date().toISOString(),
+              durationMs: Math.max(1, Math.round(performance.now() - evictStart)),
+              error: evictErr instanceof Error ? evictErr.message : String(evictErr),
+            });
+          }
+        }
+      }
       this.applyTraceEventToThread(threadId, traceId, {
         type: 'trace-finish',
         status: 'success',

@@ -518,6 +518,11 @@ export class KnowledgeBaseService {
     return raw || 'An unexpected error occurred.';
   }
 
+  async executeWorkerRpc<T>(request: KbWorkerRequest): Promise<T> {
+    await this.ensureInitialized();
+    return this.callWorker<T>(request);
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (!this.isBrowser) {
       throw new Error('Knowledge Base is only available in a browser environment.');

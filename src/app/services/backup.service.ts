@@ -16,6 +16,7 @@ import {
   type RestoreSummary,
 } from './backup.types';
 import { ChatDbService } from './chat-db.service';
+import { MemoryService } from './memory/memory.service';
 import { KnowledgeBaseService } from './rag/knowledge-base.service';
 import { SettingsService } from './settings.service';
 import { ThemeService } from './theme.service';
@@ -37,33 +38,43 @@ export class BackupService {
   private readonly chatDb = inject(ChatDbService);
   private readonly chatStore = inject(ChatStore);
   private readonly knowledgeBase = inject(KnowledgeBaseService);
+  private readonly memory = inject(MemoryService);
   private readonly settings = inject(SettingsService);
   private readonly theme = inject(ThemeService);
   private readonly usageDb = inject(UsageDbService);
   private readonly usageAnalytics = inject(UsageAnalyticsService);
 
   async getLocalSummary(): Promise<LocalBackupSummary> {
-    const [recentChats, readyDocs, usageEvents] = await Promise.all([
+    const [recentChats, readyDocs, usageEvents, memStats] = await Promise.all([
       this.chatDb.getRecentChats(1),
       this.knowledgeBase.refreshReadyCount().catch(() => this.knowledgeBase.readyDocumentCount()),
       this.usageDb.listEvents().catch(() => this.usageAnalytics.events()),
+      this.memory.refreshStats().catch(() => this.memory.stats()),
     ]);
 
     const chatCount = recentChats.totalCount;
     const docCount = readyDocs;
     const usageCount = usageEvents.length;
+    const hasMemory =
+      memStats.coreBlockCount > 0 ||
+      memStats.archivalEntryCount > 0 ||
+      memStats.recallMessageCount > 0;
 
     return {
       counts: {
         chats: chatCount,
         knowledgeDocuments: docCount,
         knowledgeChunks: 0,
+        memoryCoreBlocks: memStats.coreBlockCount,
+        memoryArchivalEntries: memStats.archivalEntryCount,
+        memoryRecallMessages: memStats.recallMessageCount,
         hasSettings: true,
         usageEvents: usageCount,
       },
       hasExistingData: {
         chats: chatCount > 0,
         knowledgeBase: docCount > 0,
+        memory: hasMemory,
         settings: true,
         usage: usageCount > 0,
       },
@@ -101,6 +112,12 @@ export class BackupService {
       bump();
     }
 
+    let memory: BuddhiBackupV1['memory'];
+    if (selected.memory) {
+      memory = await this.memory.exportAll();
+      bump();
+    }
+
     let settings: BuddhiBackupV1['settings'];
     if (selected.settings) {
       const nonSecretSettings = await this.settings.exportSettings();
@@ -123,6 +140,7 @@ export class BackupService {
       exportedAt: new Date().toISOString(),
       ...(chats !== undefined ? { chats } : {}),
       ...(knowledgeBase !== undefined ? { knowledgeBase } : {}),
+      ...(memory !== undefined ? { memory } : {}),
       ...(settings !== undefined ? { settings } : {}),
       ...(usage !== undefined ? { usage } : {}),
     };
@@ -211,6 +229,24 @@ export class BackupService {
             restoredCount: 0,
             status: 'failed',
             error: err instanceof Error ? err.message : 'Failed to restore chats.',
+          });
+        }
+      }
+    }
+
+    if (selected.memory) {
+      if (!archive.memory) {
+        outcomes.push({ category: 'memory', restoredCount: 0, status: 'skipped' });
+      } else {
+        try {
+          const count = await this.memory.restoreAll(archive.memory, mode);
+          outcomes.push({ category: 'memory', restoredCount: count, status: 'restored' });
+        } catch (err) {
+          outcomes.push({
+            category: 'memory',
+            restoredCount: 0,
+            status: 'failed',
+            error: err instanceof Error ? err.message : 'Failed to restore MemGPT memory.',
           });
         }
       }

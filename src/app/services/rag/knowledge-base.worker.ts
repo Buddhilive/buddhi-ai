@@ -34,6 +34,23 @@ import {
   parseMarkdownToBlocks,
   stripNullBytes,
 } from './rag-chunker.utils';
+import { MEMORY_SCHEMA_SQL } from '../memory/memory-db.sql';
+import {
+  handleMemDeleteArchival,
+  handleMemExportAll,
+  handleMemGetCoreBlocks,
+  handleMemGetPendingEmbeddings,
+  handleMemGetStats,
+  handleMemInsertArchival,
+  handleMemMarkRecallEvicted,
+  handleMemRestoreAll,
+  handleMemSearchArchival,
+  handleMemSearchRecall,
+  handleMemSetEmbeddings,
+  handleMemUpdateArchival,
+  handleMemUpsertCoreBlock,
+  handleMemUpsertRecallMessages,
+} from '../memory/memory-worker-handlers';
 
 function sanitizeBboxJson(bbox: Record<string, unknown> | null | undefined): string | null {
   if (!bbox) return null;
@@ -51,6 +68,7 @@ async function ensureDb(): Promise<PGlite> {
         extensions: { vector },
       });
       await db.exec(KB_SCHEMA_SQL);
+      await db.exec(MEMORY_SCHEMA_SQL);
       return db;
     })();
   }
@@ -588,6 +606,61 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
         break;
       case 'restoreAll':
         result = await handleRestoreAll(req.payload);
+        break;
+      case 'memGetCoreBlocks':
+        result = await handleMemGetCoreBlocks(await ensureDb(), req.payload.personaId);
+        break;
+      case 'memUpsertCoreBlock':
+        result = await handleMemUpsertCoreBlock(await ensureDb(), req.payload);
+        break;
+      case 'memUpsertRecallMessages':
+        result = await handleMemUpsertRecallMessages(await ensureDb(), req.payload.messages);
+        break;
+      case 'memMarkRecallEvicted':
+        result = await handleMemMarkRecallEvicted(
+          await ensureDb(),
+          req.payload.threadId,
+          req.payload.messageIds,
+        );
+        break;
+      case 'memSearchRecall':
+        result = await handleMemSearchRecall(await ensureDb(), req.payload);
+        break;
+      case 'memInsertArchival':
+        result = await handleMemInsertArchival(await ensureDb(), req.payload);
+        break;
+      case 'memUpdateArchival':
+        result = await handleMemUpdateArchival(await ensureDb(), req.payload);
+        break;
+      case 'memDeleteArchival':
+        await handleMemDeleteArchival(await ensureDb(), req.payload.id);
+        result = true;
+        break;
+      case 'memSearchArchival':
+        result = await handleMemSearchArchival(await ensureDb(), req.payload);
+        break;
+      case 'memGetStats':
+        result = await handleMemGetStats(await ensureDb());
+        break;
+      case 'memGetPendingEmbeddings':
+        result = await handleMemGetPendingEmbeddings(await ensureDb(), req.payload.limit);
+        break;
+      case 'memSetEmbeddings':
+        result = await handleMemSetEmbeddings(
+          await ensureDb(),
+          req.payload.table,
+          req.payload.updates,
+        );
+        break;
+      case 'memExportAll':
+        result = await handleMemExportAll(await ensureDb());
+        break;
+      case 'memRestoreAll':
+        result = await handleMemRestoreAll(
+          await ensureDb(),
+          req.payload.backup,
+          req.payload.mode,
+        );
         break;
     }
 
