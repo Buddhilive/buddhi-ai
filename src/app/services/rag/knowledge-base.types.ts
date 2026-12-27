@@ -1,5 +1,12 @@
 import type { KnowledgeBaseBackup, RestoreMode } from '../backup.types';
 import type {
+  LabArtifact,
+  LabBackup,
+  LabCheckpointRecord,
+  LabPreprint,
+  LabProject,
+} from '../lab/lab.types';
+import type {
   ArchivalMemorySource,
   ArchivalSearchOptions,
   CoreMemoryBlock,
@@ -308,6 +315,63 @@ export type KbWorkerRequest =
       readonly id: number;
       readonly type: 'memRestoreAll';
       readonly payload: { readonly backup: MemoryBackup; readonly mode: RestoreMode };
+    }
+  | { readonly id: number; readonly type: 'labUpsertProject'; readonly payload: { readonly project: LabProject } }
+  | {
+      readonly id: number;
+      readonly type: 'labListProjects';
+      readonly payload: { readonly search?: string; readonly page: number; readonly pageSize: number };
+    }
+  | { readonly id: number; readonly type: 'labGetProject'; readonly payload: { readonly id: string } }
+  | { readonly id: number; readonly type: 'labDeleteProject'; readonly payload: { readonly id: string } }
+  | {
+      readonly id: number;
+      readonly type: 'labSaveCheckpoint';
+      readonly payload: { readonly record: LabCheckpointRecord };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'labGetLatestCheckpoint';
+      readonly payload: { readonly projectId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'labUpsertArtifact';
+      readonly payload: { readonly artifact: LabArtifact };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'labListArtifacts';
+      readonly payload: { readonly projectId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'labPublishPreprint';
+      readonly payload: {
+        readonly preprint: LabPreprint;
+        readonly embedding?: readonly number[] | null;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'labSearchPreprints';
+      readonly payload: {
+        readonly query: string;
+        readonly queryEmbedding?: readonly number[] | null;
+        readonly excludeProjectId?: string | null;
+        readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'labIncrementPreprintCitations';
+      readonly payload: { readonly preprintIds: readonly string[] };
+    }
+  | { readonly id: number; readonly type: 'labExportAll' }
+  | {
+      readonly id: number;
+      readonly type: 'labRestoreAll';
+      readonly payload: { readonly backup: LabBackup; readonly mode: RestoreMode };
     };
 
 export type KbWorkerResponse =

@@ -1,6 +1,7 @@
 import { Routes } from '@angular/router';
 import { ChatShellComponent } from './features/chat/chat-shell.component';
 import { ChatWorkspaceComponent } from './features/chat/chat-workspace.component';
+import { labActiveRunGuard } from './features/lab/lab-active-run.guard';
 
 export const routes: Routes = [
   {
@@ -46,6 +47,40 @@ export const routes: Routes = [
         loadComponent: () =>
           import('./features/knowledge-base/knowledge-base-page.component').then(
             (m) => m.KnowledgeBasePageComponent,
+          ),
+      },
+      {
+        path: 'lab',
+        title: 'Agent Laboratory | BuddhiAI',
+        loadComponent: () =>
+          import('./features/lab/lab-projects-page.component').then(
+            (m) => m.LabProjectsPageComponent,
+          ),
+      },
+      {
+        path: 'lab/agentrxiv',
+        title: 'Local AgentRxiv | BuddhiAI',
+        loadComponent: () =>
+          import('./features/lab/lab-agentrxiv-page.component').then(
+            (m) => m.LabAgentRxivPageComponent,
+          ),
+      },
+      {
+        path: 'lab/new',
+        title: 'New Research | Agent Laboratory | BuddhiAI',
+        canDeactivate: [labActiveRunGuard],
+        loadComponent: () =>
+          import('./features/lab/lab-workspace-page.component').then(
+            (m) => m.LabWorkspacePageComponent,
+          ),
+      },
+      {
+        path: 'lab/project/:id',
+        title: 'Research Lab | BuddhiAI',
+        canDeactivate: [labActiveRunGuard],
+        loadComponent: () =>
+          import('./features/lab/lab-workspace-page.component').then(
+            (m) => m.LabWorkspacePageComponent,
           ),
       },
       {

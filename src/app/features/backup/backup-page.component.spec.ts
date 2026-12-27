@@ -17,6 +17,8 @@ function makePreview(): ParsedBackupPreview {
     availableCategories: {
       chats: true,
       knowledgeBase: true,
+      memory: false,
+      lab: false,
       settings: true,
       usage: false,
     },

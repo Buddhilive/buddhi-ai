@@ -17,6 +17,8 @@ const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
 const HF_MIRROR_URL_KEY = 'hf_mirror_url';
 const OPENALEX_API_KEY_KEY = 'openalex_api_key';
+const PYODIDE_MIRROR_URL_KEY = 'pyodide_mirror_url';
+const LOCAL_COMPUTE_BRIDGE_URL_KEY = 'local_compute_bridge_url';
 const KB_SIMILARITY_THRESHOLD_KEY = 'kb_similarity_threshold';
 const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
 
@@ -76,6 +78,8 @@ export class SettingsService {
   readonly hasHfMirrorUrl = computed(() => this.hfMirrorUrl().trim().length > 0);
   readonly openAlexApiKey = signal<string>('');
   readonly hasOpenAlexApiKey = computed(() => this.openAlexApiKey().trim().length > 0);
+  readonly pyodideMirrorUrl = signal<string>('');
+  readonly localComputeBridgeUrl = signal<string>('');
   readonly kbSimilarityThreshold = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   readonly experimentalGemma4BuiltIn = signal<boolean>(false);
   readonly persona = signal<AgentPersona>(DEFAULT_AGENT_PERSONA);
@@ -102,6 +106,8 @@ export class SettingsService {
         tokenValue,
         mirrorUrlValue,
         openAlexKeyValue,
+        pyodideMirrorValue,
+        localBridgeValue,
         kbThresholdValue,
         gemma4Value,
         personaValue,
@@ -112,6 +118,8 @@ export class SettingsService {
         this.readFromStore<string>(HF_TOKEN_KEY),
         this.readFromStore<string>(HF_MIRROR_URL_KEY),
         this.readFromStore<string>(OPENALEX_API_KEY_KEY),
+        this.readFromStore<string>(PYODIDE_MIRROR_URL_KEY),
+        this.readFromStore<string>(LOCAL_COMPUTE_BRIDGE_URL_KEY),
         this.readFromStore<number>(KB_SIMILARITY_THRESHOLD_KEY),
         this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
         this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
@@ -122,6 +130,8 @@ export class SettingsService {
       this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
       this.hfMirrorUrl.set(typeof mirrorUrlValue === 'string' ? mirrorUrlValue : '');
       this.openAlexApiKey.set(typeof openAlexKeyValue === 'string' ? openAlexKeyValue : '');
+      this.pyodideMirrorUrl.set(typeof pyodideMirrorValue === 'string' ? pyodideMirrorValue : '');
+      this.localComputeBridgeUrl.set(typeof localBridgeValue === 'string' ? localBridgeValue : '');
       this.kbSimilarityThreshold.set(this.normalizeKbThreshold(kbThresholdValue));
       this.experimentalGemma4BuiltIn.set(gemma4Value === true);
       this.persona.set(this.mergePersona(personaValue));
@@ -218,6 +228,59 @@ export class SettingsService {
 
   async clearOpenAlexApiKey(): Promise<void> {
     await this.saveOpenAlexApiKey('');
+  }
+
+  async savePyodideMirrorUrl(url: string): Promise<void> {
+    const normalized = normalizeHfMirrorUrl(url);
+    this.isSaving.set(true);
+    this.error.set(null);
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(PYODIDE_MIRROR_URL_KEY, normalized);
+        } else {
+          await this.deleteFromStore(PYODIDE_MIRROR_URL_KEY);
+        }
+      }
+      this.pyodideMirrorUrl.set(normalized);
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async saveLocalComputeBridgeUrl(url: string): Promise<void> {
+    const trimmed = url.trim();
+    let normalized = '';
+    if (trimmed) {
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new Error('Enter a valid loopback URL (for example, http://127.0.0.1:8765).');
+      }
+      if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+        throw new Error('Local Compute Bridge URL must point to 127.0.0.1 or localhost.');
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Local Compute Bridge URL must use HTTP or HTTPS.');
+      }
+      normalized = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    }
+
+    this.isSaving.set(true);
+    this.error.set(null);
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(LOCAL_COMPUTE_BRIDGE_URL_KEY, normalized);
+        } else {
+          await this.deleteFromStore(LOCAL_COMPUTE_BRIDGE_URL_KEY);
+        }
+      }
+      this.localComputeBridgeUrl.set(normalized);
+    } finally {
+      this.isSaving.set(false);
+    }
   }
 
   async saveKbSimilarityThreshold(threshold: number): Promise<void> {

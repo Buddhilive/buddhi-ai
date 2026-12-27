@@ -16,6 +16,7 @@ import {
   type RestoreSummary,
 } from './backup.types';
 import { ChatDbService } from './chat-db.service';
+import { LabPersistenceService } from './lab/lab-persistence.service';
 import { MemoryService } from './memory/memory.service';
 import { KnowledgeBaseService } from './rag/knowledge-base.service';
 import { SettingsService } from './settings.service';
@@ -39,22 +40,30 @@ export class BackupService {
   private readonly chatStore = inject(ChatStore);
   private readonly knowledgeBase = inject(KnowledgeBaseService);
   private readonly memory = inject(MemoryService);
+  private readonly labPersistence = inject(LabPersistenceService);
   private readonly settings = inject(SettingsService);
   private readonly theme = inject(ThemeService);
   private readonly usageDb = inject(UsageDbService);
   private readonly usageAnalytics = inject(UsageAnalyticsService);
 
   async getLocalSummary(): Promise<LocalBackupSummary> {
-    const [recentChats, readyDocs, usageEvents, memStats] = await Promise.all([
+    const [recentChats, readyDocs, usageEvents, memStats, labPage] = await Promise.all([
       this.chatDb.getRecentChats(1),
       this.knowledgeBase.refreshReadyCount().catch(() => this.knowledgeBase.readyDocumentCount()),
       this.usageDb.listEvents().catch(() => this.usageAnalytics.events()),
       this.memory.refreshStats().catch(() => this.memory.stats()),
+      this.labPersistence.listProjects({ page: 1, pageSize: 1 }).catch(() => ({
+        items: [],
+        totalCount: 0,
+        page: 1,
+        pageSize: 1,
+      })),
     ]);
 
     const chatCount = recentChats.totalCount;
     const docCount = readyDocs;
     const usageCount = usageEvents.length;
+    const labCount = labPage.totalCount;
     const hasMemory =
       memStats.coreBlockCount > 0 ||
       memStats.archivalEntryCount > 0 ||
@@ -68,6 +77,7 @@ export class BackupService {
         memoryCoreBlocks: memStats.coreBlockCount,
         memoryArchivalEntries: memStats.archivalEntryCount,
         memoryRecallMessages: memStats.recallMessageCount,
+        labProjects: labCount,
         hasSettings: true,
         usageEvents: usageCount,
       },
@@ -75,6 +85,7 @@ export class BackupService {
         chats: chatCount > 0,
         knowledgeBase: docCount > 0,
         memory: hasMemory,
+        lab: labCount > 0,
         settings: true,
         usage: usageCount > 0,
       },
@@ -82,7 +93,7 @@ export class BackupService {
   }
 
   async buildBackupArchive(
-    selected: Record<BackupCategory, boolean>,
+    selected: Partial<Record<BackupCategory, boolean>>,
     onProgress?: (percent: number) => void,
   ): Promise<BuddhiBackupV1> {
     const enabledCategories = (Object.keys(selected) as BackupCategory[]).filter(
@@ -118,6 +129,12 @@ export class BackupService {
       bump();
     }
 
+    let lab: BuddhiBackupV1['lab'];
+    if (selected.lab) {
+      lab = await this.labPersistence.exportAllForBackup();
+      bump();
+    }
+
     let settings: BuddhiBackupV1['settings'];
     if (selected.settings) {
       const nonSecretSettings = await this.settings.exportSettings();
@@ -141,13 +158,14 @@ export class BackupService {
       ...(chats !== undefined ? { chats } : {}),
       ...(knowledgeBase !== undefined ? { knowledgeBase } : {}),
       ...(memory !== undefined ? { memory } : {}),
+      ...(lab !== undefined ? { lab } : {}),
       ...(settings !== undefined ? { settings } : {}),
       ...(usage !== undefined ? { usage } : {}),
     };
   }
 
   async downloadBackup(
-    selected: Record<BackupCategory, boolean>,
+    selected: Partial<Record<BackupCategory, boolean>>,
     onProgress?: (percent: number) => void,
   ): Promise<BuddhiBackupV1> {
     const archive = await this.buildBackupArchive(selected, onProgress);
@@ -180,7 +198,7 @@ export class BackupService {
 
   async restoreBackup(
     archive: BuddhiBackupV1,
-    selected: Record<BackupCategory, boolean>,
+    selected: Partial<Record<BackupCategory, boolean>>,
     mode: RestoreMode,
   ): Promise<RestoreSummary> {
     if (selected.knowledgeBase && this.knowledgeBase.isActive()) {
@@ -247,6 +265,24 @@ export class BackupService {
             restoredCount: 0,
             status: 'failed',
             error: err instanceof Error ? err.message : 'Failed to restore MemGPT memory.',
+          });
+        }
+      }
+    }
+
+    if (selected.lab) {
+      if (!archive.lab) {
+        outcomes.push({ category: 'lab', restoredCount: 0, status: 'skipped' });
+      } else {
+        try {
+          const count = await this.labPersistence.restoreFromBackup(archive.lab, mode);
+          outcomes.push({ category: 'lab', restoredCount: count, status: 'restored' });
+        } catch (err) {
+          outcomes.push({
+            category: 'lab',
+            restoredCount: 0,
+            status: 'failed',
+            error: err instanceof Error ? err.message : 'Failed to restore Agent Laboratory data.',
           });
         }
       }

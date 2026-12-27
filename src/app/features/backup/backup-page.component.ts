@@ -45,6 +45,7 @@ const CATEGORY_LABELS: Record<BackupCategory, string> = {
   chats: 'Chats',
   knowledgeBase: 'Knowledge Base',
   memory: 'MemGPT Memory',
+  lab: 'Agent Laboratory & AgentRxiv',
   settings: 'Settings & Theme',
   usage: 'Usage Analytics',
 };
@@ -588,6 +589,7 @@ export class BackupPageComponent implements OnInit {
     chats: true,
     knowledgeBase: true,
     memory: true,
+    lab: true,
     settings: true,
     usage: true,
   });
@@ -613,6 +615,7 @@ export class BackupPageComponent implements OnInit {
     chats: false,
     knowledgeBase: false,
     memory: false,
+    lab: false,
     settings: false,
     usage: false,
   });
@@ -657,6 +660,7 @@ export class BackupPageComponent implements OnInit {
       chats: next,
       knowledgeBase: next,
       memory: next,
+      lab: next,
       settings: next,
       usage: next,
     });

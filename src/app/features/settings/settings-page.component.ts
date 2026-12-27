@@ -4,6 +4,7 @@ import {
   LucideCheck,
   LucideEye,
   LucideEyeOff,
+  LucideFlaskConical,
   LucideKeyRound,
   LucideSearch,
   LucideServer,
@@ -504,6 +505,81 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
             </div>
           </div>
         </section>
+
+        <!-- Agent Laboratory Settings -->
+        <section aria-labelledby="agent-lab-heading">
+          <div lkCard data-testid="agent-lab-settings-card">
+            <div lkCardHeader>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <lk-icon [icon]="FlaskIcon" class="size-4 text-primary" />
+                  <h2 id="agent-lab-heading" lkCardTitle class="text-base">
+                    Agent Laboratory Compute
+                  </h2>
+                </div>
+                <span lkBadge variant="secondary">Pyodide WASM Active</span>
+              </div>
+              <p lkCardDescription>
+                Configure the browser-local Pyodide Python mirror and the optional 127.0.0.1 local
+                compute bridge for future PyTorch/CUDA workloads.
+              </p>
+            </div>
+
+            <div lkCardContent class="space-y-5">
+              <form class="space-y-2.5" (submit)="onPyodideMirrorSubmit($event)">
+                <label lkLabel for="pyodide-mirror-input">Pyodide CDN / Mirror URL (Optional)</label>
+                <input
+                  lkInput
+                  id="pyodide-mirror-input"
+                  type="url"
+                  placeholder="https://cdn.jsdelivr.net/pyodide/v0.27.5/full/"
+                  [value]="pyodideMirrorDraft()"
+                  (input)="pyodideMirrorDraft.set($any($event.target).value)"
+                />
+                @if (labSettingsError(); as labErr) {
+                  <p class="text-xs text-destructive">{{ labErr }}</p>
+                }
+                @if (labSettingsMessage(); as labMsg) {
+                  <p class="flex items-center gap-1.5 text-xs text-primary">
+                    <lk-icon [icon]="CheckIcon" class="size-3.5" />
+                    <span>{{ labMsg }}</span>
+                  </p>
+                }
+                <div class="flex flex-wrap items-center gap-2">
+                  <button lkButton type="submit" variant="outline" size="sm" [disabled]="settings.isSaving()">
+                    Save Pyodide URL
+                  </button>
+                </div>
+              </form>
+
+              <form class="space-y-2.5 border-t border-border pt-4" (submit)="onLocalBridgeSubmit($event)">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <label lkLabel for="local-bridge-input">
+                    Local Compute Bridge URL (127.0.0.1 / localhost)
+                  </label>
+                  <span lkBadge variant="outline" class="text-[11px]">Coming soon</span>
+                </div>
+                <input
+                  lkInput
+                  id="local-bridge-input"
+                  type="url"
+                  placeholder="http://127.0.0.1:8765"
+                  [value]="localBridgeDraft()"
+                  (input)="localBridgeDraft.set($any($event.target).value)"
+                />
+                <p class="text-xs text-muted-foreground">
+                  Provisioned for offloading heavy PyTorch/CUDA training to a local loopback runner
+                  in an upcoming release.
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button lkButton type="submit" variant="outline" size="sm" [disabled]="settings.isSaving()">
+                    Save Bridge URL
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   `,
@@ -518,6 +594,7 @@ export class SettingsPageComponent {
   protected readonly EyeIcon = LucideEye;
   protected readonly EyeOffIcon = LucideEyeOff;
   protected readonly CheckIcon = LucideCheck;
+  protected readonly FlaskIcon = LucideFlaskConical;
   protected readonly TrashIcon = LucideTrash2;
   protected readonly defaultKbThreshold = DEFAULT_KB_SIMILARITY_THRESHOLD;
 
@@ -537,6 +614,10 @@ export class SettingsPageComponent {
   protected readonly openAlexTestOk = signal<boolean>(false);
   protected readonly kbThresholdDraft = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   protected readonly kbThresholdMessage = signal<string | null>(null);
+  protected readonly pyodideMirrorDraft = signal<string>('');
+  protected readonly localBridgeDraft = signal<string>('');
+  protected readonly labSettingsMessage = signal<string | null>(null);
+  protected readonly labSettingsError = signal<string | null>(null);
   protected readonly statusAnnouncement = signal<string>('');
 
   constructor() {
@@ -546,6 +627,8 @@ export class SettingsPageComponent {
         this.mirrorDraft.set(this.settings.hfMirrorUrl());
         this.openAlexKeyDraft.set(this.settings.openAlexApiKey());
         this.kbThresholdDraft.set(this.settings.kbSimilarityThreshold());
+        this.pyodideMirrorDraft.set(this.settings.pyodideMirrorUrl());
+        this.localBridgeDraft.set(this.settings.localComputeBridgeUrl());
       }
     });
   }
@@ -707,5 +790,39 @@ export class SettingsPageComponent {
     const msg = `Knowledge Base similarity threshold reset to ${DEFAULT_KB_SIMILARITY_THRESHOLD.toFixed(2)}.`;
     this.kbThresholdMessage.set(msg);
     this.statusAnnouncement.set(msg);
+  }
+
+  protected async onPyodideMirrorSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    this.labSettingsError.set(null);
+    this.labSettingsMessage.set(null);
+    try {
+      await this.settings.savePyodideMirrorUrl(this.pyodideMirrorDraft());
+      const msg = this.settings.pyodideMirrorUrl()
+        ? 'Pyodide mirror URL saved to IndexedDB.'
+        : 'Pyodide URL reset to default jsDelivr CDN.';
+      this.labSettingsMessage.set(msg);
+      this.statusAnnouncement.set(msg);
+    } catch (err) {
+      this.labSettingsError.set(err instanceof Error ? err.message : 'Invalid Pyodide URL.');
+    }
+  }
+
+  protected async onLocalBridgeSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    this.labSettingsError.set(null);
+    this.labSettingsMessage.set(null);
+    try {
+      await this.settings.saveLocalComputeBridgeUrl(this.localBridgeDraft());
+      const msg = this.settings.localComputeBridgeUrl()
+        ? 'Local Compute Bridge URL saved (will activate when local runner is available).'
+        : 'Local Compute Bridge URL cleared.';
+      this.labSettingsMessage.set(msg);
+      this.statusAnnouncement.set(msg);
+    } catch (err) {
+      this.labSettingsError.set(
+        err instanceof Error ? err.message : 'Invalid Local Compute Bridge URL.',
+      );
+    }
   }
 }

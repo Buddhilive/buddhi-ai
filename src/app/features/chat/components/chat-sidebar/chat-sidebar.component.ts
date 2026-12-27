@@ -3,11 +3,13 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
   LucideArchive,
   LucideBarChart3,
+  LucideBookOpen,
   LucideBrain,
   LucideChevronsUpDown,
   LucideCpu,
   LucideDatabase,
   LucideDownload,
+  LucideFlaskConical,
   LucideHistory,
   LucideMessageCircle,
   LucideMessageSquare,
@@ -182,6 +184,37 @@ import type { ChatThread } from '../../chat.models';
               >
                 <lk-icon [icon]="DatabaseIcon" class="size-4" />
                 <span>Knowledge Base</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem>
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/lab"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                [routerLinkActiveOptions]="{ exact: true }"
+                #labLink="routerLinkActive"
+                [isActive]="labLink.isActive"
+                [attr.aria-current]="labLink.isActive ? 'page' : null"
+                tooltip="Agent Laboratory"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="FlaskIcon" class="size-4" />
+                <span>Agent Lab</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem>
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/lab/agentrxiv"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #rxivLink="routerLinkActive"
+                [isActive]="rxivLink.isActive"
+                [attr.aria-current]="rxivLink.isActive ? 'page' : null"
+                tooltip="Local AgentRxiv"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="BookOpenIcon" class="size-4" />
+                <span>AgentRxiv</span>
               </a>
             </li>
             <li lkSidebarMenuItem>
@@ -411,10 +444,12 @@ export class ChatSidebarComponent {
 
   protected readonly ArchiveIcon = LucideArchive;
   protected readonly BarChart3Icon = LucideBarChart3;
+  protected readonly BookOpenIcon = LucideBookOpen;
   protected readonly BrainIcon = LucideBrain;
   protected readonly ChevronsIcon = LucideChevronsUpDown;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;
+  protected readonly FlaskIcon = LucideFlaskConical;
   protected readonly HistoryIcon = LucideHistory;
   protected readonly PencilIcon = LucidePencil;
   protected readonly PlusIcon = LucidePlus;
