@@ -2,7 +2,7 @@ import { inject, Injectable, signal } from '@angular/core';
 import type { ChatMessage } from '../../features/chat/chat.models';
 import { BuiltInAiEngineService } from '../ai-engines/built-in-ai-engine.service';
 import { LiteRtLmEngineService } from '../ai-engines/litert-lm-engine.service';
-import type { ModelInferenceEngine } from '../ai-engines/ai-engine.types';
+import type { EngineTool, ModelInferenceEngine } from '../ai-engines/ai-engine.types';
 import { SettingsService } from '../settings.service';
 import {
   buildMem0Pass1SystemPrompt,
@@ -10,7 +10,13 @@ import {
   buildMem0Pass2SystemPrompt,
   buildMem0Pass2UserPrompt,
   MEM0_PASS1_RESPONSE_SCHEMA,
+  MEM0_PASS1_TOOL_NAME,
   MEM0_PASS2_RESPONSE_SCHEMA,
+  MEM0_PASS2_TOOL_NAME,
+  type Mem0ExtractionOutput,
+  type Mem0ReconcileOutput,
+  normalizeMem0Pass1Object,
+  normalizeMem0Pass2Object,
   parseMem0Pass1Output,
   parseMem0Pass2Output,
 } from './mem0-prompts';
@@ -107,26 +113,57 @@ export class Mem0ConsolidatorService {
       }
       engineUsed = target.kind;
 
-      // Pass 1: Extract candidate facts + triplets
-      const pass1Res = await target.engine.chat.completion(
+      // Pass 1: Extract candidate facts + triplets (native tool calling primary, JSON fallback)
+      let toolExtracted: Mem0ExtractionOutput | null = null;
+      const extractTool: EngineTool = {
+        name: MEM0_PASS1_TOOL_NAME,
+        description:
+          'Submit extracted durable atomic facts and entity-relation triplets from the conversation.',
+        parameters: MEM0_PASS1_RESPONSE_SCHEMA,
+        execute: (args) => {
+          toolExtracted = normalizeMem0Pass1Object(args);
+          return {
+            status: 'recorded',
+            factsCount: toolExtracted.facts.length,
+            tripletsCount: toolExtracted.triplets.length,
+          };
+        },
+      };
+
+      const pass1UserPrompt = buildMem0Pass1UserPrompt(snippet, input.rollingSummary);
+      const pass1Res = await this.runWithNativeToolFallback(
+        target.engine,
+        {
+          model: target.modelId,
+          rawMode: true,
+          temperature: 0.1,
+          responseSchema: MEM0_PASS1_RESPONSE_SCHEMA,
+          tools: [extractTool],
+          maxToolCalls: 1,
+          messages: [
+            { role: 'system', content: buildMem0Pass1SystemPrompt(true) },
+            { role: 'user', content: pass1UserPrompt },
+          ],
+        },
         {
           model: target.modelId,
           rawMode: true,
           temperature: 0.1,
           responseSchema: MEM0_PASS1_RESPONSE_SCHEMA,
           messages: [
-            { role: 'system', content: buildMem0Pass1SystemPrompt() },
-            { role: 'user', content: buildMem0Pass1UserPrompt(snippet, input.rollingSummary) },
+            { role: 'system', content: buildMem0Pass1SystemPrompt(false) },
+            { role: 'user', content: pass1UserPrompt },
           ],
         },
-        { signal: controller.signal },
+        controller.signal,
       );
 
       if (controller.signal.aborted) {
         return { ...this.emptyResult(input.threadId, started, engineUsed), aborted: true };
       }
 
-      const extracted = parseMem0Pass1Output(pass1Res.choices[0]?.message?.content ?? '');
+      const extracted =
+        toolExtracted ?? parseMem0Pass1Output(pass1Res.choices[0]?.message?.content ?? '');
       if (extracted.facts.length === 0 && extracted.triplets.length === 0) {
         const res = this.emptyResult(input.threadId, started, engineUsed);
         this.lastResult.set(res);
@@ -165,37 +202,63 @@ export class Mem0ConsolidatorService {
         return { ...this.emptyResult(input.threadId, started, engineUsed), aborted: true };
       }
 
-      // Pass 2: Reconcile operations against existing active memory
+      // Pass 2: Reconcile operations against existing active memory (native tool calling primary, JSON fallback)
       this.statusMessage.set('Reconciling updates & conflicts…');
-      const pass2Res = await target.engine.chat.completion(
+      let toolReconciled: Mem0ReconcileOutput | null = null;
+      const reconcileTool: EngineTool = {
+        name: MEM0_PASS2_TOOL_NAME,
+        description:
+          'Submit reconciled ADD/UPDATE/DELETE/NOOP operations for facts and knowledge graph relations.',
+        parameters: MEM0_PASS2_RESPONSE_SCHEMA,
+        execute: (args) => {
+          toolReconciled = normalizeMem0Pass2Object(args, extracted);
+          return {
+            status: 'recorded',
+            factOpsCount: toolReconciled.factOps.length,
+            relationOpsCount: toolReconciled.relationOps.length,
+          };
+        },
+      };
+
+      const pass2UserPrompt = buildMem0Pass2UserPrompt({
+        extracted,
+        existingFacts: existingFactsRes.items as readonly ArchivalMemoryEntry[],
+        existingRelations: existingRelations as readonly Mem0GraphTripletHit[],
+      });
+      const pass2Res = await this.runWithNativeToolFallback(
+        target.engine,
+        {
+          model: target.modelId,
+          rawMode: true,
+          temperature: 0,
+          responseSchema: MEM0_PASS2_RESPONSE_SCHEMA,
+          tools: [reconcileTool],
+          maxToolCalls: 1,
+          messages: [
+            { role: 'system', content: buildMem0Pass2SystemPrompt(true) },
+            { role: 'user', content: pass2UserPrompt },
+          ],
+        },
         {
           model: target.modelId,
           rawMode: true,
           temperature: 0,
           responseSchema: MEM0_PASS2_RESPONSE_SCHEMA,
           messages: [
-            { role: 'system', content: buildMem0Pass2SystemPrompt() },
-            {
-              role: 'user',
-              content: buildMem0Pass2UserPrompt({
-                extracted,
-                existingFacts: existingFactsRes.items as readonly ArchivalMemoryEntry[],
-                existingRelations: existingRelations as readonly Mem0GraphTripletHit[],
-              }),
-            },
+            { role: 'system', content: buildMem0Pass2SystemPrompt(false) },
+            { role: 'user', content: pass2UserPrompt },
           ],
         },
-        { signal: controller.signal },
+        controller.signal,
       );
 
       if (controller.signal.aborted) {
         return { ...this.emptyResult(input.threadId, started, engineUsed), aborted: true };
       }
 
-      const reconciled = parseMem0Pass2Output(
-        pass2Res.choices[0]?.message?.content ?? '',
-        extracted,
-      );
+      const reconciled =
+        toolReconciled ??
+        parseMem0Pass2Output(pass2Res.choices[0]?.message?.content ?? '', extracted);
 
       if (reconciled.factOps.length === 0 && reconciled.relationOps.length === 0) {
         const res = this.emptyResult(input.threadId, started, engineUsed);
@@ -236,6 +299,26 @@ export class Mem0ConsolidatorService {
         this.activeController = null;
         this.isConsolidating.set(false);
       }
+    }
+  }
+
+  private async runWithNativeToolFallback(
+    engine: ModelInferenceEngine,
+    nativeToolRequest: Parameters<ModelInferenceEngine['chat']['completion']>[0],
+    jsonFallbackRequest: Parameters<ModelInferenceEngine['chat']['completion']>[0],
+    signal: AbortSignal,
+  ) {
+    try {
+      return await engine.chat.completion(nativeToolRequest, { signal });
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
+      console.warn(
+        '[Mem0Consolidator] Native tool call failed; retrying with JSON structured output fallback:',
+        err,
+      );
+      return await engine.chat.completion(jsonFallbackRequest, { signal });
     }
   }
 

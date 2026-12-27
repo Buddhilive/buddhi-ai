@@ -32,6 +32,9 @@ export interface Mem0ReconcileOutput {
   readonly relationOps: readonly Mem0RelationOperation[];
 }
 
+export const MEM0_PASS1_TOOL_NAME = 'submit_mem0_extraction';
+export const MEM0_PASS2_TOOL_NAME = 'submit_mem0_reconciliation';
+
 export const MEM0_PASS1_RESPONSE_SCHEMA: Readonly<Record<string, unknown>> = {
   type: 'object',
   properties: {
@@ -106,7 +109,10 @@ export const MEM0_PASS2_RESPONSE_SCHEMA: Readonly<Record<string, unknown>> = {
   required: ['factOps', 'relationOps'],
 };
 
-export function buildMem0Pass1SystemPrompt(): string {
+export function buildMem0Pass1SystemPrompt(useNativeTools = false): string {
+  const outputInstruction = useNativeTools
+    ? `Call the "${MEM0_PASS1_TOOL_NAME}" tool with the extracted facts and triplets (pass empty arrays if nothing durable is found). If tool calling is unavailable, respond ONLY with valid JSON matching {"facts":[...],"triplets":[...]}.`
+    : 'Respond ONLY with valid JSON matching {"facts":[{"text":"...","scope":"user|persona|thread","tags":["..."]}],"triplets":[{"source":"...","sourceType":"person|place|project|tool|preference|concept","relation":"VERB","target":"...","targetType":"...","scope":"user|persona|thread"}]}.\nIf nothing durable is found, return {"facts":[],"triplets":[]}.';
   return [
     'You are a precise long-term memory extractor.',
     'From the conversation snippet, extract ONLY durable, atomic facts and entity-relation triplets.',
@@ -116,8 +122,7 @@ export function buildMem0Pass1SystemPrompt(): string {
     '- "persona": instructions or traits specifically for the assistant.',
     '- "thread": facts relevant only to the current task or session.',
     'Use concise canonical relation verbs in UPPER_SNAKE_CASE (e.g., LIVES_IN, WORKS_AT, PREFERS, USES, OWNS, BUILDING).',
-    'Respond ONLY with valid JSON matching {"facts":[{"text":"...","scope":"user|persona|thread","tags":["..."]}],"triplets":[{"source":"...","sourceType":"person|place|project|tool|preference|concept","relation":"VERB","target":"...","targetType":"...","scope":"user|persona|thread"}]}.',
-    'If nothing durable is found, return {"facts":[],"triplets":[]}.',
+    outputInstruction,
   ].join('\n');
 }
 
@@ -134,7 +139,10 @@ export function buildMem0Pass1UserPrompt(
   return parts.join('\n\n');
 }
 
-export function buildMem0Pass2SystemPrompt(): string {
+export function buildMem0Pass2SystemPrompt(useNativeTools = false): string {
+  const outputInstruction = useNativeTools
+    ? `Call the "${MEM0_PASS2_TOOL_NAME}" tool with the reconciled factOps and relationOps. If tool calling is unavailable, respond ONLY with valid JSON matching {"factOps":[...],"relationOps":[...]}.`
+    : 'Respond ONLY with valid JSON matching {"factOps":[{"op":"ADD|UPDATE|DELETE|NOOP","targetId":null|"id","text":"...","scope":"user|persona|thread","tags":[],"reason":"..."}],"relationOps":[{"op":"ADD|UPDATE|DELETE|NOOP","targetRelationId":null|"id","source":"...","sourceType":"...","relation":"VERB","target":"...","targetType":"...","scope":"user|persona|thread","reason":"..."}]}.';
   return [
     'You are a memory reconciliation engine.',
     'Compare NEW extracted facts and triplets against EXISTING active facts and relations.',
@@ -143,7 +151,7 @@ export function buildMem0Pass2SystemPrompt(): string {
     '- UPDATE: contradicts or refines an existing entry (set targetId or targetRelationId to the old ID).',
     '- DELETE: explicitly invalidated or retracted by the user (set targetId or targetRelationId).',
     '- NOOP: already captured identically or redundantly.',
-    'Respond ONLY with valid JSON matching {"factOps":[{"op":"ADD|UPDATE|DELETE|NOOP","targetId":null|"id","text":"...","scope":"user|persona|thread","tags":[],"reason":"..."}],"relationOps":[{"op":"ADD|UPDATE|DELETE|NOOP","targetRelationId":null|"id","source":"...","sourceType":"...","relation":"VERB","target":"...","targetType":"...","scope":"user|persona|thread","reason":"..."}]}.',
+    outputInstruction,
   ].join('\n');
 }
 
@@ -225,8 +233,9 @@ function normalizeLifecycleOp(value: unknown): Mem0LifecycleEvent {
   return 'NOOP';
 }
 
-export function parseMem0Pass1Output(raw: string): Mem0ExtractionOutput {
-  const obj = safeParseJsonObject(raw);
+export function normalizeMem0Pass1Object(
+  obj: Readonly<Record<string, unknown>> | null,
+): Mem0ExtractionOutput {
   if (!obj) return { facts: [], triplets: [] };
 
   const facts: Mem0ExtractedFact[] = [];
@@ -276,11 +285,14 @@ export function parseMem0Pass1Output(raw: string): Mem0ExtractionOutput {
   return { facts, triplets };
 }
 
-export function parseMem0Pass2Output(
-  raw: string,
+export function parseMem0Pass1Output(raw: string): Mem0ExtractionOutput {
+  return normalizeMem0Pass1Object(safeParseJsonObject(raw));
+}
+
+export function normalizeMem0Pass2Object(
+  obj: Readonly<Record<string, unknown>> | null,
   fallbackExtracted?: Mem0ExtractionOutput,
 ): Mem0ReconcileOutput {
-  const obj = safeParseJsonObject(raw);
   if (!obj) {
     // Fail safely to NOOP on unparseable Pass 2 output so we never corrupt existing memory.
     if (fallbackExtracted && fallbackExtracted.facts.length > 0) {
@@ -346,4 +358,11 @@ export function parseMem0Pass2Output(
   }
 
   return { factOps, relationOps };
+}
+
+export function parseMem0Pass2Output(
+  raw: string,
+  fallbackExtracted?: Mem0ExtractionOutput,
+): Mem0ReconcileOutput {
+  return normalizeMem0Pass2Object(safeParseJsonObject(raw), fallbackExtracted);
 }

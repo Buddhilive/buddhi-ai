@@ -335,23 +335,69 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
         }
 
         if (forcePlain) {
-          executionSession = await api.create({
-            expectedInputs,
-            expectedOutputs: [{ type: 'text', languages: ['en'] }],
-            initialPrompts:
-              systemMessages.length > 0
-                ? [
-                    {
-                      role: 'system',
-                      content: systemMessages
-                        .map((m) => extractTextFromContent(m.content))
-                        .join('\n\n'),
-                    },
-                  ]
-                : undefined,
-            temperature: request.temperature,
-            signal: options?.signal,
-          });
+          const plainInitialPrompts: PromptApiMessage[] | undefined =
+            systemMessages.length > 0
+              ? [
+                  {
+                    role: 'system',
+                    content: systemMessages
+                      .map((m) => extractTextFromContent(m.content))
+                      .join('\n\n'),
+                  },
+                ]
+              : undefined;
+          if (hasTools) {
+            try {
+              const nativeTools: PromptApiToolDefinition[] = (request.tools ?? []).map((t) => ({
+                name: t.name,
+                description: t.description,
+                inputSchema: t.parameters,
+              }));
+              executionSession = await api.create({
+                expectedInputs,
+                expectedOutputs: [{ type: 'text', languages: ['en'] }],
+                initialPrompts: plainInitialPrompts,
+                tools: nativeTools,
+                temperature: request.temperature,
+                signal: options?.signal,
+              });
+              usingNativeTools = true;
+            } catch (toolErr) {
+              if (this.isAbortError(toolErr)) throw toolErr;
+              console.warn(
+                '[BuiltInAiEngine] Native Prompt API tools rejected in rawMode; falling back to prompt-emulated tool-calling.',
+                toolErr,
+              );
+              const toolGuide = (request.tools ?? [])
+                .map(
+                  (t) =>
+                    `Tool "${t.name}": ${t.description}\nInput JSON schema: ${JSON.stringify(t.parameters)}`,
+                )
+                .join('\n\n');
+              const emulatedSystem = `You have access to the following tool(s):\n${toolGuide}\n\nIf you need to call a tool, respond ONLY with:\n<tool_call>{"name":"TOOL_NAME","arguments":{...}}</tool_call>\nOtherwise respond directly.`;
+              const existingSystem = plainInitialPrompts?.[0]?.content;
+              executionSession = await api.create({
+                expectedInputs,
+                expectedOutputs: [{ type: 'text', languages: ['en'] }],
+                initialPrompts: [
+                  {
+                    role: 'system',
+                    content: `${typeof existingSystem === 'string' ? existingSystem : ''}\n\n${emulatedSystem}`.trim(),
+                  },
+                ],
+                temperature: request.temperature,
+                signal: options?.signal,
+              });
+            }
+          } else {
+            executionSession = await api.create({
+              expectedInputs,
+              expectedOutputs: [{ type: 'text', languages: ['en'] }],
+              initialPrompts: plainInitialPrompts,
+              temperature: request.temperature,
+              signal: options?.signal,
+            });
+          }
         } else {
           const adapted = buildBuiltInAiCreateOptions({
             persona: this.settings.persona(),
@@ -391,7 +437,7 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
                     `Tool "${t.name}": ${t.description}\nInput JSON schema: ${JSON.stringify(t.parameters)}`,
                 )
                 .join('\n\n');
-              const emulatedSystem = `You have access to the following tool(s):\n${toolGuide}\n\nIf you need to call a tool, respond ONLY with:\n<tool_call>{"name":"TOOL_NAME","arguments":{...}}</tool_call>\nOtherwise answer the user directly with citations.`;
+              const emulatedSystem = `You have access to the following tool(s):\n${toolGuide}\n\nIf you need to call a tool, respond ONLY with:\n<tool_call>{"name":"TOOL_NAME","arguments":{...}}</tool_call>\nOtherwise answer the user directly.`;
               const existingPrompts = adapted.initialPrompts ?? [];
               const mergedInitialPrompts: PromptApiMessage[] =
                 existingPrompts.length > 0 && existingPrompts[0].role === 'system'
@@ -537,7 +583,7 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
                     error: execErr instanceof Error ? execErr.message : String(execErr),
                   };
                 }
-                nextInput = `Tool "${payload.name}" returned:\n${JSON.stringify(toolOutput)}\n\nNow answer the user's question using these results and include inline author-year citations like (Smith et al., 2023).`;
+                nextInput = `Tool "${payload.name}" returned:\n${JSON.stringify(toolOutput)}\n\nContinue using these tool results to complete your response.`;
                 continue;
               }
             } catch {
@@ -548,7 +594,7 @@ export class BuiltInAiEngineService implements ModelInferenceEngine {
           if (!fullContent && toolRound === 0) {
             fullContent = (
               await executionSession.prompt(
-                'Answer the user question directly using the provided research context and include inline author-year citations when relevant.',
+                'Respond directly to the user request.',
                 { signal: options?.signal },
               )
             )

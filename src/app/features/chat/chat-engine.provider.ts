@@ -656,6 +656,7 @@ export class ChatEngineProvider implements ChatResponseProvider {
 
       let memGptBudget: unknown;
       let memGptMode: 'capable' | 'fallback' | null = null;
+      let memGptNativeTools: readonly EngineTool[] = [];
       const memoryMode = this.settings.memGpt().mode ?? (this.settings.memGpt().enabled ? 'memgpt' : 'off');
       const memGptEnabled = memoryMode !== 'off';
       if (memGptEnabled) {
@@ -672,10 +673,17 @@ export class ChatEngineProvider implements ChatResponseProvider {
             summaryText: request.compactedSummary ?? '',
             ragText: ragSystemText,
             fifoMessages: request.history ?? [],
+            useNativeTools: true,
             onTraceEvent: callbacks.onTraceEvent,
           });
           memGptBudget = memCtx.budget;
           memGptMode = memCtx.mode;
+          if (memoryMode === 'memgpt' && memGptMode === 'capable') {
+            memGptNativeTools = this.memGpt.buildNativeTools({
+              threadId: request.threadId,
+              onTraceEvent: callbacks.onTraceEvent,
+            });
+          }
           const memSystemParts = [memCtx.systemMemorySection, memCtx.retrievedMemoryText].filter(
             Boolean,
           );
@@ -717,12 +725,22 @@ export class ChatEngineProvider implements ChatResponseProvider {
         },
       });
 
+      const combinedTools: readonly EngineTool[] = [
+        ...(searchTools ?? []),
+        ...memGptNativeTools,
+      ];
+      const maxCombinedToolCalls =
+        remainingToolCalls +
+        (memGptNativeTools.length > 0 ? Math.max(1, this.settings.memGpt().maxHeartbeats) : 0);
+
       const completionRequest: OpenAiChatCompletionRequest = {
         model: request.model.id,
         messages,
         stream: true,
         reasoning: { enabled: request.reasoningEnabled },
-        ...(searchTools ? { tools: searchTools, maxToolCalls: remainingToolCalls } : {}),
+        ...(combinedTools.length > 0
+          ? { tools: combinedTools, maxToolCalls: maxCombinedToolCalls }
+          : {}),
       };
 
       emitSpanStart({

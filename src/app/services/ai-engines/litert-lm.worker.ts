@@ -105,9 +105,13 @@ async function resolveModelInput(payload: LiteRtWorkerInitPayload): Promise<Mode
   return resolveLiteRtModelInput(payload);
 }
 
-async function closeConversationSafely(conversation: Conversation | null | undefined): Promise<void> {
+async function closeConversationSafely(
+  conversation: Conversation | AutoToolChat | null | undefined,
+): Promise<void> {
   if (!conversation) return;
-  const closable = conversation as Conversation & { close?: () => Promise<void> | void };
+  const closable = conversation as (Conversation | AutoToolChat) & {
+    close?: () => Promise<void> | void;
+  };
   try {
     if (typeof closable.close === 'function') {
       await closable.close();
@@ -344,7 +348,10 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
         throw new Error('LiteRT-LM engine is not initialized.');
       }
       const req = data.payload;
-      const conversation = await createConfiguredConversation(activeEngine, req);
+      const hasTools = Array.isArray(req.toolDefinitions) && req.toolDefinitions.length > 0;
+      const conversation = hasTools
+        ? await createAutoToolChat(activeEngine, req, id)
+        : await createConfiguredConversation(activeEngine, req);
       try {
         const contentParts = await buildContentParts(req);
         const reply = await conversation.sendMessage({

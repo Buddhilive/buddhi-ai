@@ -213,6 +213,39 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     };
   }
 
+  private prepareWorkerToolDispatch(adaptedRequest: OpenAiChatCompletionRequest): {
+    readonly workerPayload: OpenAiChatCompletionRequest;
+    readonly onToolCall?: (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ) => Promise<unknown>;
+  } {
+    const tools = adaptedRequest.tools ?? [];
+    if (tools.length === 0) {
+      return { workerPayload: adaptedRequest };
+    }
+    const toolMap = new Map(tools.map((t) => [t.name, t]));
+    const workerPayload: OpenAiChatCompletionRequest = {
+      ...adaptedRequest,
+      tools: undefined,
+      toolDefinitions: tools.map(({ name, description, parameters }) => ({
+        name,
+        description,
+        parameters,
+      })),
+    };
+    return {
+      workerPayload,
+      onToolCall: async (name, args) => {
+        const tool = toolMap.get(name);
+        if (!tool) {
+          throw new Error(`Unknown tool "${name}".`);
+        }
+        return await tool.execute(args);
+      },
+    };
+  }
+
   private async runCompletion(
     request: OpenAiChatCompletionRequest,
     options?: EngineCallOptions,
@@ -224,9 +257,12 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     try {
       const adaptedRequest = await this.prepareAdaptedRequest(request, options?.signal);
       if (this.worker) {
+        const { workerPayload, onToolCall } = this.prepareWorkerToolDispatch(adaptedRequest);
         const result = await this.sendWorkerRpc(
-          { id: 0, type: 'complete', payload: adaptedRequest },
+          { id: 0, type: 'complete', payload: workerPayload },
           options?.signal,
+          undefined,
+          onToolCall,
         );
         return result as OpenAiChatCompletionResponse;
       }
@@ -255,33 +291,12 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     try {
       const adaptedRequest = await this.prepareAdaptedRequest(request, options?.signal);
       if (this.worker) {
-        const tools = adaptedRequest.tools ?? [];
-        const toolMap = new Map(tools.map((t) => [t.name, t]));
-        const workerPayload: OpenAiChatCompletionRequest = {
-          ...adaptedRequest,
-          tools: undefined,
-          toolDefinitions:
-            tools.length > 0
-              ? tools.map(({ name, description, parameters }) => ({
-                  name,
-                  description,
-                  parameters,
-                }))
-              : undefined,
-        };
+        const { workerPayload, onToolCall } = this.prepareWorkerToolDispatch(adaptedRequest);
         const result = await this.sendWorkerRpc(
           { id: 0, type: 'completeStream', payload: workerPayload },
           options?.signal,
           options?.onChunk,
-          tools.length > 0
-            ? async (name, args) => {
-                const tool = toolMap.get(name);
-                if (!tool) {
-                  throw new Error(`Unknown tool "${name}".`);
-                }
-                return await tool.execute(args);
-              }
-            : undefined,
+          onToolCall,
         );
         return result as OpenAiChatCompletionResponse;
       }

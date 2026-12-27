@@ -13,6 +13,7 @@ import {
   LucideFileText,
   LucideLayers,
   LucideLoader2,
+  LucideSearch,
   LucideSkipForward,
   LucideWrench,
   LucideXCircle,
@@ -75,6 +76,15 @@ export function statusBadgeClasses(status: ChatTraceStatus): string {
     case 'skipped':
       return 'border-border bg-muted text-muted-foreground';
   }
+}
+
+export function isToolCallSpan(span: ChatTraceSpan): boolean {
+  if (span.kind === 'memory_tool') return true;
+  if (span.kind === 'search') {
+    const mode = (span.input as Readonly<Record<string, unknown>> | null | undefined)?.['mode'];
+    return mode === 'tool';
+  }
+  return false;
 }
 
 export function spanKindLabel(kind: ChatTraceSpanKind): string {
@@ -254,6 +264,18 @@ function buildSpanChildrenMap(spans: readonly ChatTraceSpan[]): Map<string | nul
                       @case ('rag') {
                         <lk-icon [icon]="DatabaseIcon" size="xs" class="text-muted-foreground" />
                       }
+                      @case ('search') {
+                        @if (isToolCallSpan(row.span)) {
+                          <lk-icon
+                            [icon]="WrenchIcon"
+                            size="xs"
+                            class="text-muted-foreground"
+                            data-testid="span-tool-icon"
+                          />
+                        } @else {
+                          <lk-icon [icon]="SearchIcon" size="xs" class="text-muted-foreground" />
+                        }
+                      }
                       @case ('prompt') {
                         <lk-icon [icon]="FileTextIcon" size="xs" class="text-muted-foreground" />
                       }
@@ -264,7 +286,12 @@ function buildSpanChildrenMap(spans: readonly ChatTraceSpan[]): Map<string | nul
                         <lk-icon [icon]="BrainIcon" size="xs" class="text-muted-foreground" />
                       }
                       @case ('memory_tool') {
-                        <lk-icon [icon]="WrenchIcon" size="xs" class="text-muted-foreground" />
+                        <lk-icon
+                          [icon]="WrenchIcon"
+                          size="xs"
+                          class="text-muted-foreground"
+                          data-testid="span-tool-icon"
+                        />
                       }
                       @case ('memory_evict') {
                         <lk-icon [icon]="ArchiveIcon" size="xs" class="text-muted-foreground" />
@@ -339,6 +366,7 @@ export class ChatTraceTreeComponent {
   protected readonly ClockIcon = LucideClock;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;
+  protected readonly SearchIcon = LucideSearch;
   protected readonly FileTextIcon = LucideFileText;
   protected readonly LayersIcon = LucideLayers;
   protected readonly BrainIcon = LucideBrain;
@@ -350,6 +378,7 @@ export class ChatTraceTreeComponent {
   protected readonly statusLabel = statusLabel;
   protected readonly statusBadgeClasses = statusBadgeClasses;
   protected readonly spanKindLabel = spanKindLabel;
+  protected readonly isToolCallSpan = isToolCallSpan;
 
   private readonly visibleNodes = computed<readonly VisibleTreeNode[]>(() => {
     const nodes: VisibleTreeNode[] = [];

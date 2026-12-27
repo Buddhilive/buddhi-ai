@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import { describe, expect, it, vi } from 'vitest';
+import { SettingsService } from '../settings.service';
 import { computeContextBudget, formatCoreMemoryBlockXml, truncateToTokenBudget } from './context-budget';
+import { MemGptOrchestratorService } from './memgpt-orchestrator.service';
+import { MemoryService } from './memory.service';
+import { DEFAULT_MEMGPT_CONFIG } from './memory.types';
 import {
+  buildMemGptNativeInstructions,
   extractSalientFactHeuristic,
+  MEMGPT_NATIVE_TOOL_DEFINITIONS,
   parseMemGptToolCalls,
   resolveMemGptExecutionMode,
 } from './tool-call-adapter';
@@ -76,5 +84,66 @@ describe('tool-call-adapter', () => {
       'I prefer TypeScript strict mode for all projects.',
     );
     expect(extractSalientFactHeuristic('What is 2 + 2?')).toBeNull();
+  });
+
+  it('exposes native tool schemas and concise native instructions', () => {
+    const names = MEMGPT_NATIVE_TOOL_DEFINITIONS.map((t) => t.name);
+    expect(names).toEqual([
+      'core_memory_append',
+      'core_memory_replace',
+      'archival_memory_insert',
+      'archival_memory_search',
+      'recall_memory_search',
+    ]);
+    const instructions = buildMemGptNativeInstructions(true);
+    expect(instructions).toContain('core_memory_append');
+    expect(instructions).toContain('MEMORY PRESSURE WARNING');
+    expect(instructions).not.toContain('<mem_call>');
+  });
+});
+
+describe('MemGptOrchestratorService native tools', () => {
+  it('builds executable native EngineTools that dispatch to MemoryService and emit trace spans', async () => {
+    const insertArchival = vi.fn().mockResolvedValue({ id: 'a1', content: 'Likes Rust' });
+    TestBed.configureTestingModule({
+      providers: [
+        MemGptOrchestratorService,
+        {
+          provide: MemoryService,
+          useValue: {
+            insertArchival,
+            appendCoreBlock: vi.fn(),
+            replaceInCoreBlock: vi.fn(),
+            searchArchival: vi.fn(),
+            searchRecall: vi.fn(),
+          },
+        },
+        {
+          provide: SettingsService,
+          useValue: {
+            memGpt: signal({ ...DEFAULT_MEMGPT_CONFIG, mode: 'memgpt', enabled: true }),
+          },
+        },
+      ],
+    });
+
+    const orchestrator = TestBed.inject(MemGptOrchestratorService);
+    const traceEvents: unknown[] = [];
+    const tools = orchestrator.buildNativeTools({
+      threadId: 'thread-42',
+      onTraceEvent: (ev) => traceEvents.push(ev),
+    });
+
+    const archivalInsert = tools.find((t) => t.name === 'archival_memory_insert');
+    expect(archivalInsert).toBeDefined();
+    const res = await archivalInsert!.execute({ content: 'Likes Rust', tags: ['lang'] });
+
+    expect(insertArchival).toHaveBeenCalledWith('Likes Rust', {
+      threadId: 'thread-42',
+      tags: ['lang'],
+      source: 'agent',
+    });
+    expect(res).toEqual({ ok: true, output: { id: 'a1', content: 'Likes Rust' } });
+    expect(traceEvents.length).toBe(2);
   });
 });

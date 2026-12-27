@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import { nanoid } from 'nanoid';
 import type { ChatMessage, ChatTraceEvent, ChatTraceSpan } from '../../features/chat/chat.models';
+import type { EngineTool } from '../ai-engines/ai-engine.types';
 import { SettingsService } from '../settings.service';
 import { computeContextBudget, formatCoreMemoryBlockXml, truncateToTokenBudget } from './context-budget';
 import { MemoryService } from './memory.service';
@@ -12,9 +13,11 @@ import type {
   MemGptToolResult,
 } from './memory.types';
 import {
+  buildMemGptNativeInstructions,
   buildMemGptProtocolInstructions,
   extractSalientFactHeuristic,
   formatToolResultsObservation,
+  MEMGPT_NATIVE_TOOL_DEFINITIONS,
   parseMemGptToolCalls,
   resolveMemGptExecutionMode,
 } from './tool-call-adapter';
@@ -53,6 +56,7 @@ export class MemGptOrchestratorService {
     readonly summaryText: string;
     readonly ragText: string;
     readonly fifoMessages: readonly ChatMessage[];
+    readonly useNativeTools?: boolean;
     readonly onTraceEvent?: (event: ChatTraceEvent) => void;
   }): Promise<MemGptPreTurnContext> {
     const config = this.settings.memGpt();
@@ -148,9 +152,12 @@ export class MemGptOrchestratorService {
         fifoText,
       });
 
+      const useNativeTools = params.useNativeTools !== false;
       const protocol =
         memoryMode === 'memgpt' && mode === 'capable'
-          ? buildMemGptProtocolInstructions(draftBudget.pressureLevel !== 'ok')
+          ? useNativeTools
+            ? buildMemGptNativeInstructions(draftBudget.pressureLevel !== 'ok')
+            : buildMemGptProtocolInstructions(draftBudget.pressureLevel !== 'ok')
           : '';
       const systemMemorySection = [coreXml, protocol].filter(Boolean).join('\n\n');
       const retrievedMemoryText = truncateToTokenBudget(
@@ -211,6 +218,37 @@ export class MemGptOrchestratorService {
       });
       throw err;
     }
+  }
+
+  /**
+   * Builds native `EngineTool` definitions for MemGPT so capable engines execute memory
+   * operations via native tool calling (AutoToolChat / Prompt API tools), emitting
+   * `memory_tool` trace spans for each invocation.
+   */
+  buildNativeTools(params: {
+    readonly threadId: string;
+    readonly onTraceEvent?: (event: ChatTraceEvent) => void;
+    readonly onToolExecuted?: (tool: MemGptToolCall['tool']) => void;
+  }): readonly EngineTool[] {
+    return MEMGPT_NATIVE_TOOL_DEFINITIONS.map((def) => ({
+      name: def.name,
+      description: def.description,
+      parameters: def.parameters,
+      execute: async (args: Readonly<Record<string, unknown>>) => {
+        const [result] = await this.executeToolCalls({
+          threadId: params.threadId,
+          calls: [{ tool: def.name, args }],
+          onTraceEvent: params.onTraceEvent,
+        });
+        params.onToolExecuted?.(def.name);
+        if (!result) {
+          return { ok: false, error: 'Memory tool returned no result.' };
+        }
+        return result.ok
+          ? { ok: true, output: result.output }
+          : { ok: false, error: result.error ?? 'Memory tool failed.' };
+      },
+    }));
   }
 
   /**

@@ -1,3 +1,4 @@
+import type { EngineToolDefinition } from '../ai-engines/ai-engine.types';
 import type {
   MemGptExecutionMode,
   MemGptToolCall,
@@ -15,9 +16,111 @@ const ALLOWED_TOOLS = new Set<MemGptToolCall['tool']>([
   'send_message',
 ]);
 
+export const MEMGPT_NATIVE_TOOL_DEFINITIONS: readonly (EngineToolDefinition & {
+  readonly name: Exclude<MemGptToolCall['tool'], 'send_message'>;
+})[] = [
+  {
+    name: 'core_memory_append',
+    description: 'Append durable information to a Core Memory block ("human" or "persona").',
+    parameters: {
+      type: 'object',
+      properties: {
+        label: {
+          type: 'string',
+          enum: ['human', 'persona'],
+          description: 'Target core memory block label.',
+        },
+        content: {
+          type: 'string',
+          description: 'Concise text to append to the core memory block.',
+        },
+      },
+      required: ['label', 'content'],
+    },
+  },
+  {
+    name: 'core_memory_replace',
+    description: 'Replace an outdated substring in a Core Memory block ("human" or "persona").',
+    parameters: {
+      type: 'object',
+      properties: {
+        label: {
+          type: 'string',
+          enum: ['human', 'persona'],
+          description: 'Target core memory block label.',
+        },
+        old_content: {
+          type: 'string',
+          description: 'Existing substring to replace.',
+        },
+        new_content: {
+          type: 'string',
+          description: 'Updated replacement text.',
+        },
+      },
+      required: ['label', 'old_content', 'new_content'],
+    },
+  },
+  {
+    name: 'archival_memory_insert',
+    description: 'Store a durable long-term fact or note in Archival Memory.',
+    parameters: {
+      type: 'object',
+      properties: {
+        content: {
+          type: 'string',
+          description: 'Durable fact or note to persist.',
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional categorization tags.',
+        },
+      },
+      required: ['content'],
+    },
+  },
+  {
+    name: 'archival_memory_search',
+    description: 'Search long-term Archival Memory for relevant facts or notes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Search query keywords.',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum number of results to return (default 5).',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'recall_memory_search',
+    description: 'Search earlier conversation messages in Recall Memory for this thread.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Search query keywords.',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum number of messages to return (default 5).',
+        },
+      },
+      required: ['query'],
+    },
+  },
+];
+
 /**
  * Resolves whether the active model should run MemGPT in capable (self-editing +
- * heartbeat loop) mode or deterministic system-managed fallback mode.
+ * tool-calling) mode or deterministic system-managed fallback mode.
  */
 export function resolveMemGptExecutionMode(modelId: string): MemGptExecutionMode {
   const normalized = modelId.toLowerCase();
@@ -30,6 +133,17 @@ export function resolveMemGptExecutionMode(modelId: string): MemGptExecutionMode
     return 'fallback';
   }
   return 'capable';
+}
+
+export function buildMemGptNativeInstructions(pressureWarning: boolean): string {
+  const warningLine = pressureWarning
+    ? '\n[MEMORY PRESSURE WARNING: Context is above 70% capacity. Persist important facts with core_memory_append or archival_memory_insert now.]'
+    : '';
+  return (
+    `You have OS-style virtual memory managed via your memory tools (core_memory_append, core_memory_replace, archival_memory_insert, archival_memory_search, recall_memory_search).\n` +
+    `Call a memory tool only when you need to read or update memory. Otherwise answer the user directly.` +
+    warningLine
+  );
 }
 
 export function buildMemGptProtocolInstructions(pressureWarning: boolean): string {
