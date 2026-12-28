@@ -151,6 +151,29 @@ CREATE TABLE IF NOT EXISTS factory_turn_metrics (
 
 CREATE INDEX IF NOT EXISTS idx_factory_turn_metrics_project_created
   ON factory_turn_metrics (project_id, created_at DESC);
+
+-- 6. External Documentation Semantic Store (SearXNG + Crawl4AI ingested chunks)
+CREATE TABLE IF NOT EXISTS factory_docs (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  url             TEXT NOT NULL,
+  title           TEXT NOT NULL DEFAULT '',
+  chunk_index     INTEGER NOT NULL DEFAULT 0,
+  content         TEXT NOT NULL,
+  token_count     INTEGER NOT NULL DEFAULT 0,
+  embedding       vector(768),
+  fts             tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(title, '') || ' ' || coalesce(content, ''))
+  ) STORED,
+  created_at      BIGINT NOT NULL,
+  UNIQUE (project_id, url, chunk_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_docs_project_url
+  ON factory_docs (project_id, url, chunk_index ASC);
+
+CREATE INDEX IF NOT EXISTS idx_factory_docs_fts
+  ON factory_docs USING gin (fts);
 `;
 
 export const FACTORY_LIST_PROJECTS_SQL = `

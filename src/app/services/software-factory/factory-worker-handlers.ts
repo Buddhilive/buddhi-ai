@@ -20,6 +20,9 @@ import type {
   FactoryCheckpointRecord,
   FactoryComputeMode,
   FactoryDepthGateRequest,
+  FactoryDocChunkInput,
+  FactoryDocRecord,
+  FactoryDocSearchHit,
   FactoryFileRecord,
   FactoryGateContext,
   FactoryPhase,
@@ -794,4 +797,225 @@ export async function handleFactoryUpsertCapabilityEmbeddings(
     }
   });
   return { updatedCount };
+}
+
+function mapDocRow(row: Record<string, unknown>): FactoryDocRecord {
+  return {
+    id: String(row['id']),
+    projectId: String(row['project_id']),
+    url: String(row['url']),
+    title: String(row['title'] ?? ''),
+    chunkIndex: toNumber(row['chunk_index'], 0),
+    content: String(row['content'] ?? ''),
+    tokenCount: toNumber(row['token_count'], 0),
+    createdAt: toNumber(row['created_at'], 0),
+  };
+}
+
+/**
+ * Idempotently replaces documentation chunks for each ingested URL in `factory_docs`.
+ */
+export async function handleFactoryUpsertDocs(
+  db: PGlite,
+  wasm: FactoryWasmKernel | null,
+  params: {
+    readonly projectId: string;
+    readonly chunks: readonly FactoryDocChunkInput[];
+  },
+): Promise<{ readonly upsertedCount: number; readonly urls: readonly string[] }> {
+  if (params.chunks.length === 0) {
+    return { upsertedCount: 0, urls: [] };
+  }
+
+  const now = Date.now();
+  const urls = Array.from(new Set(params.chunks.map((c) => c.url)));
+  let upsertedCount = 0;
+
+  await db.transaction(async (tx) => {
+    for (const url of urls) {
+      await tx.query(`DELETE FROM factory_docs WHERE project_id = $1 AND url = $2`, [
+        params.projectId,
+        url,
+      ]);
+    }
+
+    for (const chunk of params.chunks) {
+      const id = `doc:${params.projectId}:${chunk.url}#${chunk.chunkIndex}`;
+      const tokenCount = wasm
+        ? wasm.countTokens(chunk.content)
+        : Math.max(1, Math.ceil(chunk.content.length / 4));
+      const vecLiteral =
+        chunk.embedding && chunk.embedding.length > 0
+          ? `[${chunk.embedding.join(',')}]`
+          : null;
+
+      await tx.query(
+        `INSERT INTO factory_docs (
+          id, project_id, url, title, chunk_index, content, token_count, embedding, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::vector, $9)
+        ON CONFLICT (project_id, url, chunk_index) DO UPDATE SET
+          title = EXCLUDED.title,
+          content = EXCLUDED.content,
+          token_count = EXCLUDED.token_count,
+          embedding = EXCLUDED.embedding,
+          created_at = EXCLUDED.created_at`,
+        [
+          id,
+          params.projectId,
+          chunk.url,
+          chunk.title,
+          chunk.chunkIndex,
+          chunk.content,
+          tokenCount,
+          vecLiteral,
+          now,
+        ],
+      );
+      upsertedCount++;
+    }
+  });
+
+  return { upsertedCount, urls };
+}
+
+export async function handleFactoryListDocs(
+  db: PGlite,
+  projectId: string,
+  url?: string,
+): Promise<readonly FactoryDocRecord[]> {
+  if (url) {
+    const res = await db.query<Record<string, unknown>>(
+      `SELECT id, project_id, url, title, chunk_index, content, token_count, created_at
+       FROM factory_docs
+       WHERE project_id = $1 AND url = $2
+       ORDER BY chunk_index ASC`,
+      [projectId, url],
+    );
+    return res.rows.map(mapDocRow);
+  }
+  const res = await db.query<Record<string, unknown>>(
+    `SELECT id, project_id, url, title, chunk_index, content, token_count, created_at
+     FROM factory_docs
+     WHERE project_id = $1
+     ORDER BY created_at DESC, url ASC, chunk_index ASC`,
+    [projectId],
+  );
+  return res.rows.map(mapDocRow);
+}
+
+export async function handleFactoryDeleteDocs(
+  db: PGlite,
+  projectId: string,
+  url?: string,
+): Promise<{ readonly deletedCount: number }> {
+  if (url) {
+    const res = await db.query<{ id: string }>(
+      `DELETE FROM factory_docs WHERE project_id = $1 AND url = $2 RETURNING id`,
+      [projectId, url],
+    );
+    return { deletedCount: res.rows.length };
+  }
+  const res = await db.query<{ id: string }>(
+    `DELETE FROM factory_docs WHERE project_id = $1 RETURNING id`,
+    [projectId],
+  );
+  return { deletedCount: res.rows.length };
+}
+
+/**
+ * Hybrid pgvector + FTS Reciprocal Rank Fusion search over `factory_docs`.
+ */
+export async function handleFactorySearchDocsHybrid(
+  db: PGlite,
+  wasm: FactoryWasmKernel,
+  params: {
+    readonly projectId: string;
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly limit?: number;
+  },
+): Promise<readonly FactoryDocSearchHit[]> {
+  const limit = Math.max(1, Math.min(30, Math.floor(params.limit ?? 8)));
+  const trimmed = params.query.trim();
+
+  const ftsRanks: FactoryRankedEntry[] = [];
+  if (trimmed) {
+    const ftsRes = await db.query<{ id: string; rank: number }>(
+      `SELECT id, ts_rank_cd(fts, plainto_tsquery('english', $2)) AS rank
+       FROM factory_docs
+       WHERE project_id = $1 AND fts @@ plainto_tsquery('english', $2)
+       ORDER BY rank DESC, id ASC
+       LIMIT 40`,
+      [params.projectId, trimmed],
+    );
+    ftsRes.rows.forEach((row, idx) => {
+      ftsRanks.push({ id: row.id, rank: idx + 1, score: Number(row.rank) });
+    });
+
+    if (ftsRanks.length === 0) {
+      const pattern = escapeFactoryLikePattern(trimmed);
+      const likeRes = await db.query<{ id: string }>(
+        `SELECT id FROM factory_docs
+         WHERE project_id = $1
+           AND (title ILIKE $2 ESCAPE '\\' OR content ILIKE $2 ESCAPE '\\')
+         ORDER BY chunk_index ASC, id ASC
+         LIMIT 40`,
+        [params.projectId, pattern],
+      );
+      likeRes.rows.forEach((row, idx) => {
+        ftsRanks.push({ id: row.id, rank: idx + 1 });
+      });
+    }
+  }
+
+  const vectorRanks: FactoryRankedEntry[] = [];
+  if (params.queryEmbedding && params.queryEmbedding.length > 0) {
+    const vecLiteral = `[${params.queryEmbedding.join(',')}]`;
+    const vecRes = await db.query<{ id: string; dist: number }>(
+      `SELECT id, (embedding <=> $2::vector) AS dist
+       FROM factory_docs
+       WHERE project_id = $1 AND embedding IS NOT NULL
+       ORDER BY embedding <=> $2::vector ASC, id ASC
+       LIMIT 40`,
+      [params.projectId, vecLiteral],
+    );
+    vecRes.rows.forEach((row, idx) => {
+      vectorRanks.push({ id: row.id, rank: idx + 1, score: 1 - Number(row.dist) });
+    });
+  }
+
+  if (ftsRanks.length === 0 && vectorRanks.length === 0) {
+    return [];
+  }
+
+  const fused = wasm.fuseRrf({
+    vector_ranks: vectorRanks,
+    fts_ranks: ftsRanks,
+    limit,
+  });
+
+  if (fused.length === 0) {
+    return [];
+  }
+
+  const ids = fused.map((f) => f.id);
+  const rowsRes = await db.query<Record<string, unknown>>(
+    `SELECT id, project_id, url, title, chunk_index, content, token_count, created_at
+     FROM factory_docs
+     WHERE project_id = $1 AND id = ANY($2::text[])`,
+    [params.projectId, ids],
+  );
+  const byId = new Map<string, FactoryDocRecord>();
+  for (const row of rowsRes.rows) {
+    const doc = mapDocRow(row);
+    byId.set(doc.id, doc);
+  }
+
+  const hits: FactoryDocSearchHit[] = [];
+  for (const item of fused) {
+    const doc = byId.get(item.id);
+    if (!doc) continue;
+    hits.push({ doc, score: item.score });
+  }
+  return hits;
 }

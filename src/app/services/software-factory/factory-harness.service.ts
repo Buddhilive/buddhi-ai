@@ -8,6 +8,9 @@ import type {
   FactoryCapabilitySeedNode,
   FactoryCapabilitySeedResult,
   FactoryDepthGateRequest,
+  FactoryDocChunkInput,
+  FactoryDocRecord,
+  FactoryDocSearchHit,
   FactoryFileRecord,
   FactoryGateContext,
   FactoryLogDigestRequest,
@@ -192,6 +195,46 @@ export class FactoryHarnessService {
       id: 0,
       type: 'factoryExecuteRlmQuery',
       payload: request,
+    });
+  }
+
+  async upsertDocs(
+    projectId: string,
+    chunks: readonly FactoryDocChunkInput[],
+  ): Promise<{ readonly upsertedCount: number; readonly urls: readonly string[] }> {
+    return this.executeWorkerRpc<{ readonly upsertedCount: number; readonly urls: readonly string[] }>({
+      id: 0,
+      type: 'factoryUpsertDocs',
+      payload: { projectId, chunks },
+    });
+  }
+
+  async listDocs(projectId: string, url?: string): Promise<readonly FactoryDocRecord[]> {
+    return this.executeWorkerRpc<readonly FactoryDocRecord[]>({
+      id: 0,
+      type: 'factoryListDocs',
+      payload: { projectId, url },
+    });
+  }
+
+  async deleteDocs(projectId: string, url?: string): Promise<{ readonly deletedCount: number }> {
+    return this.executeWorkerRpc<{ readonly deletedCount: number }>({
+      id: 0,
+      type: 'factoryDeleteDocs',
+      payload: { projectId, url },
+    });
+  }
+
+  async searchDocsHybrid(params: {
+    readonly projectId: string;
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly limit?: number;
+  }): Promise<readonly FactoryDocSearchHit[]> {
+    return this.executeWorkerRpc<readonly FactoryDocSearchHit[]>({
+      id: 0,
+      type: 'factorySearchDocsHybrid',
+      payload: params,
     });
   }
 

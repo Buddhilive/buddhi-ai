@@ -8,6 +8,7 @@ import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
+  handleFactoryDeleteDocs,
   handleFactoryDeleteFile,
   handleFactoryDeleteProject,
   handleFactoryExecuteRlmQuery,
@@ -16,14 +17,17 @@ import {
   handleFactoryHydrateCapabilities,
   handleFactoryListArtifacts,
   handleFactoryListCheckpoints,
+  handleFactoryListDocs,
   handleFactoryListFiles,
   handleFactoryListProjects,
   handleFactoryListTurnMetrics,
   handleFactoryRecordTurnMetric,
   handleFactorySaveCheckpoint,
   handleFactorySearchAstHybrid,
+  handleFactorySearchDocsHybrid,
   handleFactoryUpsertArtifact,
   handleFactoryUpsertCapabilityEmbeddings,
+  handleFactoryUpsertDocs,
   handleFactoryUpsertFile,
   handleFactoryUpsertProject,
 } from './factory-worker-handlers';
@@ -124,6 +128,18 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
     case 'factoryExecuteRlmQuery': {
       const wasm = await ensureFactoryWasm();
       return handleFactoryExecuteRlmQuery(db, wasm, req.payload);
+    }
+    case 'factoryUpsertDocs': {
+      const wasm = await ensureFactoryWasm().catch(() => null);
+      return handleFactoryUpsertDocs(db, wasm, req.payload);
+    }
+    case 'factoryListDocs':
+      return handleFactoryListDocs(db, req.payload.projectId, req.payload.url);
+    case 'factoryDeleteDocs':
+      return handleFactoryDeleteDocs(db, req.payload.projectId, req.payload.url);
+    case 'factorySearchDocsHybrid': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactorySearchDocsHybrid(db, wasm, req.payload);
     }
   }
 }

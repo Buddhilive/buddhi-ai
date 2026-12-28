@@ -424,6 +424,160 @@ export interface FactoryCapabilitySeedResult {
   readonly alreadySeeded: boolean;
 }
 
+export interface FactoryDocChunkInput {
+  readonly url: string;
+  readonly title: string;
+  readonly chunkIndex: number;
+  readonly content: string;
+  readonly embedding?: readonly number[];
+}
+
+export interface FactoryDocRecord {
+  readonly id: string;
+  readonly projectId: string;
+  readonly url: string;
+  readonly title: string;
+  readonly chunkIndex: number;
+  readonly content: string;
+  readonly tokenCount: number;
+  readonly createdAt: number;
+}
+
+export interface FactoryDocSearchHit {
+  readonly doc: FactoryDocRecord;
+  readonly score: number;
+}
+
+export type SandboxBridgeStatus =
+  | 'unknown'
+  | 'disconnected'
+  | 'reachable_no_sandbox'
+  | 'ready';
+
+export type SandboxServiceState =
+  | 'not_installed'
+  | 'installing'
+  | 'running'
+  | 'starting'
+  | 'stopped'
+  | 'unhealthy'
+  | 'error';
+
+export interface SandboxServiceInfo {
+  readonly id: string;
+  readonly displayName: string;
+  readonly state: SandboxServiceState;
+  readonly proxyPath: string;
+  readonly supportsWebsocket: boolean;
+}
+
+export interface SandboxHealthSummary {
+  readonly status: SandboxBridgeStatus;
+  readonly bridgeUrl: string;
+  readonly dockerConnected: boolean;
+  readonly services: readonly SandboxServiceInfo[];
+  readonly opensandboxReady: boolean;
+  readonly crawl4aiReady: boolean;
+  readonly searxngReady: boolean;
+  readonly checkedAt: number;
+  readonly error?: string;
+}
+
+export interface SandboxSessionInfo {
+  readonly projectId: string;
+  readonly sandboxId: string;
+  readonly image: string;
+  readonly createdAt: number;
+  readonly lastUsedAt: number;
+  readonly execdToken?: string;
+}
+
+export interface SandboxCommandChunk {
+  readonly stream: 'stdout' | 'stderr' | 'status';
+  readonly data: string;
+  readonly timestamp: number;
+}
+
+export interface SandboxCommandOptions {
+  readonly workdir?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly onChunk?: (chunk: SandboxCommandChunk) => void;
+  readonly imageOverride?: string;
+}
+
+export interface SandboxCommandResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly durationMs: number;
+  readonly timedOut?: boolean;
+  readonly sandboxId: string;
+}
+
+export interface SandboxPtyOptions {
+  readonly command?: string;
+  readonly workdir?: string;
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly imageOverride?: string;
+}
+
+export interface SandboxPtySession {
+  readonly sandboxId: string;
+  readonly isOpen: () => boolean;
+  sendInput(data: string): void;
+  resize(cols: number, rows: number): void;
+  onData(listener: (chunk: string) => void): () => void;
+  onClose(listener: (code: number, reason: string) => void): () => void;
+  close(): void;
+}
+
+export interface SandboxSearchResult {
+  readonly title: string;
+  readonly url: string;
+  readonly snippet: string;
+  readonly engine?: string;
+}
+
+export interface SandboxCrawlResult {
+  readonly url: string;
+  readonly title: string;
+  readonly markdown: string;
+  readonly success: boolean;
+  readonly error?: string;
+}
+
+export type FactoryComputeTier = 'tier1_ast' | 'tier1_pyodide' | 'tier2_sandbox';
+
+export type FactoryVerificationStatus = 'verified' | 'ast_only' | 'failed' | 'error';
+
+export interface FactoryVerificationRequest {
+  readonly projectId: string;
+  readonly files: readonly Pick<FactoryFileRecord, 'path' | 'language' | 'content'>[];
+  readonly command?: string;
+  readonly computeMode: FactoryComputeMode;
+  readonly imageOverride?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly onChunk?: (chunk: SandboxCommandChunk) => void;
+}
+
+export interface FactoryVerificationResult {
+  readonly tier: FactoryComputeTier;
+  readonly status: FactoryVerificationStatus;
+  readonly verified: boolean;
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly durationMs: number;
+  readonly syntaxErrorFiles: readonly string[];
+  readonly digest?: FactoryLogDigestResult;
+  readonly fallbackReason?: string;
+  readonly error?: string;
+}
+
 export type FactoryWorkerRequest =
   | { readonly id: number; readonly type: 'factoryPing' }
   | {
@@ -574,6 +728,40 @@ export type FactoryWorkerRequest =
       readonly id: number;
       readonly type: 'factoryExecuteRlmQuery';
       readonly payload: FactoryDepthGateRequest;
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertDocs';
+      readonly payload: {
+        readonly projectId: string;
+        readonly chunks: readonly FactoryDocChunkInput[];
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryListDocs';
+      readonly payload: {
+        readonly projectId: string;
+        readonly url?: string;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryDeleteDocs';
+      readonly payload: {
+        readonly projectId: string;
+        readonly url?: string;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factorySearchDocsHybrid';
+      readonly payload: {
+        readonly projectId: string;
+        readonly query: string;
+        readonly queryEmbedding?: readonly number[];
+        readonly limit?: number;
+      };
     };
 
 export type FactoryWorkerResponse =
