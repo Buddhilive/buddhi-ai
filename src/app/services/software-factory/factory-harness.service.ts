@@ -1,6 +1,21 @@
 import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID } from '@angular/core';
-import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
+import type {
+  FactoryAstIndexResult,
+  FactoryAstSearchHit,
+  FactoryCapabilityHydrationResult,
+  FactoryDepthGateRequest,
+  FactoryFileRecord,
+  FactoryGateContext,
+  FactoryLogDigestRequest,
+  FactoryLogDigestResult,
+  FactoryPackRequest,
+  FactoryPackResult,
+  FactoryRlmExecResult,
+  FactoryTokenizerInfo,
+  FactoryWorkerRequest,
+  FactoryWorkerResponse,
+} from './factory.types';
 
 export interface FactoryWorkerLike {
   postMessage(message: FactoryWorkerRequest, transfer?: Transferable[]): void;
@@ -62,6 +77,96 @@ export class FactoryHarnessService {
     return this.executeWorkerRpc<{ ready: boolean; db: string }>({
       id: 0,
       type: 'factoryPing',
+    });
+  }
+
+  async loadTokenizer(rawJson: string): Promise<FactoryTokenizerInfo> {
+    return this.executeWorkerRpc<FactoryTokenizerInfo>({
+      id: 0,
+      type: 'factoryLoadTokenizer',
+      payload: { rawJson },
+    });
+  }
+
+  async countTokens(text: string): Promise<number> {
+    return this.executeWorkerRpc<number>({
+      id: 0,
+      type: 'factoryCountTokens',
+      payload: { text },
+    });
+  }
+
+  async packContext(request: FactoryPackRequest): Promise<FactoryPackResult> {
+    return this.executeWorkerRpc<FactoryPackResult>({
+      id: 0,
+      type: 'factoryPackContext',
+      payload: request,
+    });
+  }
+
+  async digestLog(request: FactoryLogDigestRequest): Promise<FactoryLogDigestResult> {
+    return this.executeWorkerRpc<FactoryLogDigestResult>({
+      id: 0,
+      type: 'factoryDigestLog',
+      payload: request,
+    });
+  }
+
+  async indexFileAst(
+    projectId: string,
+    file: Pick<FactoryFileRecord, 'path' | 'language' | 'content'>,
+    embeddings?: Readonly<Record<string, readonly number[]>>,
+  ): Promise<FactoryAstIndexResult> {
+    return this.executeWorkerRpc<FactoryAstIndexResult>({
+      id: 0,
+      type: 'factoryIndexFileAst',
+      payload: { projectId, file, embeddings },
+    });
+  }
+
+  async indexProjectAst(
+    projectId: string,
+    files?: readonly Pick<FactoryFileRecord, 'path' | 'language' | 'content'>[],
+    embeddings?: Readonly<Record<string, readonly number[]>>,
+  ): Promise<FactoryAstIndexResult> {
+    return this.executeWorkerRpc<FactoryAstIndexResult>({
+      id: 0,
+      type: 'factoryIndexProjectAst',
+      payload: { projectId, files, embeddings },
+    });
+  }
+
+  async searchAstHybrid(params: {
+    readonly projectId: string;
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly limit?: number;
+  }): Promise<readonly FactoryAstSearchHit[]> {
+    return this.executeWorkerRpc<readonly FactoryAstSearchHit[]>({
+      id: 0,
+      type: 'factorySearchAstHybrid',
+      payload: params,
+    });
+  }
+
+  async hydrateCapabilities(params: {
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly context: FactoryGateContext;
+    readonly tokenBudget?: number;
+  }): Promise<FactoryCapabilityHydrationResult> {
+    return this.executeWorkerRpc<FactoryCapabilityHydrationResult>({
+      id: 0,
+      type: 'factoryHydrateCapabilities',
+      payload: params,
+    });
+  }
+
+  async executeRlmQuery(request: FactoryDepthGateRequest): Promise<FactoryRlmExecResult> {
+    return this.executeWorkerRpc<FactoryRlmExecResult>({
+      id: 0,
+      type: 'factoryExecuteRlmQuery',
+      payload: request,
     });
   }
 

@@ -148,6 +148,259 @@ export interface FactoryZipExportOptions {
   readonly includeMetadata?: boolean;
 }
 
+export interface FactoryTokenizerInfo {
+  readonly mode: 'fallback' | 'bpe' | 'unigram' | string;
+  readonly vocab_size: number;
+  readonly special_tokens: number;
+}
+
+export type FactoryPackBucket =
+  | 'sop'
+  | 'capabilities'
+  | 'episodic'
+  | 'ast_blueprint'
+  | 'working';
+
+export interface FactoryPackItem {
+  readonly id: string;
+  readonly bucket: FactoryPackBucket;
+  readonly content: string;
+  readonly priority?: number;
+  readonly required?: boolean;
+}
+
+export interface FactoryPackRequest {
+  readonly max_tokens?: number;
+  readonly items: readonly FactoryPackItem[];
+  readonly truncation_marker?: string;
+}
+
+export interface FactoryPackedSection {
+  readonly bucket: FactoryPackBucket;
+  readonly content: string;
+  readonly tokens: number;
+  readonly included_ids: readonly string[];
+}
+
+export interface FactoryPackResult {
+  readonly prompt: string;
+  readonly sections: readonly FactoryPackedSection[];
+  readonly total_tokens: number;
+  readonly max_tokens: number;
+  readonly bucket_tokens: Readonly<Record<string, number>>;
+  readonly dropped_ids: readonly string[];
+  readonly truncated_ids: readonly string[];
+}
+
+export interface FactoryRankedEntry {
+  readonly id: string;
+  readonly rank: number;
+  readonly score?: number;
+}
+
+export interface FactorySalienceEntry {
+  readonly id: string;
+  readonly importance: number;
+  readonly last_used_at: number;
+  readonly relevance?: number;
+}
+
+export interface FactoryRrfRequest {
+  readonly k?: number;
+  readonly vector_weight?: number;
+  readonly fts_weight?: number;
+  readonly salience_weight?: number;
+  readonly now_ms?: number;
+  readonly half_life_ms?: number;
+  readonly vector_ranks?: readonly FactoryRankedEntry[];
+  readonly fts_ranks?: readonly FactoryRankedEntry[];
+  readonly salience?: readonly FactorySalienceEntry[];
+  readonly limit?: number;
+}
+
+export interface FactoryRrfScoredItem {
+  readonly id: string;
+  readonly score: number;
+  readonly vector_rank: number | null;
+  readonly fts_rank: number | null;
+  readonly salience_multiplier: number;
+}
+
+export type FactoryPredicateOp = 'eq' | 'neq' | 'in' | 'has';
+
+export interface FactoryCapabilityPredicate {
+  readonly key: string;
+  readonly op: FactoryPredicateOp;
+  readonly value: unknown;
+}
+
+export interface FactoryCapabilityNodeInput {
+  readonly id: string;
+  readonly kind: FactoryCapabilityKind;
+  readonly name: string;
+  readonly token_cost: number;
+  readonly rrf_score: number;
+  readonly preconditions: readonly FactoryCapabilityPredicate[];
+}
+
+export interface FactoryCapabilityEdgeInput {
+  readonly source_id: string;
+  readonly target_id: string;
+  readonly relation: FactoryCapabilityRelation;
+  readonly weight?: number;
+}
+
+export interface FactoryGateContext {
+  readonly phase: FactoryPhase | string;
+  readonly role: FactoryRole | string;
+  readonly language?: string | null;
+  readonly compute_mode: FactoryComputeMode | string;
+  readonly flags?: readonly string[];
+  readonly extra?: Readonly<Record<string, unknown>>;
+}
+
+export interface FactoryCapabilityGateRequest {
+  readonly context: FactoryGateContext;
+  readonly nodes: readonly FactoryCapabilityNodeInput[];
+  readonly edges: readonly FactoryCapabilityEdgeInput[];
+  readonly token_budget?: number;
+}
+
+export interface FactoryCapabilityGateResult {
+  readonly selected_ids: readonly string[];
+  readonly hydrated_dependency_ids: readonly string[];
+  readonly pruned_by_precondition: readonly string[];
+  readonly pruned_by_conflict: readonly string[];
+  readonly pruned_by_budget: readonly string[];
+  readonly total_tokens: number;
+  readonly token_budget: number;
+}
+
+export type FactoryRlmQuery =
+  | {
+      readonly kind: 'find_symbol';
+      readonly pattern: string;
+      readonly file_path?: string;
+      readonly symbol_kind?: FactoryAstSymbolKind;
+      readonly limit?: number;
+    }
+  | {
+      readonly kind: 'get_edges';
+      readonly symbol_id: string;
+      readonly relation?: FactoryAstRelation;
+      readonly limit?: number;
+    }
+  | {
+      readonly kind: 'read_file_slice';
+      readonly file_path: string;
+      readonly start_line: number;
+      readonly end_line: number;
+    }
+  | {
+      readonly kind: 'read_only_sql';
+      readonly sql: string;
+      readonly limit?: number;
+    };
+
+export interface FactoryDepthGateRequest {
+  readonly current_depth: number;
+  readonly project_id: string;
+  readonly query: FactoryRlmQuery;
+}
+
+export interface FactoryValidatedSqlPlan {
+  readonly allowed: boolean;
+  readonly next_depth: number;
+  readonly max_output_tokens: number;
+  readonly sql: string | null;
+  readonly params: readonly unknown[];
+  readonly reason: string | null;
+}
+
+export interface FactoryRlmCappedOutput {
+  readonly content: string;
+  readonly tokens: number;
+  readonly truncated: boolean;
+}
+
+export interface FactoryRlmExecResult {
+  readonly allowed: boolean;
+  readonly nextDepth: number;
+  readonly content: string;
+  readonly tokens: number;
+  readonly truncated: boolean;
+  readonly rowCount: number;
+  readonly reason: string | null;
+}
+
+export interface FactoryLogDigestRequest {
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly max_tokens?: number;
+}
+
+export interface FactoryLogDigestResult {
+  readonly digest: string;
+  readonly tokens: number;
+  readonly file_pointers: readonly string[];
+  readonly error_line_count: number;
+  readonly truncated: boolean;
+}
+
+export interface FactoryAstSymbolRecord {
+  readonly id: string;
+  readonly projectId: string;
+  readonly filePath: string;
+  readonly symbolName: string;
+  readonly symbolKind: FactoryAstSymbolKind;
+  readonly signature: string;
+  readonly startLine: number;
+  readonly endLine: number;
+}
+
+export interface FactoryAstEdgeRecord {
+  readonly projectId: string;
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly relation: FactoryAstRelation;
+}
+
+export interface FactoryAstIndexResult {
+  readonly projectId: string;
+  readonly filesIndexed: number;
+  readonly symbolCount: number;
+  readonly edgeCount: number;
+  readonly syntaxErrorFiles: readonly string[];
+  readonly durationMs: number;
+}
+
+export interface FactoryAstSearchHit {
+  readonly symbol: FactoryAstSymbolRecord;
+  readonly score: number;
+  readonly edges: readonly FactoryAstEdgeRecord[];
+}
+
+export interface FactoryCapabilityHydratedNode {
+  readonly id: string;
+  readonly kind: FactoryCapabilityKind;
+  readonly name: string;
+  readonly description: string;
+  readonly payload: Record<string, unknown>;
+  readonly tokenCost: number;
+  readonly score: number;
+  readonly hydratedViaDependency: boolean;
+}
+
+export interface FactoryCapabilityHydrationResult {
+  readonly nodes: readonly FactoryCapabilityHydratedNode[];
+  readonly totalTokens: number;
+  readonly tokenBudget: number;
+  readonly prunedByPrecondition: readonly string[];
+  readonly prunedByConflict: readonly string[];
+  readonly prunedByBudget: readonly string[];
+  readonly durationMs: number;
+}
+
 export type FactoryWorkerRequest =
   | { readonly id: number; readonly type: 'factoryPing' }
   | {
@@ -219,6 +472,69 @@ export type FactoryWorkerRequest =
       readonly id: number;
       readonly type: 'factoryListTurnMetrics';
       readonly payload: { readonly projectId: string; readonly limit?: number };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryLoadTokenizer';
+      readonly payload: { readonly rawJson: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryCountTokens';
+      readonly payload: { readonly text: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryPackContext';
+      readonly payload: FactoryPackRequest;
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryDigestLog';
+      readonly payload: FactoryLogDigestRequest;
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryIndexFileAst';
+      readonly payload: {
+        readonly projectId: string;
+        readonly file: Pick<FactoryFileRecord, 'path' | 'language' | 'content'>;
+        readonly embeddings?: Readonly<Record<string, readonly number[]>>;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryIndexProjectAst';
+      readonly payload: {
+        readonly projectId: string;
+        readonly files?: readonly Pick<FactoryFileRecord, 'path' | 'language' | 'content'>[];
+        readonly embeddings?: Readonly<Record<string, readonly number[]>>;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factorySearchAstHybrid';
+      readonly payload: {
+        readonly projectId: string;
+        readonly query: string;
+        readonly queryEmbedding?: readonly number[];
+        readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryHydrateCapabilities';
+      readonly payload: {
+        readonly query: string;
+        readonly queryEmbedding?: readonly number[];
+        readonly context: FactoryGateContext;
+        readonly tokenBudget?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryExecuteRlmQuery';
+      readonly payload: FactoryDepthGateRequest;
     };
 
 export type FactoryWorkerResponse =

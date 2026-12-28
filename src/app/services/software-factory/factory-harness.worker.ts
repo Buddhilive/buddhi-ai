@@ -2,13 +2,17 @@
 
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
+import { indexProjectFilesAst } from './factory-ast-indexer';
 import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
+import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
   handleFactoryDeleteFile,
   handleFactoryDeleteProject,
+  handleFactoryExecuteRlmQuery,
   handleFactoryGetLatestCheckpoint,
   handleFactoryGetProject,
+  handleFactoryHydrateCapabilities,
   handleFactoryListArtifacts,
   handleFactoryListCheckpoints,
   handleFactoryListFiles,
@@ -16,6 +20,7 @@ import {
   handleFactoryListTurnMetrics,
   handleFactoryRecordTurnMetric,
   handleFactorySaveCheckpoint,
+  handleFactorySearchAstHybrid,
   handleFactoryUpsertArtifact,
   handleFactoryUpsertFile,
   handleFactoryUpsertProject,
@@ -72,6 +77,44 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
       return handleFactoryRecordTurnMetric(db, req.payload.metric);
     case 'factoryListTurnMetrics':
       return handleFactoryListTurnMetrics(db, req.payload.projectId, req.payload.limit);
+    case 'factoryLoadTokenizer': {
+      const wasm = await ensureFactoryWasm();
+      return wasm.loadTokenizerJson(req.payload.rawJson);
+    }
+    case 'factoryCountTokens': {
+      const wasm = await ensureFactoryWasm();
+      return wasm.countTokens(req.payload.text);
+    }
+    case 'factoryPackContext': {
+      const wasm = await ensureFactoryWasm();
+      return wasm.packContext(req.payload);
+    }
+    case 'factoryDigestLog': {
+      const wasm = await ensureFactoryWasm();
+      return wasm.digestLog(req.payload);
+    }
+    case 'factoryIndexFileAst':
+      return indexProjectFilesAst(db, req.payload.projectId, [req.payload.file], {
+        embeddings: req.payload.embeddings,
+      });
+    case 'factoryIndexProjectAst': {
+      const files = req.payload.files ?? (await handleFactoryListFiles(db, req.payload.projectId));
+      return indexProjectFilesAst(db, req.payload.projectId, files, {
+        embeddings: req.payload.embeddings,
+      });
+    }
+    case 'factorySearchAstHybrid': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactorySearchAstHybrid(db, wasm, req.payload);
+    }
+    case 'factoryHydrateCapabilities': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactoryHydrateCapabilities(db, wasm, req.payload);
+    }
+    case 'factoryExecuteRlmQuery': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactoryExecuteRlmQuery(db, wasm, req.payload);
+    }
   }
 }
 

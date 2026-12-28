@@ -1,17 +1,34 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { escapeFactoryLikePattern, FACTORY_LIST_PROJECTS_SQL } from './factory-db.sql';
+import type { FactoryWasmKernel } from './factory-wasm-bridge';
 import type {
   FactoryArtifactKind,
   FactoryArtifactRecord,
+  FactoryAstEdgeRecord,
+  FactoryAstRelation,
+  FactoryAstSearchHit,
   FactoryAstStatus,
+  FactoryAstSymbolKind,
+  FactoryAstSymbolRecord,
+  FactoryCapabilityEdgeInput,
+  FactoryCapabilityHydratedNode,
+  FactoryCapabilityHydrationResult,
+  FactoryCapabilityKind,
+  FactoryCapabilityNodeInput,
+  FactoryCapabilityPredicate,
+  FactoryCapabilityRelation,
   FactoryCheckpointRecord,
   FactoryComputeMode,
+  FactoryDepthGateRequest,
   FactoryFileRecord,
+  FactoryGateContext,
   FactoryPhase,
   FactoryPreset,
   FactoryProject,
   FactoryProjectPage,
   FactoryProjectStatus,
+  FactoryRankedEntry,
+  FactoryRlmExecResult,
   FactoryRole,
   FactoryTurnTelemetry,
 } from './factory.types';
@@ -368,4 +385,383 @@ export async function handleFactoryListTurnMetrics(
     [projectId, safeLimit],
   );
   return res.rows.map(mapTurnMetricRow);
+}
+
+function mapAstSymbolRow(row: Record<string, unknown>): FactoryAstSymbolRecord {
+  return {
+    id: String(row['id']),
+    projectId: String(row['project_id']),
+    filePath: String(row['file_path']),
+    symbolName: String(row['symbol_name']),
+    symbolKind: String(row['symbol_kind'] ?? 'function') as FactoryAstSymbolKind,
+    signature: String(row['signature'] ?? ''),
+    startLine: toNumber(row['start_line'], 1),
+    endLine: toNumber(row['end_line'], 1),
+  };
+}
+
+function mapAstEdgeRow(row: Record<string, unknown>): FactoryAstEdgeRecord {
+  return {
+    projectId: String(row['project_id']),
+    sourceId: String(row['source_id']),
+    targetId: String(row['target_id']),
+    relation: String(row['relation'] ?? 'CALLS') as FactoryAstRelation,
+  };
+}
+
+function parsePreconditions(raw: unknown): FactoryCapabilityPredicate[] {
+  let arr: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return arr.filter(
+    (item): item is FactoryCapabilityPredicate =>
+      Boolean(item && typeof item === 'object' && 'key' in item && 'op' in item && 'value' in item),
+  );
+}
+
+/**
+ * Hybrid AST symbol search combining PGlite FTS + optional pgvector cosine similarity
+ * fused via Rust WASM RRF, plus 1-hop `ast_edges` hydration.
+ */
+export async function handleFactorySearchAstHybrid(
+  db: PGlite,
+  wasm: FactoryWasmKernel,
+  params: {
+    readonly projectId: string;
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly limit?: number;
+  },
+): Promise<readonly FactoryAstSearchHit[]> {
+  const limit = Math.max(1, Math.min(50, Math.floor(params.limit ?? 15)));
+  const candidateLimit = Math.max(limit * 3, 30);
+  const trimmed = params.query.trim();
+
+  const ftsRanks: FactoryRankedEntry[] = [];
+  if (trimmed) {
+    const ftsRes = await db.query<{ id: string; rank: number }>(
+      `SELECT id, ts_rank_cd(fts, plainto_tsquery('english', $2)) AS rank
+       FROM ast_symbols
+       WHERE project_id = $1 AND fts @@ plainto_tsquery('english', $2)
+       ORDER BY rank DESC, id ASC
+       LIMIT $3`,
+      [params.projectId, trimmed, candidateLimit],
+    );
+    ftsRes.rows.forEach((row, idx) => {
+      ftsRanks.push({ id: row.id, rank: idx + 1, score: Number(row.rank) });
+    });
+
+    // Substring fallback when plainto_tsquery misses camelCase/snake_case identifiers
+    if (ftsRanks.length === 0) {
+      const pattern = escapeFactoryLikePattern(trimmed);
+      const likeRes = await db.query<{ id: string }>(
+        `SELECT id FROM ast_symbols
+         WHERE project_id = $1 AND (symbol_name ILIKE $2 ESCAPE '\\' OR signature ILIKE $2 ESCAPE '\\')
+         ORDER BY file_path ASC, start_line ASC
+         LIMIT $3`,
+        [params.projectId, pattern, candidateLimit],
+      );
+      likeRes.rows.forEach((row, idx) => {
+        ftsRanks.push({ id: row.id, rank: idx + 1 });
+      });
+    }
+  }
+
+  const vectorRanks: FactoryRankedEntry[] = [];
+  if (params.queryEmbedding && params.queryEmbedding.length > 0) {
+    const vecLiteral = `[${params.queryEmbedding.join(',')}]`;
+    const vecRes = await db.query<{ id: string; dist: number }>(
+      `SELECT id, (embedding <=> $2::vector) AS dist
+       FROM ast_symbols
+       WHERE project_id = $1 AND embedding IS NOT NULL
+       ORDER BY embedding <=> $2::vector ASC, id ASC
+       LIMIT $3`,
+      [params.projectId, vecLiteral, candidateLimit],
+    );
+    vecRes.rows.forEach((row, idx) => {
+      vectorRanks.push({ id: row.id, rank: idx + 1, score: 1 - Number(row.dist) });
+    });
+  }
+
+  if (ftsRanks.length === 0 && vectorRanks.length === 0) {
+    return [];
+  }
+
+  const fused = wasm.fuseRrf({
+    vector_ranks: vectorRanks,
+    fts_ranks: ftsRanks,
+    limit,
+  });
+  if (fused.length === 0) return [];
+
+  const ids = fused.map((f) => f.id);
+  const symRes = await db.query<Record<string, unknown>>(
+    `SELECT id, project_id, file_path, symbol_name, symbol_kind, signature, start_line, end_line
+     FROM ast_symbols
+     WHERE project_id = $1 AND id = ANY($2::text[])`,
+    [params.projectId, ids],
+  );
+  const symMap = new Map<string, FactoryAstSymbolRecord>();
+  for (const row of symRes.rows) {
+    const mapped = mapAstSymbolRow(row);
+    symMap.set(mapped.id, mapped);
+  }
+
+  const edgeRes = await db.query<Record<string, unknown>>(
+    `SELECT project_id, source_id, target_id, relation
+     FROM ast_edges
+     WHERE project_id = $1 AND (source_id = ANY($2::text[]) OR target_id = ANY($2::text[]))`,
+    [params.projectId, ids],
+  );
+  const edgesBySym = new Map<string, FactoryAstEdgeRecord[]>();
+  for (const row of edgeRes.rows) {
+    const edge = mapAstEdgeRow(row);
+    if (symMap.has(edge.sourceId)) {
+      const list = edgesBySym.get(edge.sourceId) ?? [];
+      list.push(edge);
+      edgesBySym.set(edge.sourceId, list);
+    }
+    if (symMap.has(edge.targetId)) {
+      const list = edgesBySym.get(edge.targetId) ?? [];
+      list.push(edge);
+      edgesBySym.set(edge.targetId, list);
+    }
+  }
+
+  const hits: FactoryAstSearchHit[] = [];
+  for (const item of fused) {
+    const symbol = symMap.get(item.id);
+    if (!symbol) continue;
+    hits.push({
+      symbol,
+      score: item.score,
+      edges: edgesBySym.get(item.id) ?? [],
+    });
+  }
+  return hits;
+}
+
+/**
+ * Hybrid RRF + precondition gating + 1-hop `cap_edges` capability hydration under <= 800 tokens.
+ */
+export async function handleFactoryHydrateCapabilities(
+  db: PGlite,
+  wasm: FactoryWasmKernel,
+  params: {
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly context: FactoryGateContext;
+    readonly tokenBudget?: number;
+  },
+): Promise<FactoryCapabilityHydrationResult> {
+  const startMs = performance.now();
+  const trimmed = params.query.trim();
+
+  const allNodesRes = await db.query<Record<string, unknown>>(
+    `SELECT id, kind, name, description, payload_json, preconditions, token_cost FROM cap_nodes`,
+  );
+  if (allNodesRes.rows.length === 0) {
+    return {
+      nodes: [],
+      totalTokens: 0,
+      tokenBudget: Math.min(params.tokenBudget ?? 800, 800),
+      prunedByPrecondition: [],
+      prunedByConflict: [],
+      prunedByBudget: [],
+      durationMs: Math.round((performance.now() - startMs) * 100) / 100,
+    };
+  }
+
+  const ftsRanks: FactoryRankedEntry[] = [];
+  if (trimmed) {
+    const ftsRes = await db.query<{ id: string; rank: number }>(
+      `SELECT id, ts_rank_cd(fts, plainto_tsquery('english', $1)) AS rank
+       FROM cap_nodes
+       WHERE fts @@ plainto_tsquery('english', $1)
+       ORDER BY rank DESC, id ASC
+       LIMIT 60`,
+      [trimmed],
+    );
+    ftsRes.rows.forEach((row, idx) => {
+      ftsRanks.push({ id: row.id, rank: idx + 1, score: Number(row.rank) });
+    });
+
+    if (ftsRanks.length === 0) {
+      const pattern = escapeFactoryLikePattern(trimmed);
+      const likeRes = await db.query<{ id: string }>(
+        `SELECT id FROM cap_nodes
+         WHERE name ILIKE $1 ESCAPE '\\' OR description ILIKE $1 ESCAPE '\\'
+         ORDER BY id ASC
+         LIMIT 60`,
+        [pattern],
+      );
+      likeRes.rows.forEach((row, idx) => {
+        ftsRanks.push({ id: row.id, rank: idx + 1 });
+      });
+    }
+  }
+
+  const vectorRanks: FactoryRankedEntry[] = [];
+  if (params.queryEmbedding && params.queryEmbedding.length > 0) {
+    const vecLiteral = `[${params.queryEmbedding.join(',')}]`;
+    const vecRes = await db.query<{ id: string; dist: number }>(
+      `SELECT id, (embedding <=> $1::vector) AS dist
+       FROM cap_nodes
+       WHERE embedding IS NOT NULL
+       ORDER BY embedding <=> $1::vector ASC, id ASC
+       LIMIT 60`,
+      [vecLiteral],
+    );
+    vecRes.rows.forEach((row, idx) => {
+      vectorRanks.push({ id: row.id, rank: idx + 1, score: 1 - Number(row.dist) });
+    });
+  }
+
+  const scoreMap = new Map<string, number>();
+  if (ftsRanks.length > 0 || vectorRanks.length > 0) {
+    const fused = wasm.fuseRrf({
+      vector_ranks: vectorRanks,
+      fts_ranks: ftsRanks,
+    });
+    for (const item of fused) {
+      scoreMap.set(item.id, item.score);
+    }
+  }
+
+  const rowMap = new Map<string, Record<string, unknown>>();
+  const gateNodes: FactoryCapabilityNodeInput[] = [];
+  for (const row of allNodesRes.rows) {
+    const id = String(row['id']);
+    rowMap.set(id, row);
+    gateNodes.push({
+      id,
+      kind: String(row['kind'] ?? 'tool') as FactoryCapabilityKind,
+      name: String(row['name'] ?? ''),
+      token_cost: toNumber(row['token_cost'], 100),
+      rrf_score: scoreMap.get(id) ?? 0.001,
+      preconditions: parsePreconditions(row['preconditions']),
+    });
+  }
+
+  const edgesRes = await db.query<Record<string, unknown>>(
+    `SELECT source_id, target_id, relation, weight FROM cap_edges`,
+  );
+  const gateEdges: FactoryCapabilityEdgeInput[] = edgesRes.rows.map((row) => ({
+    source_id: String(row['source_id']),
+    target_id: String(row['target_id']),
+    relation: String(row['relation'] ?? 'REQUIRES') as FactoryCapabilityRelation,
+    weight: toNumber(row['weight'], 1),
+  }));
+
+  const gateResult = wasm.gateCapabilities({
+    context: params.context,
+    nodes: gateNodes,
+    edges: gateEdges,
+    token_budget: params.tokenBudget,
+  });
+
+  const depSet = new Set(gateResult.hydrated_dependency_ids);
+  const nodes: FactoryCapabilityHydratedNode[] = [];
+  for (const id of gateResult.selected_ids) {
+    const row = rowMap.get(id);
+    if (!row) continue;
+    nodes.push({
+      id,
+      kind: String(row['kind'] ?? 'tool') as FactoryCapabilityKind,
+      name: String(row['name'] ?? ''),
+      description: String(row['description'] ?? ''),
+      payload: parseJsonObject(row['payload_json']),
+      tokenCost: toNumber(row['token_cost'], 100),
+      score: scoreMap.get(id) ?? 0.001,
+      hydratedViaDependency: depSet.has(id),
+    });
+  }
+
+  return {
+    nodes,
+    totalTokens: gateResult.total_tokens,
+    tokenBudget: gateResult.token_budget,
+    prunedByPrecondition: gateResult.pruned_by_precondition,
+    prunedByConflict: gateResult.pruned_by_conflict,
+    prunedByBudget: gateResult.pruned_by_budget,
+    durationMs: Math.round((performance.now() - startMs) * 100) / 100,
+  };
+}
+
+/**
+ * Executes a depth-bounded (`depth <= 1`) RLM inspection query validated by Rust WASM `depth_gate`
+ * and caps the serialized result to `<= 600` tokens.
+ */
+export async function handleFactoryExecuteRlmQuery(
+  db: PGlite,
+  wasm: FactoryWasmKernel,
+  request: FactoryDepthGateRequest,
+): Promise<FactoryRlmExecResult> {
+  const plan = wasm.validateRlmQuery(request);
+  if (!plan.allowed || !plan.sql) {
+    return {
+      allowed: false,
+      nextDepth: plan.next_depth,
+      content: '',
+      tokens: 0,
+      truncated: false,
+      rowCount: 0,
+      reason: plan.reason ?? 'RLM query denied by depth_gate.',
+    };
+  }
+
+  if (request.query.kind === 'read_file_slice') {
+    const [projectId, filePath, startLineRaw, endLineRaw] = plan.params;
+    const res = await db.query<{ path: string; language: string; content: string }>(plan.sql, [
+      projectId,
+      filePath,
+    ]);
+    if (res.rows.length === 0) {
+      return {
+        allowed: true,
+        nextDepth: plan.next_depth,
+        content: '',
+        tokens: 0,
+        truncated: false,
+        rowCount: 0,
+        reason: null,
+      };
+    }
+    const startLine = Math.max(1, Number(startLineRaw ?? 1));
+    const endLine = Math.max(startLine, Number(endLineRaw ?? startLine));
+    const lines = res.rows[0].content.split(/\r?\n/);
+    const slice = lines
+      .slice(startLine - 1, endLine)
+      .map((line, idx) => `${startLine + idx}: ${line}`)
+      .join('\n');
+    const capped = wasm.capRlmOutput(slice, plan.max_output_tokens);
+    return {
+      allowed: true,
+      nextDepth: plan.next_depth,
+      content: capped.content,
+      tokens: capped.tokens,
+      truncated: capped.truncated,
+      rowCount: 1,
+      reason: null,
+    };
+  }
+
+  const res = await db.query<Record<string, unknown>>(plan.sql, [...plan.params]);
+  const serialized = JSON.stringify(res.rows, null, 2);
+  const capped = wasm.capRlmOutput(serialized, plan.max_output_tokens);
+  return {
+    allowed: true,
+    nextDepth: plan.next_depth,
+    content: capped.content,
+    tokens: capped.tokens,
+    truncated: capped.truncated,
+    rowCount: res.rows.length,
+    reason: null,
+  };
 }

@@ -37,6 +37,16 @@
                 "glob": "vector.tar.gz",
                 "input": "node_modules/@electric-sql/pglite-pgvector/dist",
                 "output": "."
+              },
+              {
+                "glob": "web-tree-sitter.wasm",
+                "input": "node_modules/web-tree-sitter",
+                "output": "assets/grammars"
+              },
+              {
+                "glob": "tree-sitter-{typescript,tsx,javascript,python,css}.wasm",
+                "input": "node_modules/@vscode/tree-sitter-wasm/wasm",
+                "output": "assets/grammars"
               }
             ],
             "styles": ["src/styles.css"],

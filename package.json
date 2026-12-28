@@ -6,6 +6,7 @@
     "dev": "ng serve --port 3000",
     "start": "ng serve",
     "sync:version": "node scripts/sync-version.mjs",
+    "build:wasm": "wasm-pack build wasm/factory-core --target web --release --out-dir ../../public/assets/wasm/factory_core --out-name factory_core",
     "prebuild": "pnpm run sync:version",
     "build": "ng build",
     "watch": "ng build --watch --configuration development",
@@ -31,6 +32,7 @@
     "@fontsource/source-serif-4": "^5.3.2",
     "@litert-lm/core": "^0.20.1",
     "@lucide/angular": "^1.89.0",
+    "@vscode/tree-sitter-wasm": "^0.3.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "edgeparse-wasm": "^0.2.5",
@@ -42,7 +44,8 @@
     "shiki": "^4.6.0",
     "tailwind-merge": "^3.7.3",
     "three": "^0.188.0",
-    "tslib": "^2.3.0"
+    "tslib": "^2.3.0",
+    "web-tree-sitter": "^0.27.3"
   },
   "devDependencies": {
     "@angular/build": "^22.3.0",
