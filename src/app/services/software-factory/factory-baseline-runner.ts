@@ -145,6 +145,12 @@ export async function runFlatFifoBaselineArm(params: {
   readonly turnTimeoutMs?: number;
   readonly maxWebGpuRecoveries?: number;
   readonly maxTurns?: number;
+  readonly onProgress?: (info: {
+    readonly turn: number;
+    readonly maxTurns: number;
+    readonly filesWritten: number;
+    readonly streamedChars: number;
+  }) => void;
 }): Promise<BaselineArmRunResult> {
   const { arm, project, task, llm, harness, persistence } = params;
   const maxTurns = Math.max(
@@ -180,11 +186,19 @@ export async function runFlatFifoBaselineArm(params: {
   let decodeMs = 0;
   let webgpuRecoveries = 0;
   let unrecoveredWebgpuCrashes = 0;
+  let consecutiveInvalidTurns = 0;
 
   for (let turn = 0; turn < maxTurns; turn++) {
     if (params.signal?.aborted) {
       throw new DOMException('Baseline benchmark run aborted.', 'AbortError');
     }
+
+    params.onProgress?.({
+      turn: turn + 1,
+      maxTurns,
+      filesWritten: writtenFiles.size,
+      streamedChars: 0,
+    });
 
     let systemPrompt: string;
     if (arm === 'B1') {
@@ -264,6 +278,7 @@ export async function runFlatFifoBaselineArm(params: {
           : null;
 
       try {
+        let streamedChars = 0;
         const res = await llm.complete(
           {
             model: project.modelId,
@@ -271,7 +286,18 @@ export async function runFlatFifoBaselineArm(params: {
             temperature: 0.2,
             messages: fullMessages,
           },
-          { signal: turnController.signal },
+          {
+            signal: turnController.signal,
+            onChunk: (chunk) => {
+              streamedChars += chunk.length;
+              params.onProgress?.({
+                turn: turn + 1,
+                maxTurns,
+                filesWritten: writtenFiles.size,
+                streamedChars,
+              });
+            },
+          },
         );
         responseText = res.choices[0]?.message?.content ?? '';
         const elapsed = Math.max(1, Math.round(performance.now() - started));
@@ -336,6 +362,10 @@ export async function runFlatFifoBaselineArm(params: {
 
     const action = parseBaselineAction(responseText);
     if (!action) {
+      consecutiveInvalidTurns += 1;
+      if (consecutiveInvalidTurns >= 3) {
+        break;
+      }
       history.push({
         role: 'user',
         content:
@@ -343,6 +373,8 @@ export async function runFlatFifoBaselineArm(params: {
       });
       continue;
     }
+
+    consecutiveInvalidTurns = 0;
 
     if (action.action === 'done') {
       break;

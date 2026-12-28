@@ -4,7 +4,7 @@ import {
   LucideActivity,
   LucideCheckCircle2,
   LucideCopy,
-  LucideDownload,
+  LucideEye,
   LucideFileCode2,
   LucideFileText,
   LucideHistory,
@@ -28,12 +28,13 @@ import {
   type SandboxCommandChunk,
 } from '../../../services/software-factory/factory.types';
 import { LkToastService } from '../../../services/toast.service';
+import { FactoryLivePreviewComponent } from './factory-live-preview.component';
 
-export type FactoryWorkbenchTab = 'files' | 'console' | 'artifacts' | 'telemetry';
+export type FactoryWorkbenchTab = 'preview' | 'files' | 'console' | 'artifacts' | 'telemetry';
 
 @Component({
   selector: 'app-factory-workbench',
-  imports: [LkBadge, LkButton, LkIcon],
+  imports: [LkBadge, LkButton, LkIcon, FactoryLivePreviewComponent],
   host: {
     class: 'flex h-full min-h-0 flex-col bg-background',
   },
@@ -74,23 +75,29 @@ export type FactoryWorkbenchTab = 'files' | 'console' | 'artifacts' | 'telemetry
         }
       </div>
 
-      <button
-        lkButton
-        type="button"
-        variant="outline"
-        size="sm"
-        class="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-        [disabled]="files().length === 0"
-        (click)="exportZip.emit()"
-      >
-        <lk-icon [icon]="DownloadIcon" size="xs" />
-        <span class="hidden sm:inline">Export .zip</span>
-      </button>
+      @if (activeTab() !== 'preview') {
+        <button
+          lkButton
+          type="button"
+          variant="outline"
+          size="sm"
+          class="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+          [disabled]="files().length === 0"
+          (click)="tabChange.emit('preview')"
+        >
+          <lk-icon [icon]="EyeIcon" size="xs" />
+          <span class="hidden sm:inline">Live Preview</span>
+        </button>
+      }
     </div>
 
     <!-- Tab Panels -->
     <div class="min-h-0 flex-1 overflow-hidden">
       @switch (activeTab()) {
+        @case ('preview') {
+          <app-factory-live-preview [files]="files()" [projectTitle]="projectTitle()" />
+        }
+
         @case ('files') {
           <div class="flex h-full min-h-0 flex-col sm:flex-row">
             <!-- VFS File Tree -->
@@ -412,7 +419,8 @@ export class FactoryWorkbenchComponent {
   private readonly sanitizer = inject(DomSanitizer);
   private readonly toast = inject(LkToastService);
 
-  readonly activeTab = input<FactoryWorkbenchTab>('files');
+  readonly activeTab = input<FactoryWorkbenchTab>('preview');
+  readonly projectTitle = input<string>('');
   readonly files = input<readonly FactoryFileRecord[]>([]);
   readonly consoleLogs = input<readonly SandboxCommandChunk[]>([]);
   readonly streamingText = input<string>('');
@@ -424,18 +432,18 @@ export class FactoryWorkbenchComponent {
 
   readonly tabChange = output<FactoryWorkbenchTab>();
   readonly deleteFile = output<string>();
-  readonly exportZip = output<void>();
 
   protected readonly ActivityIcon = LucideActivity;
   protected readonly CheckCircleIcon = LucideCheckCircle2;
   protected readonly CopyIcon = LucideCopy;
-  protected readonly DownloadIcon = LucideDownload;
+  protected readonly EyeIcon = LucideEye;
   protected readonly FileCodeIcon = LucideFileCode2;
   protected readonly HistoryIcon = LucideHistory;
   protected readonly TrashIcon = LucideTrash2;
   protected readonly XCircleIcon = LucideXCircle;
 
   protected readonly tabs = [
+    { id: 'preview' as const, label: 'Preview', icon: LucideEye },
     { id: 'files' as const, label: 'Files', icon: LucideFileCode2 },
     { id: 'console' as const, label: 'Console', icon: LucideTerminal },
     { id: 'artifacts' as const, label: 'Artifacts', icon: LucideFileText },

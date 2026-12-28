@@ -182,7 +182,7 @@ describe('Phase 5 Software Factory UI Components', () => {
   });
 
   describe('FactoryWorkbenchComponent', () => {
-    it('displays VFS files, switches tabs, and emits exportZip', () => {
+    it('displays VFS files, offers Live Preview instead of raw zip download, and renders sandboxed iframe', () => {
       TestBed.configureTestingModule({
         imports: [FactoryWorkbenchComponent],
       });
@@ -191,6 +191,16 @@ describe('Phase 5 Software Factory UI Components', () => {
       const files: FactoryFileRecord[] = [
         {
           id: 'f1',
+          projectId: 'p1',
+          path: 'index.html',
+          language: 'html',
+          content: '<!doctype html><html><body><h1>Live App</h1></body></html>',
+          astStatus: 'valid',
+          verified: true,
+          updatedAt: Date.now(),
+        },
+        {
+          id: 'f2',
           projectId: 'p1',
           path: 'src/index.ts',
           language: 'typescript',
@@ -205,17 +215,27 @@ describe('Phase 5 Software Factory UI Components', () => {
       fixture.detectChanges();
 
       const text = fixture.nativeElement.textContent as string;
-      expect(text).toContain('src/index.ts');
+      expect(text).toContain('index.html');
       expect(text).toContain('AST: valid');
       expect(text).toContain('Verified');
+      expect(text).not.toContain('Export .zip');
 
-      const exportSpy = vi.fn();
-      fixture.componentInstance.exportZip.subscribe(exportSpy);
-      const exportBtn = Array.from(
+      const tabSpy = vi.fn();
+      fixture.componentInstance.tabChange.subscribe(tabSpy);
+      const previewBtn = Array.from(
         fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
-      ).find((b) => b.textContent?.includes('Export .zip'));
-      exportBtn!.click();
-      expect(exportSpy).toHaveBeenCalledTimes(1);
+      ).find((b) => b.textContent?.includes('Live Preview'));
+      expect(previewBtn).toBeTruthy();
+      previewBtn!.click();
+      expect(tabSpy).toHaveBeenCalledWith('preview');
+
+      // Switch to preview tab and verify sandboxed iframe renders with srcdoc
+      fixture.componentRef.setInput('activeTab', 'preview');
+      fixture.detectChanges();
+      const iframe = fixture.nativeElement.querySelector('iframe') as HTMLIFrameElement | null;
+      expect(iframe).toBeTruthy();
+      expect(iframe!.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-modals');
+      expect(iframe!.srcdoc).toContain('<h1>Live App</h1>');
     });
   });
 

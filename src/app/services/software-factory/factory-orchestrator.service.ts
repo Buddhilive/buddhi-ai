@@ -168,6 +168,7 @@ export class FactoryOrchestratorService {
       }
       await this.liteRt.initialize(modelId, signal, {
         maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW,
+        textOnly: true,
       });
     },
     complete: async (request, options) => {
@@ -189,6 +190,7 @@ export class FactoryOrchestratorService {
     recycleModel: async (modelId: string, signal?: AbortSignal) => {
       await this.liteRt.recycleEngine(modelId, signal, {
         maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW,
+        textOnly: true,
       });
     },
   };

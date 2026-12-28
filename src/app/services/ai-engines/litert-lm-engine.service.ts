@@ -131,7 +131,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   async initialize(
     modelId: string,
     signal?: AbortSignal,
-    options?: { readonly maxNumTokens?: number },
+    options?: { readonly maxNumTokens?: number; readonly textOnly?: boolean },
   ): Promise<void> {
     if (!this.isBrowser) {
       throw this.reportError(
@@ -166,7 +166,9 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         this.worker = worker;
         this.usingWorker.set(true);
         this.attachWorkerListeners(worker);
-        const modalities = definition.modalityCapabilities?.modalities ?? [];
+        const modalities = options?.textOnly
+          ? []
+          : (definition.modalityCapabilities?.modalities ?? []);
         const initPayload: LiteRtWorkerInitPayload = {
           modelId,
           cacheName: MODEL_CACHE_NAME,
@@ -216,7 +218,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   async recycleEngine(
     modelId?: string,
     signal?: AbortSignal,
-    options?: { readonly maxNumTokens?: number },
+    options?: { readonly maxNumTokens?: number; readonly textOnly?: boolean },
   ): Promise<void> {
     const targetModelId = modelId ?? this.activeModelId();
     await this.destroy();

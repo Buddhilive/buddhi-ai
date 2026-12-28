@@ -32,10 +32,7 @@ import { LkBadge, type BadgeVariant } from '../../components/ui/badge';
 import { LkButton } from '../../components/ui/button';
 import { LkIcon } from '../../components/ui/icon/icon';
 import { FactoryOrchestratorService } from '../../services/software-factory/factory-orchestrator.service';
-import {
-  FactoryPersistenceService,
-  triggerFactoryZipDownload,
-} from '../../services/software-factory/factory-persistence.service';
+import { FactoryPersistenceService } from '../../services/software-factory/factory-persistence.service';
 import {
   type FactoryBlueprintDag,
   type FactoryCheckpointRecord,
@@ -238,6 +235,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
           >
             <app-factory-workbench
               [activeTab]="activeTab()"
+              [projectTitle]="project()?.title ?? ''"
               [files]="files()"
               [consoleLogs]="isThisActiveProject() ? orchestrator.consoleLogs() : []"
               [streamingText]="isThisActiveProject() ? orchestrator.streamingText() : ''"
@@ -248,7 +246,6 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [checkpoints]="checkpoints()"
               (tabChange)="activeTab.set($event)"
               (deleteFile)="deleteFile($event)"
-              (exportZip)="exportZip()"
             />
           </aside>
         }
@@ -304,7 +301,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected readonly isCheckingSandbox = signal<boolean>(false);
 
   protected readonly workbenchOpen = signal<boolean>(true);
-  protected readonly activeTab = signal<FactoryWorkbenchTab>('files');
+  protected readonly activeTab = signal<FactoryWorkbenchTab>('preview');
   protected readonly selectedRole = signal<FactoryRole>('product_manager');
   protected readonly planGateExpanded = signal<boolean>(true);
   protected readonly leaveDialogOpen = signal<boolean>(false);
@@ -381,6 +378,11 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
 
         if (ev.kind === 'plan_gate_waiting' || ev.kind === 'guardrail_pause') {
           this.planGateExpanded.set(true);
+        }
+
+        if (ev.kind === 'project_completed') {
+          this.workbenchOpen.set(true);
+          this.activeTab.set('preview');
         }
 
         if (
@@ -541,7 +543,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
         this.activeTab.set('console');
         break;
       case 'release_dock':
-        this.activeTab.set('files');
+        this.activeTab.set('preview');
         break;
     }
   }
@@ -560,20 +562,6 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     if (!proj) return;
     await this.persistence.deleteFile(proj.id, path);
     this.files.set(await this.persistence.listFiles(proj.id));
-  }
-
-  protected async exportZip(): Promise<void> {
-    const proj = this.project();
-    if (!proj) return;
-    try {
-      const { filename, bytes } = await this.persistence.exportProjectZip(proj.id, {
-        includeMetadata: true,
-      });
-      triggerFactoryZipDownload(bytes, filename);
-      this.toast.success(`Exported ${filename}.`);
-    } catch (err) {
-      this.toast.error(err instanceof Error ? err.message : 'Failed to export project ZIP.');
-    }
   }
 
   protected statusLabel(status: FactoryProjectStatus): string {

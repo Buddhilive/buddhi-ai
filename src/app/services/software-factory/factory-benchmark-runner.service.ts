@@ -263,15 +263,28 @@ export class FactoryBenchmarkRunnerService {
   private readonly defaultLlmAdapter: FactoryLlmAdapter = {
     ensureModelReady: async (modelId, signal) => {
       if (this.liteRt.activeModelId() === modelId && this.liteRt.status() === 'ready') return;
-      await this.liteRt.initialize(modelId, signal, { maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW });
+      await this.liteRt.initialize(modelId, signal, {
+        maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW,
+        textOnly: true,
+      });
     },
     complete: async (request, options) =>
-      this.liteRt.chat.completion(request, { signal: options?.signal }),
+      this.liteRt.chat.completionStream(request, {
+        signal: options?.signal,
+        onChunk: (chunk) => {
+          if (chunk.delta.content) {
+            options?.onChunk?.(chunk.delta.content);
+          }
+        },
+      }),
     flushConversation: async (signal) => {
       await this.liteRt.flushConversation(signal);
     },
     recycleModel: async (modelId, signal) => {
-      await this.liteRt.recycleEngine(modelId, signal, { maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW });
+      await this.liteRt.recycleEngine(modelId, signal, {
+        maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW,
+        textOnly: true,
+      });
     },
   };
 
@@ -488,21 +501,35 @@ export class FactoryBenchmarkRunnerService {
           signal,
           turnTimeoutMs: run.config.turnTimeoutMs,
           maxWebGpuRecoveries: 2,
+          onProgress: ({ turn, maxTurns, filesWritten, streamedChars }) => {
+            this.statusMessage.set(
+              `[${arm}] ${task.title} · Turn ${turn}/${maxTurns} · ${filesWritten} file(s) · ${streamedChars} chars`,
+            );
+          },
         });
         webgpuRecoveries += baseOutcome.webgpuRecoveries;
         unrecoveredWebgpuCrashes += baseOutcome.unrecoveredWebgpuCrashes;
       } else {
-        await this.orchestrator.startProject(projectId, {
-          autoApprovePlanGate: true,
-          rlmEnabled: arm === 'FULL',
-          enablePrefixCache: run.config.enablePrefixCache,
-          turnTimeoutMs: run.config.turnTimeoutMs,
-          maxWebGpuRecoveries: 2,
-          signal,
-          onWebGpuRecovery: () => {
-            webgpuRecoveries += 1;
-          },
+        const sub = this.orchestrator.events$.subscribe((ev) => {
+          if (ev.projectId === projectId) {
+            this.statusMessage.set(`[${arm}] ${task.title} · ${ev.phase}: ${ev.message}`);
+          }
         });
+        try {
+          await this.orchestrator.startProject(projectId, {
+            autoApprovePlanGate: true,
+            rlmEnabled: arm === 'FULL',
+            enablePrefixCache: run.config.enablePrefixCache,
+            turnTimeoutMs: run.config.turnTimeoutMs,
+            maxWebGpuRecoveries: 2,
+            signal,
+            onWebGpuRecovery: () => {
+              webgpuRecoveries += 1;
+            },
+          });
+        } finally {
+          sub.unsubscribe();
+        }
       }
     } catch (err) {
       if (isAbortError(err) || signal.aborted) {
@@ -515,6 +542,7 @@ export class FactoryBenchmarkRunnerService {
     }
 
     // Evaluate generated project against deterministic bundled oracle tests
+    this.statusMessage.set(`[${arm}] ${task.title} · Running deterministic oracle tests…`);
     const generatedFiles = await this.persistence.listFiles(projectId);
     const oracleCheck = await this.evaluateWithOracleAndBoundedQa({
       project,
