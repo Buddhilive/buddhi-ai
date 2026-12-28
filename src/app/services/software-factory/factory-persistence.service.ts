@@ -8,8 +8,12 @@ import type {
   FactoryBenchmarkRunRecord,
   FactoryCheckpointRecord,
   FactoryFileRecord,
+  FactoryMessageRecord,
   FactoryProject,
   FactoryProjectPage,
+  FactoryRole,
+  FactoryTaskRecord,
+  FactoryTaskStatus,
   FactoryTurnTelemetry,
   FactoryZipExportOptions,
 } from './factory.types';
@@ -302,6 +306,75 @@ export class FactoryPersistenceService {
       id: 0,
       type: 'factoryListBenchmarkResults',
       payload: { runId },
+    });
+  }
+
+  async upsertTask(task: FactoryTaskRecord): Promise<FactoryTaskRecord> {
+    if (!this.isBrowser) return task;
+    return this.harness.executeWorkerRpc<FactoryTaskRecord>({
+      id: 0,
+      type: 'factoryUpsertTask',
+      payload: { task },
+    });
+  }
+
+  async upsertTasks(tasks: readonly FactoryTaskRecord[]): Promise<readonly FactoryTaskRecord[]> {
+    if (!this.isBrowser) return tasks;
+    return this.harness.executeWorkerRpc<readonly FactoryTaskRecord[]>({
+      id: 0,
+      type: 'factoryUpsertTasks',
+      payload: { tasks },
+    });
+  }
+
+  async listTasks(projectId: string): Promise<readonly FactoryTaskRecord[]> {
+    if (!this.isBrowser) return [];
+    return this.harness.executeWorkerRpc<readonly FactoryTaskRecord[]>({
+      id: 0,
+      type: 'factoryListTasks',
+      payload: { projectId },
+    });
+  }
+
+  async updateTaskStatus(params: {
+    readonly id: string;
+    readonly status: FactoryTaskStatus;
+    readonly assigneeRole?: FactoryRole;
+    readonly lastAgentNote?: string;
+    readonly qaAttempts?: number;
+  }): Promise<FactoryTaskRecord | null> {
+    if (!this.isBrowser) return null;
+    return this.harness.executeWorkerRpc<FactoryTaskRecord | null>({
+      id: 0,
+      type: 'factoryUpdateTaskStatus',
+      payload: params,
+    });
+  }
+
+  async deleteTask(id: string): Promise<boolean> {
+    if (!this.isBrowser) return false;
+    return this.harness.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryDeleteTask',
+      payload: { id },
+    });
+  }
+
+  async appendMessage(message: FactoryMessageRecord): Promise<FactoryMessageRecord> {
+    if (!this.isBrowser) return message;
+    return this.harness.executeWorkerRpc<FactoryMessageRecord>({
+      id: 0,
+      type: 'factoryAppendMessage',
+      payload: { message },
+    });
+  }
+
+  async listMessages(projectId: string, limit = 100): Promise<readonly FactoryMessageRecord[]> {
+    if (!this.isBrowser) return [];
+    return this.harness.executeWorkerRpc<readonly FactoryMessageRecord[]>({
+      id: 0,
+      type: 'factoryListMessages',
+      payload: { projectId, limit },
     });
   }
 }

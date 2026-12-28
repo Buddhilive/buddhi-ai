@@ -1,6 +1,7 @@
 import type { FactoryFileRecord } from './factory.types';
 
 export type FactoryPreviewMode =
+  | 'nextjs-app'
   | 'html-app'
   | 'svg'
   | 'module-sandbox'
@@ -22,6 +23,13 @@ export interface FactoryPreviewConsoleMessage {
 }
 
 export const FACTORY_PREVIEW_MESSAGE_TYPE = 'buddhi-factory-preview-console';
+
+const NEXTJS_ENTRY_PRIORITY = [
+  'src/app/page.tsx',
+  'src/app/page.jsx',
+  'app/page.tsx',
+  'app/page.jsx',
+];
 
 const HTML_ENTRY_PRIORITY = [
   'index.html',
@@ -800,6 +808,174 @@ function buildModuleSandboxSrcdoc(
 </html>`;
 }
 
+function buildNextJsAppSrcdoc(
+  entryFile: FactoryFileRecord,
+  files: readonly FactoryFileRecord[],
+): string {
+  const vfsPayload: Record<string, string> = {};
+  const cssParts: string[] = [];
+
+  for (const f of files) {
+    const norm = normalizePreviewPath(f.path);
+    if (norm.endsWith('.css')) {
+      // Strip @tailwind directives since Tailwind Play CDN handles utilities
+      cssParts.push(f.content.replace(/@tailwind\s+[^;]+;/g, ''));
+    } else if (/\.(?:tsx?|jsx?|mjs|json)$/i.test(norm)) {
+      vfsPayload[norm] = f.content;
+    }
+  }
+
+  const entryNorm = normalizePreviewPath(entryFile.path);
+  const safeVfsJson = JSON.stringify(vfsPayload).replaceAll('</script>', '<\\/script>');
+  const safeCss = cssParts.join('\n').replaceAll('</style>', '<\\/style>');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Next.js 16 Live Preview</title>
+  <script src="https://cdn.tailwindcss.com"><\/script>
+  <script crossorigin src="https://unpkg.com/react@19/umd/react.production.min.js"><\/script>
+  <script crossorigin src="https://unpkg.com/react-dom@19/umd/react-dom.production.min.js"><\/script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"><\/script>
+  <style>${safeCss}</style>
+  <script>
+    (function () {
+      const TYPE = ${JSON.stringify(FACTORY_PREVIEW_MESSAGE_TYPE)};
+      const send = (level, args) => {
+        try {
+          const message = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+          parent.postMessage({ type: TYPE, level, message, timestamp: Date.now() }, '*');
+        } catch {}
+      };
+      for (const level of ['log', 'info', 'warn', 'error']) {
+        const orig = console[level].bind(console);
+        console[level] = (...args) => { orig(...args); send(level, args); };
+      }
+      window.addEventListener('error', (e) => send('error', [e.message || 'Runtime error']));
+      window.addEventListener('unhandledrejection', (e) => send('error', [String(e.reason || 'Unhandled rejection')]));
+    })();
+  <\/script>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased">
+  <div id="__next">
+    <div style="padding:24px;font-family:system-ui;color:#64748b;font-size:13px;">Booting Next.js 16 browser preview…</div>
+  </div>
+  <script>
+    (function () {
+      const VFS = ${safeVfsJson};
+      const ENTRY = ${JSON.stringify(entryNorm)};
+      const moduleCache = new Map();
+
+      function resolvePath(fromPath, spec) {
+        if (spec.startsWith('@/')) return 'src/' + spec.slice(2);
+        if (!spec.startsWith('.')) return null;
+        const base = fromPath.includes('/') ? fromPath.split('/').slice(0, -1) : [];
+        for (const part of spec.split('/')) {
+          if (!part || part === '.') continue;
+          if (part === '..') base.pop();
+          else base.push(part);
+        }
+        return base.join('/');
+      }
+
+      function findFile(base) {
+        if (VFS[base] !== undefined) return base;
+        for (const ext of ['.tsx', '.ts', '.jsx', '.js', '.json']) {
+          if (VFS[base + ext] !== undefined) return base + ext;
+        }
+        for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
+          if (VFS[base + '/index' + ext] !== undefined) return base + '/index' + ext;
+        }
+        return null;
+      }
+
+      function loadModule(path) {
+        if (moduleCache.has(path)) return moduleCache.get(path).exports;
+        const source = VFS[path];
+        if (source === undefined) throw new Error('Module not found in VFS: ' + path);
+
+        if (path.endsWith('.json')) {
+          const parsed = JSON.parse(source);
+          moduleCache.set(path, { exports: parsed });
+          return parsed;
+        }
+
+        const mod = { exports: {} };
+        moduleCache.set(path, mod);
+
+        const transformed = Babel.transform(source, {
+          filename: path,
+          presets: [
+            ['typescript', { isTSX: path.endsWith('.tsx') || path.endsWith('.jsx'), allExtensions: true }],
+            ['react', { runtime: 'classic' }],
+          ],
+          plugins: ['transform-modules-commonjs'],
+        }).code;
+
+        const localRequire = (spec) => {
+          if (spec === 'react') return window.React;
+          if (spec === 'react-dom' || spec === 'react-dom/client') return window.ReactDOM;
+          if (spec === 'next/link') {
+            return {
+              __esModule: true,
+              default: ({ href, children, ...rest }) =>
+                window.React.createElement('a', { href: typeof href === 'string' ? href : '#', ...rest }, children),
+            };
+          }
+          if (spec === 'next/navigation') {
+            return {
+              useRouter: () => ({ push: () => {}, replace: () => {}, back: () => {}, refresh: () => {} }),
+              usePathname: () => '/',
+              useSearchParams: () => new URLSearchParams(),
+              redirect: () => {},
+            };
+          }
+          if (spec === 'next/cache') {
+            return { revalidatePath: () => {}, revalidateTag: () => {} };
+          }
+          if (spec.endsWith('.css')) return {};
+          const resolved = resolvePath(path, spec);
+          if (resolved) {
+            const found = findFile(resolved);
+            if (found) return loadModule(found);
+          }
+          return {};
+        };
+
+        const fn = new Function('require', 'module', 'exports', 'React', transformed);
+        fn(localRequire, mod, mod.exports, window.React);
+        return mod.exports;
+      }
+
+      try {
+        const pageMod = loadModule(ENTRY);
+        const Page = pageMod.default || pageMod;
+        const root = window.ReactDOM.createRoot(document.getElementById('__next'));
+        if (typeof Page === 'function') {
+          const result = Page({ params: Promise.resolve({}), searchParams: Promise.resolve({}) });
+          if (result && typeof result.then === 'function') {
+            result.then((el) => root.render(el)).catch((err) => {
+              console.error(err);
+              root.render(window.React.createElement('pre', { className: 'p-4 text-xs text-rose-600' }, String(err)));
+            });
+          } else {
+            root.render(window.React.createElement(Page));
+          }
+        }
+      } catch (err) {
+        console.error(err);
+        document.getElementById('__next').innerHTML =
+          '<pre style="padding:16px;color:#e11d48;font-family:monospace;font-size:12px;white-space:pre-wrap;">' +
+          String(err && err.stack ? err.stack : err) + '</pre>';
+      }
+    })();
+  <\/script>
+</body>
+</html>`;
+}
+
 /**
  * Bundles the Software Factory VFS into a self-contained HTML `srcdoc` for live preview
  * inside a sandboxed iframe. Works 100% client-side with zero backend dependencies.
@@ -823,14 +999,19 @@ export function buildFactoryLivePreview(
     fileMap.set(normalizePreviewPath(file.path), file);
   }
 
-  const availableEntries = listAvailableEntries(files);
+  const baseEntries = listAvailableEntries(files);
+  const nextJsEntries = NEXTJS_ENTRY_PRIORITY.filter((p) => fileMap.has(p));
+  const availableEntries = [
+    ...nextJsEntries,
+    ...baseEntries.filter((p) => !nextJsEntries.includes(p)),
+  ];
   const warnings: string[] = [];
 
   if (availableEntries.length === 0) {
     const hasNonWebRuntime = files.some((f) => /\.(?:py|rs)$/i.test(f.path));
     if (hasNonWebRuntime) {
       warnings.push(
-        'This project contains non-browser source files (Python/Rust). Use the Console tab with OpenSandbox to execute them.',
+        'This project contains non-browser source files (Python/Rust) that cannot be rendered in the Next.js browser preview.',
       );
     }
     return {
@@ -850,6 +1031,16 @@ export function buildFactoryLivePreview(
 
   const entryFile = fileMap.get(entryPath)!;
   const lower = entryPath.toLowerCase();
+
+  if (nextJsEntries.includes(entryPath) || /(?:^|\/)app\/.*page\.(?:tsx|jsx)$/.test(lower)) {
+    return {
+      mode: 'nextjs-app',
+      entryPath,
+      availableEntries,
+      srcdoc: buildNextJsAppSrcdoc(entryFile, files),
+      warnings,
+    };
+  }
 
   if (lower.endsWith('.html') || lower.endsWith('.htm')) {
     return {

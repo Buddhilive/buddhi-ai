@@ -70,6 +70,14 @@ const BUCKET_META: readonly {
             }
           </span>
 
+          @if (tasksTotal() > 0) {
+            <span class="text-muted-foreground tabular-nums" title="Completed Kanban tasks">
+              Tasks:
+              <strong class="text-foreground">{{ tasksDone() }}</strong>
+              <span>/ {{ tasksTotal() }}</span>
+            </span>
+          }
+
           @if (telemetry(); as t) {
             <span
               class="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums"
@@ -88,14 +96,14 @@ const BUCKET_META: readonly {
           }
         </div>
 
-        <!-- Tier 1 Offline vs Tier 2 OpenSandbox Pill -->
+        <!-- Browser WebContainer Runtime Pill -->
         <button
           type="button"
           class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-accent"
           [class]="sandboxPillClass()"
           [disabled]="isCheckingSandbox()"
           (click)="refreshSandbox.emit()"
-          title="Click to refresh local buddhi-ai-sandbox status"
+          title="Click to re-check browser Rust WASM WebContainer status"
         >
           <lk-icon [icon]="sandboxReady() ? ContainerIcon : CpuIcon" size="xs" />
           <span>{{ sandboxPillLabel() }}</span>
@@ -170,6 +178,8 @@ export class FactoryWhiteboardComponent {
   readonly telemetry = input<FactoryTurnTelemetry | null>(null);
   readonly sandboxHealth = input<SandboxHealthSummary | null>(null);
   readonly isCheckingSandbox = input<boolean>(false);
+  readonly tasksDone = input<number>(0);
+  readonly tasksTotal = input<number>(0);
 
   readonly refreshSandbox = output<void>();
 
@@ -237,10 +247,9 @@ export class FactoryWhiteboardComponent {
 
   protected readonly sandboxPillLabel = computed(() => {
     const h = this.sandboxHealth();
-    if (!h) return 'Tier 1 Offline (Check Sandbox)';
-    if (h.opensandboxReady) return 'Tier 2 OpenSandbox';
-    if (h.status === 'reachable_no_sandbox') return 'Tier 1 Offline (No Sandbox)';
-    return 'Tier 1 Offline Browser';
+    if (!h) return 'WebContainer Idle';
+    if (h.opensandboxReady) return 'Browser WebContainer';
+    return 'WebContainer Error';
   });
 
   protected readonly sandboxPillClass = computed(() => {

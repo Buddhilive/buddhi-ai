@@ -8,12 +8,14 @@ import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
+  handleFactoryAppendMessage,
   handleFactoryDeleteBenchmarkRun,
   handleFactoryDeleteCapabilityEdge,
   handleFactoryDeleteCapabilityNode,
   handleFactoryDeleteDocs,
   handleFactoryDeleteFile,
   handleFactoryDeleteProject,
+  handleFactoryDeleteTask,
   handleFactoryExecuteRlmQuery,
   handleFactoryGetBenchmarkRun,
   handleFactoryGetLatestCheckpoint,
@@ -27,7 +29,9 @@ import {
   handleFactoryListDocs,
   handleFactoryListEpisodicNotes,
   handleFactoryListFiles,
+  handleFactoryListMessages,
   handleFactoryListProjects,
+  handleFactoryListTasks,
   handleFactoryListTurnMetrics,
   handleFactoryRecordTurnMetric,
   handleFactorySaveCheckpoint,
@@ -36,6 +40,7 @@ import {
   handleFactorySearchEpisodicNotes,
   handleFactoryToggleCapabilityNode,
   handleFactoryTouchEpisodicNotes,
+  handleFactoryUpdateTaskStatus,
   handleFactoryUpsertArtifact,
   handleFactoryUpsertBenchmarkResult,
   handleFactoryUpsertBenchmarkRun,
@@ -46,6 +51,8 @@ import {
   handleFactoryUpsertEpisodicNote,
   handleFactoryUpsertFile,
   handleFactoryUpsertProject,
+  handleFactoryUpsertTask,
+  handleFactoryUpsertTasks,
 } from './factory-worker-handlers';
 
 let dbPromise: Promise<PGlite> | null = null;
@@ -207,6 +214,20 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
       return handleFactoryUpsertBenchmarkResult(db, req.payload.result);
     case 'factoryListBenchmarkResults':
       return handleFactoryListBenchmarkResults(db, req.payload.runId);
+    case 'factoryUpsertTask':
+      return handleFactoryUpsertTask(db, req.payload.task);
+    case 'factoryUpsertTasks':
+      return handleFactoryUpsertTasks(db, req.payload.tasks);
+    case 'factoryListTasks':
+      return handleFactoryListTasks(db, req.payload.projectId);
+    case 'factoryUpdateTaskStatus':
+      return handleFactoryUpdateTaskStatus(db, req.payload);
+    case 'factoryDeleteTask':
+      return handleFactoryDeleteTask(db, req.payload.id);
+    case 'factoryAppendMessage':
+      return handleFactoryAppendMessage(db, req.payload.message);
+    case 'factoryListMessages':
+      return handleFactoryListMessages(db, req.payload.projectId, req.payload.limit);
   }
 }
 

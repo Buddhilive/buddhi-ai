@@ -101,6 +101,29 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     },
     preconditions: [{ key: 'phase', op: 'in', value: ['coding', 'verification'] }],
   },
+  {
+    id: 'tool:pm_manage_kanban',
+    kind: 'tool',
+    name: 'pm_manage_kanban',
+    description:
+      'Create new Kanban tasks or reopen existing tasks on the Software Factory board from Customer <-> PM chat instructions.',
+    tags: ['core', 'pm', 'kanban'],
+    payload: {
+      schema: {
+        type: 'object',
+        properties: {
+          reply: { type: 'string', description: 'Concise reply to the customer.' },
+          newTasks: { type: 'array', description: 'New Kanban tasks to add to To Do.' },
+          reopenTaskKeys: { type: 'array', description: 'Existing T-XX task keys to reopen.' },
+        },
+        required: ['reply'],
+      },
+    },
+    preconditions: [
+      { key: 'role', op: 'eq', value: 'product_manager' },
+      { key: 'flags', op: 'has', value: 'pm_chat' },
+    ],
+  },
 
   // ---- SOP Planning Skills (2) ----
   {

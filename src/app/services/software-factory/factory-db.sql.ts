@@ -215,6 +215,44 @@ CREATE TABLE IF NOT EXISTS factory_benchmark_results (
 
 CREATE INDEX IF NOT EXISTS idx_factory_benchmark_results_run
   ON factory_benchmark_results (run_id, completed_at ASC);
+
+-- 8. Customer <-> Project Manager Chat Messages
+CREATE TABLE IF NOT EXISTS factory_messages (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  sender          TEXT NOT NULL,
+  intent          TEXT,
+  content         TEXT NOT NULL,
+  linked_task_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at      BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_messages_project_created
+  ON factory_messages (project_id, created_at ASC);
+
+-- 9. PM-Maintained Kanban Task Board
+CREATE TABLE IF NOT EXISTS factory_tasks (
+  id                  TEXT PRIMARY KEY,
+  project_id          TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  display_key         TEXT NOT NULL,
+  title               TEXT NOT NULL,
+  description         TEXT NOT NULL DEFAULT '',
+  column_status       TEXT NOT NULL DEFAULT 'todo',
+  priority            TEXT NOT NULL DEFAULT 'medium',
+  assignee_role       TEXT NOT NULL DEFAULT 'engineer',
+  phase               TEXT NOT NULL DEFAULT 'coding',
+  linked_file_paths   JSONB NOT NULL DEFAULT '[]'::jsonb,
+  depends_on_task_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  acceptance_criteria JSONB NOT NULL DEFAULT '[]'::jsonb,
+  qa_attempts         INTEGER NOT NULL DEFAULT 0,
+  last_agent_note     TEXT,
+  position            INTEGER NOT NULL DEFAULT 0,
+  created_at          BIGINT NOT NULL,
+  updated_at          BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_tasks_project_status
+  ON factory_tasks (project_id, column_status, position ASC);
 `;
 
 export const FACTORY_LIST_PROJECTS_SQL = `

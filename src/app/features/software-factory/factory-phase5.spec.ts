@@ -101,7 +101,7 @@ describe('Phase 5 Software Factory UI Components', () => {
       expect(text).toContain('4000 pref');
       expect(text).toContain('20.0 dec tok/s');
       expect(text).toContain('RLM d1');
-      expect(text).toContain('Tier 2 OpenSandbox');
+      expect(text).toContain('Browser WebContainer');
 
       const refreshSpy = vi.fn();
       fixture.componentInstance.refreshSandbox.subscribe(refreshSpy);
@@ -243,6 +243,7 @@ describe('Phase 5 Software Factory UI Components', () => {
     it('defaults to Gemma 4 E4B and displays warning when E2B is selected', async () => {
       const persistenceMock = {
         upsertProject: vi.fn().mockResolvedValue(undefined),
+        upsertFile: vi.fn().mockResolvedValue(undefined),
       };
 
       TestBed.configureTestingModule({

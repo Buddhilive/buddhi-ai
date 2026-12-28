@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 
+import { runBrowserTestRunner } from './browser-test-runner';
+import { runBrowserTypecheck } from './browser-ts-compiler';
 import { createNodeRuntime, posixPath } from './node-stdlib-shims';
 import {
   loadWebContainerKernel,
@@ -331,6 +333,31 @@ async function executeSingleSegment(
   // npx or local node_modules/.bin binary (e.g. tsc, vitest, next)
   const binName = cmd === 'npx' ? args[0] : cmd;
   const binArgs = cmd === 'npx' ? args.slice(1) : args;
+
+  // Built-in zero-network Browser TypeScript & Next.js checker
+  if (binName === 'tsc') {
+    const res = runBrowserTypecheck(kernel);
+    if (res.stdout) emit('stdout', res.stdout);
+    if (res.stderr) emit('stderr', res.stderr);
+    return res.exitCode;
+  }
+
+  // Built-in zero-network Browser Vitest runner
+  if (binName === 'vitest') {
+    const res = runBrowserTestRunner(kernel, binArgs, cwd, env);
+    if (res.stdout) emit('stdout', res.stdout);
+    if (res.stderr) emit('stderr', res.stderr);
+    return res.exitCode;
+  }
+
+  // Built-in `next build` / `next lint` static verification fallback
+  if (binName === 'next' && (binArgs[0] === 'build' || binArgs[0] === 'lint')) {
+    const res = runBrowserTypecheck(kernel);
+    if (res.stdout) emit('stdout', `Next.js 16 browser verify: ${res.stdout}`);
+    if (res.stderr) emit('stderr', res.stderr);
+    return res.exitCode;
+  }
+
   const binPath = `/workspace/node_modules/.bin/${binName}`;
   if (binName && kernel.exists(binPath)) {
     const runtime = createNodeRuntime({

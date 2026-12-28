@@ -244,6 +244,7 @@ export class FactoryLivePreviewComponent {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly destroyRef = inject(DestroyRef);
 
+  readonly projectId = input<string>('');
   readonly files = input<readonly FactoryFileRecord[]>([]);
   readonly projectTitle = input<string>('');
 
@@ -367,6 +368,8 @@ export class FactoryLivePreviewComponent {
 
   protected modeLabel(mode: FactoryPreviewMode): string {
     switch (mode) {
+      case 'nextjs-app':
+        return 'Next.js 16 App';
       case 'html-app':
         return 'Web App';
       case 'svg':

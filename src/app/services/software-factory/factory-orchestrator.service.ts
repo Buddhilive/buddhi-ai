@@ -20,6 +20,7 @@ import {
   buildArchitecturePackItems,
   buildCodingPackItems,
   buildDocumentationPackItems,
+  buildKanbanTasksFromBlueprint,
   buildQaPackItems,
   buildRequirementsPackItems,
   buildSyntaxRepairPackItems,
@@ -27,6 +28,7 @@ import {
   FACTORY_MAX_CONTEXT_WINDOW,
   FACTORY_MAX_QA_RETRIES,
   extractVerifyChecksFromCapabilities,
+  formatActiveTaskForPrompt,
   formatAstSignaturesForPrompt,
   formatCapabilitiesForPrompt,
   formatEpisodicNotesForPrompt,
@@ -56,6 +58,8 @@ import type {
   FactoryProjectStatus,
   FactoryQaReportArtifact,
   FactoryRole,
+  FactoryTaskRecord,
+  FactoryTaskStatus,
   FactoryTurnTelemetry,
   SandboxCommandChunk,
 } from './factory.types';
@@ -148,6 +152,8 @@ export class FactoryOrchestratorService {
   readonly prd = signal<FactoryPrdArtifact | null>(null);
   readonly blueprint = signal<FactoryBlueprintDag | null>(null);
   readonly qaReport = signal<FactoryQaReportArtifact | null>(null);
+  readonly tasks = signal<readonly FactoryTaskRecord[]>([]);
+  readonly activeTask = signal<FactoryTaskRecord | null>(null);
   readonly pauseReason = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
 
@@ -299,10 +305,211 @@ export class FactoryOrchestratorService {
     };
 
     this.blueprint.set(approvedDag);
+    await this.syncKanbanTasksFromBlueprint(projectId, approvedDag, nextState.prd);
     this.emitEvent('plan_approved', projectId, 'plan_gate', 'product_manager', 'Blueprint plan approved by user.');
     await this.saveCheckpoint(projectId, 'coding', null, nextState);
 
     return this.executeLifecycle(project, 'coding', nextState, options);
+  }
+
+  /**
+   * Executes only pending (`todo` / `backlog`) coding Kanban tasks created or reopened
+   * via Customer <-> PM Chat, then runs browser WebContainer QA verification.
+   */
+  async runPendingTasks(
+    projectId: string,
+    _options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    if (this.isRunning()) {
+      throw new Error('Software Factory orchestrator is already running an active project.');
+    }
+    const project = await this.requireProject(projectId);
+    const [checkpoint, artifacts, allTasks] = await Promise.all([
+      this.persistence.getLatestCheckpoint(projectId),
+      this.persistence.listArtifacts(projectId),
+      this.persistence.listTasks(projectId),
+    ]);
+    this.tasks.set(allTasks);
+
+    const pendingCodingTasks = allTasks.filter(
+      (t) =>
+        (t.status === 'todo' || t.status === 'backlog') &&
+        t.phase === 'coding' &&
+        t.linkedFilePaths.length > 0,
+    );
+    if (pendingCodingTasks.length === 0) {
+      return project;
+    }
+
+    const baseState = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    const existingFiles = baseState.blueprint?.files ?? [];
+    const existingPathSet = new Set(existingFiles.map((f) => f.path));
+
+    const deltaNodes: FactoryBlueprintFileNode[] = [];
+    for (const task of pendingCodingTasks) {
+      for (const filePath of task.linkedFilePaths) {
+        if (!existingPathSet.has(filePath)) {
+          existingPathSet.add(filePath);
+          deltaNodes.push({
+            path: filePath,
+            language: inferLanguageFromPath(filePath),
+            purpose: task.description || task.title,
+            dependencies: [],
+          });
+        }
+      }
+    }
+
+    const mergedBlueprint: FactoryBlueprintDag = {
+      files: [...existingFiles, ...deltaNodes],
+      interfaces: baseState.blueprint?.interfaces ?? [],
+      verificationCommand: baseState.blueprint?.verificationCommand ?? 'npx tsc --noEmit',
+      decisions: baseState.blueprint?.decisions ?? [],
+    };
+
+    const controller = new AbortController();
+    this.activeAbortController = controller;
+    this.isRunning.set(true);
+    this.pauseReason.set(null);
+    this.errorMessage.set(null);
+    this.syncUiFromProject(project, { ...baseState, blueprint: mergedBlueprint });
+
+    let activeProject = project;
+    try {
+      await this.harness.seedCapabilities().catch(() => undefined);
+      await this.llm.ensureModelReady(project.modelId, controller.signal);
+      activeProject = await this.updateProjectState(project, 'running', 'coding');
+      this.setPhaseAndRole('coding', 'engineer', project.id);
+
+      for (const task of pendingCodingTasks) {
+        if (controller.signal.aborted) {
+          throw new DOMException('Aborted during incremental task run.', 'AbortError');
+        }
+        await this.moveTaskStatus(
+          project.id,
+          task.id,
+          'in_progress',
+          'engineer',
+          'Working on customer request',
+        );
+
+        for (const filePath of task.linkedFilePaths) {
+          const targetNode: FactoryBlueprintFileNode =
+            mergedBlueprint.files.find((f) => f.path === filePath) ?? {
+              path: filePath,
+              language: inferLanguageFromPath(filePath),
+              purpose: task.description || task.title,
+              dependencies: [],
+            };
+          this.currentFilePath.set(targetNode.path);
+
+          const [capText, episodicNotes, depSignaturesText] = await Promise.all([
+            this.hydrateCapabilityText({
+              query: `implement ${targetNode.path} ${task.title} ${task.description}`,
+              phase: 'coding',
+              role: 'engineer',
+              language: targetNode.language,
+              computeMode: project.computeMode,
+            }),
+            this.fetchTopEpisodicNotes(project.id, `${task.title} ${targetNode.path}`, 3),
+            this.collectDependencyAstSignatures(project.id, targetNode),
+          ]);
+
+          const items = buildCodingPackItems({
+            project,
+            blueprint: mergedBlueprint,
+            targetFile: targetNode,
+            capabilitiesText: capText,
+            episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+            dependencySignaturesText: depSignaturesText,
+            allowRlm: false,
+            rlmSliceText: formatActiveTaskForPrompt(task),
+          });
+
+          const raw = await this.runPackedTurn({
+            project,
+            phase: 'coding',
+            role: 'engineer',
+            items,
+            rlmDepth: 0,
+            signal: controller.signal,
+          });
+          const parsed = parseCodingResponse(raw, false);
+          if (!parsed.ok || parsed.value.kind !== 'code') {
+            await this.moveTaskStatus(
+              project.id,
+              task.id,
+              'blocked',
+              'engineer',
+              'Failed to produce valid code',
+            );
+            continue;
+          }
+
+          const saved = await this.saveFactoryFile(
+            project.id,
+            targetNode.path,
+            targetNode.language,
+            parsed.value.content,
+            'pending',
+            false,
+          );
+          const astRes = await this.harness.indexFileAst(project.id, saved);
+          const hasSyntaxError = astRes.syntaxErrorFiles.includes(targetNode.path);
+          await this.saveFactoryFile(
+            project.id,
+            targetNode.path,
+            targetNode.language,
+            parsed.value.content,
+            hasSyntaxError ? 'syntax_error' : 'valid',
+            false,
+          );
+          this.emitEvent(
+            'file_written',
+            project.id,
+            'coding',
+            'engineer',
+            `[${task.displayKey}] Updated ${targetNode.path}`,
+            targetNode.path,
+          );
+          await this.llm.flushConversation(controller.signal);
+        }
+
+        await this.moveTaskStatus(
+          project.id,
+          task.id,
+          'in_review',
+          'engineer',
+          'Ready for QA verification',
+        );
+      }
+
+      this.setPhaseAndRole('verification', 'qa_engineer', project.id);
+      const qaState: FactoryOrchestratorCheckpointState = {
+        ...baseState,
+        blueprint: mergedBlueprint,
+        qaAttempts: 0,
+      };
+      const qaOutcome = await this.runVerificationPhase(activeProject, qaState, controller.signal);
+      if (qaOutcome.paused) {
+        this.pauseReason.set(qaOutcome.pauseReason ?? 'Verification paused.');
+        activeProject = await this.updateProjectState(activeProject, 'paused', 'verification');
+        return activeProject;
+      }
+
+      activeProject = await this.updateProjectState(activeProject, 'completed', 'completed');
+      this.setPhaseAndRole('completed', null, project.id);
+      this.emitEvent('project_completed', project.id, 'completed', null, 'Incremental tasks completed.');
+      return activeProject;
+    } finally {
+      if (this.activeAbortController === controller) {
+        this.activeAbortController = null;
+      }
+      this.isTurnActive.set(false);
+      this.isRunning.set(false);
+      this.currentFilePath.set(null);
+      this.activeTask.set(null);
+    }
   }
 
   /**
@@ -433,6 +640,7 @@ export class FactoryOrchestratorService {
         );
         state = { ...state, blueprint: blueprintDag, nextFileIndex: 0, qaAttempts: 0 };
         this.blueprint.set(blueprintDag);
+        await this.syncKanbanTasksFromBlueprint(project.id, blueprintDag, state.prd);
 
         // Phase 2.5: Human Plan Review Gate
         currentPhase = 'plan_gate';
@@ -752,6 +960,17 @@ export class FactoryOrchestratorService {
       const targetFile = blueprint.files[i];
       this.currentFilePath.set(targetFile.path);
 
+      const linkedTask = this.tasks().find((t) => t.linkedFilePaths.includes(targetFile.path));
+      if (linkedTask) {
+        await this.moveTaskStatus(
+          project.id,
+          linkedTask.id,
+          'in_progress',
+          'engineer',
+          `Writing ${targetFile.path}`,
+        );
+      }
+
       const [capText, episodicNotes, depSignaturesText] = await Promise.all([
         this.hydrateCapabilityText({
           query: `implement ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
@@ -933,10 +1152,22 @@ export class FactoryOrchestratorService {
         project.id,
         'coding',
         'engineer',
-        `Wrote ${targetFile.path} (${fileRecord.astStatus})`,
+        linkedTask
+          ? `[${linkedTask.displayKey}] Wrote ${targetFile.path} (${fileRecord.astStatus})`
+          : `Wrote ${targetFile.path} (${fileRecord.astStatus})`,
         targetFile.path,
         { index: i, total: blueprint.files.length, astStatus: fileRecord.astStatus },
       );
+
+      if (linkedTask) {
+        await this.moveTaskStatus(
+          project.id,
+          linkedTask.id,
+          'in_review',
+          'engineer',
+          `AST ${fileRecord.astStatus} — awaiting QA`,
+        );
+      }
 
       // Persist durable per-file checkpoint so crash/reload resumes at exact file i + 1
       state = { ...state, nextFileIndex: i + 1 };
@@ -1045,6 +1276,18 @@ export class FactoryOrchestratorService {
             true,
           );
         }
+        for (const t of this.tasks()) {
+          if (t.status === 'in_review' || t.phase === 'verification') {
+            await this.moveTaskStatus(
+              project.id,
+              t.id,
+              'done',
+              'qa_engineer',
+              'Verified in Browser WebContainer',
+              attempt + 1,
+            );
+          }
+        }
         for (const lesson of pendingLessons) {
           await this.saveEpisodicNote(project.id, 'bug_lesson', lesson, 8.5);
         }
@@ -1113,6 +1356,17 @@ export class FactoryOrchestratorService {
         });
         state = { ...state, qaAttempts: attempt, qaReport: report, pauseReason: haltedReason };
         this.qaReport.set(report);
+        const qaTask = this.tasks().find((t) => t.phase === 'verification');
+        if (qaTask) {
+          await this.moveTaskStatus(
+            project.id,
+            qaTask.id,
+            'blocked',
+            'qa_engineer',
+            haltedReason,
+            attempt,
+          );
+        }
         this.emitEvent('guardrail_pause', project.id, 'verification', 'qa_engineer', haltedReason);
         return { state, paused: true, pauseReason: haltedReason };
       }
@@ -1147,6 +1401,17 @@ export class FactoryOrchestratorService {
       }
 
       this.currentFilePath.set(targetFile.path);
+      const failingTask = this.tasks().find((t) => t.linkedFilePaths.includes(targetFile.path));
+      if (failingTask) {
+        await this.moveTaskStatus(
+          project.id,
+          failingTask.id,
+          'in_progress',
+          'qa_engineer',
+          (verifyRes.digest?.digest || verifyRes.stderr || 'QA repair in progress').slice(0, 140),
+          attempt + 1,
+        );
+      }
       const [capText, episodicNotes] = await Promise.all([
         this.hydrateCapabilityText({
           query: `fix qa error ${targetFile.path} ${verifyRes.digest?.digest ?? verifyRes.stderr.slice(0, 200)}`,
@@ -1863,6 +2128,72 @@ export class FactoryOrchestratorService {
       timestamp: Date.now(),
       detail,
     });
+  }
+
+  private async syncKanbanTasksFromBlueprint(
+    projectId: string,
+    blueprint: FactoryBlueprintDag,
+    prd?: FactoryPrdArtifact,
+  ): Promise<void> {
+    if (typeof this.persistence.listTasks !== 'function') return;
+    try {
+      const existing = await this.persistence.listTasks(projectId);
+      const tasks = buildKanbanTasksFromBlueprint({
+        projectId,
+        blueprint,
+        prd,
+        existingTasks: existing,
+      });
+      await this.persistence.upsertTasks(tasks);
+      this.tasks.set(tasks);
+      this.emitEvent(
+        'task_created',
+        projectId,
+        this.phase(),
+        'product_manager',
+        `PM created ${tasks.length} Kanban tasks from Blueprint DAG.`,
+      );
+    } catch {
+      // Keep build resilient if task persistence is mocked in legacy unit tests
+    }
+  }
+
+  private async moveTaskStatus(
+    projectId: string,
+    taskId: string,
+    status: FactoryTaskStatus,
+    assigneeRole?: FactoryRole,
+    lastAgentNote?: string,
+    qaAttempts?: number,
+  ): Promise<void> {
+    if (typeof this.persistence.updateTaskStatus !== 'function') return;
+    try {
+      const updated = await this.persistence.updateTaskStatus({
+        id: taskId,
+        status,
+        assigneeRole,
+        lastAgentNote,
+        qaAttempts,
+      });
+      if (!updated) return;
+      this.tasks.update((list) => list.map((t) => (t.id === updated.id ? updated : t)));
+      if (status === 'in_progress') {
+        this.activeTask.set(updated);
+      } else if (this.activeTask()?.id === updated.id) {
+        this.activeTask.set(null);
+      }
+      this.emitEvent(
+        'task_moved',
+        projectId,
+        this.phase(),
+        assigneeRole ?? updated.assigneeRole,
+        `[${updated.displayKey}] Moved to ${status}`,
+        updated.linkedFilePaths[0],
+        { taskId: updated.id, displayKey: updated.displayKey, status },
+      );
+    } catch {
+      // Non-fatal in minimal test mocks
+    }
   }
 
   private async requireProject(projectId: string): Promise<FactoryProject> {

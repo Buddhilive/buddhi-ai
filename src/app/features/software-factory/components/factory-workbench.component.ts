@@ -3,11 +3,14 @@ import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import {
   LucideActivity,
   LucideCheckCircle2,
+  LucideClipboardCheck,
   LucideCopy,
   LucideEye,
   LucideFileCode2,
   LucideFileText,
   LucideHistory,
+  LucideKanban,
+  LucideMessageSquare,
   LucideTerminal,
   LucideTrash2,
   LucideXCircle,
@@ -22,19 +25,43 @@ import {
   type FactoryBlueprintDag,
   type FactoryCheckpointRecord,
   type FactoryFileRecord,
+  type FactoryMessageRecord,
   type FactoryPrdArtifact,
   type FactoryQaReportArtifact,
+  type FactoryTaskRecord,
   type FactoryTurnTelemetry,
   type SandboxCommandChunk,
 } from '../../../services/software-factory/factory.types';
 import { LkToastService } from '../../../services/toast.service';
+import { FactoryKanbanBoardComponent } from './factory-kanban-board.component';
 import { FactoryLivePreviewComponent } from './factory-live-preview.component';
+import {
+  FactoryPlanGateComponent,
+  type FactoryPlanRevisionRequest,
+} from './factory-plan-gate.component';
+import { FactoryPmChatComponent } from './factory-pm-chat.component';
 
-export type FactoryWorkbenchTab = 'preview' | 'files' | 'console' | 'artifacts' | 'telemetry';
+export type FactoryWorkbenchTab =
+  | 'chat'
+  | 'board'
+  | 'plan'
+  | 'preview'
+  | 'files'
+  | 'console'
+  | 'artifacts'
+  | 'telemetry';
 
 @Component({
   selector: 'app-factory-workbench',
-  imports: [LkBadge, LkButton, LkIcon, FactoryLivePreviewComponent],
+  imports: [
+    LkBadge,
+    LkButton,
+    LkIcon,
+    FactoryKanbanBoardComponent,
+    FactoryLivePreviewComponent,
+    FactoryPlanGateComponent,
+    FactoryPmChatComponent,
+  ],
   host: {
     class: 'flex h-full min-h-0 flex-col bg-background',
   },
@@ -61,6 +88,17 @@ export type FactoryWorkbenchTab = 'preview' | 'files' | 'console' | 'artifacts' 
           >
             <lk-icon [icon]="tab.icon" size="xs" />
             <span>{{ tab.label }}</span>
+            @if (tab.id === 'board' && tasks().length > 0) {
+              <span class="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">
+                {{ tasks().length }}
+              </span>
+            }
+            @if (tab.id === 'plan' && planAttention()) {
+              <span
+                class="size-2 shrink-0 animate-pulse rounded-full bg-amber-500"
+                title="Approval or review required"
+              ></span>
+            }
             @if (tab.id === 'files' && files().length > 0) {
               <span class="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">
                 {{ files().length }}
@@ -94,8 +132,50 @@ export type FactoryWorkbenchTab = 'preview' | 'files' | 'console' | 'artifacts' 
     <!-- Tab Panels -->
     <div class="min-h-0 flex-1 overflow-hidden">
       @switch (activeTab()) {
+        @case ('chat') {
+          <app-factory-pm-chat
+            [messages]="messages()"
+            [isResponding]="isPmResponding()"
+            [isBuildRunning]="isBusy()"
+            [pendingTaskCount]="pendingCodingTasksCount()"
+            [prefillText]="chatPrefill()"
+            (sendMessage)="sendPmMessage.emit($event)"
+            (openBoard)="tabChange.emit('board')"
+            (runPendingTasks)="runPendingTasks.emit()"
+          />
+        }
+
+        @case ('board') {
+          <app-factory-kanban-board
+            [tasks]="tasks()"
+            [activeTaskId]="activeTaskId()"
+            [isRunning]="isBusy()"
+            (fileSelected)="openFileFromBoard($event)"
+            (askPmAboutTask)="onAskPmAboutTask($event)"
+            (runPendingTasks)="runPendingTasks.emit()"
+          />
+        }
+
+        @case ('plan') {
+          <app-factory-plan-gate
+            [mode]="planGateMode()"
+            [blueprint]="blueprint()"
+            [qaReport]="qaReport()"
+            [pauseReason]="pauseReason()"
+            [isBusy]="isBusy()"
+            (approvePlan)="approvePlan.emit($event)"
+            (revisePlan)="revisePlan.emit($event)"
+            (resumeRequested)="resumeRequested.emit()"
+            (continueToDocsRequested)="continueToDocsRequested.emit()"
+          />
+        }
+
         @case ('preview') {
-          <app-factory-live-preview [files]="files()" [projectTitle]="projectTitle()" />
+          <app-factory-live-preview
+            [projectId]="projectId()"
+            [files]="files()"
+            [projectTitle]="projectTitle()"
+          />
         }
 
         @case ('files') {
@@ -213,7 +293,7 @@ export type FactoryWorkbenchTab = 'preview' | 'files' | 'console' | 'artifacts' 
             <div
               class="flex shrink-0 items-center justify-between border-b border-zinc-800 px-3 py-1.5 text-[11px] text-zinc-400"
             >
-              <span>OpenSandbox &amp; Orchestrator Output</span>
+              <span>WebContainer &amp; Orchestrator Output</span>
               <span class="tabular-nums">{{ consoleLogs().length }} chunks</span>
             </div>
 
@@ -420,8 +500,13 @@ export class FactoryWorkbenchComponent {
   private readonly toast = inject(LkToastService);
 
   readonly activeTab = input<FactoryWorkbenchTab>('preview');
+  readonly projectId = input<string>('');
   readonly projectTitle = input<string>('');
   readonly files = input<readonly FactoryFileRecord[]>([]);
+  readonly tasks = input<readonly FactoryTaskRecord[]>([]);
+  readonly activeTaskId = input<string | null>(null);
+  readonly messages = input<readonly FactoryMessageRecord[]>([]);
+  readonly isPmResponding = input<boolean>(false);
   readonly consoleLogs = input<readonly SandboxCommandChunk[]>([]);
   readonly streamingText = input<string>('');
   readonly prd = input<FactoryPrdArtifact | null>(null);
@@ -429,9 +514,19 @@ export class FactoryWorkbenchComponent {
   readonly qaReport = input<FactoryQaReportArtifact | null>(null);
   readonly turnMetrics = input<readonly FactoryTurnTelemetry[]>([]);
   readonly checkpoints = input<readonly FactoryCheckpointRecord[]>([]);
+  readonly planGateMode = input<'plan_gate' | 'qa_stall' | 'overview'>('overview');
+  readonly planAttention = input<boolean>(false);
+  readonly pauseReason = input<string | null>(null);
+  readonly isBusy = input<boolean>(false);
 
   readonly tabChange = output<FactoryWorkbenchTab>();
   readonly deleteFile = output<string>();
+  readonly approvePlan = output<FactoryBlueprintDag>();
+  readonly revisePlan = output<FactoryPlanRevisionRequest>();
+  readonly resumeRequested = output<void>();
+  readonly continueToDocsRequested = output<void>();
+  readonly sendPmMessage = output<string>();
+  readonly runPendingTasks = output<void>();
 
   protected readonly ActivityIcon = LucideActivity;
   protected readonly CheckCircleIcon = LucideCheckCircle2;
@@ -443,6 +538,9 @@ export class FactoryWorkbenchComponent {
   protected readonly XCircleIcon = LucideXCircle;
 
   protected readonly tabs = [
+    { id: 'chat' as const, label: 'PM Chat', icon: LucideMessageSquare },
+    { id: 'board' as const, label: 'Kanban', icon: LucideKanban },
+    { id: 'plan' as const, label: 'Plan', icon: LucideClipboardCheck },
     { id: 'preview' as const, label: 'Preview', icon: LucideEye },
     { id: 'files' as const, label: 'Files', icon: LucideFileCode2 },
     { id: 'console' as const, label: 'Console', icon: LucideTerminal },
@@ -452,6 +550,17 @@ export class FactoryWorkbenchComponent {
 
   protected readonly selectedFilePath = signal<string | null>(null);
   protected readonly highlightedCodeHtml = signal<SafeHtml>('');
+  protected readonly chatPrefill = signal<string>('');
+
+  protected readonly pendingCodingTasksCount = computed(
+    () =>
+      this.tasks().filter(
+        (t) =>
+          (t.status === 'todo' || t.status === 'backlog') &&
+          t.phase === 'coding' &&
+          t.linkedFilePaths.length > 0,
+      ).length,
+  );
 
   protected readonly selectedFile = computed<FactoryFileRecord | null>(() => {
     const list = this.files();
@@ -491,6 +600,16 @@ export class FactoryWorkbenchComponent {
 
   protected selectFile(path: string): void {
     this.selectedFilePath.set(path);
+  }
+
+  protected openFileFromBoard(path: string): void {
+    this.selectedFilePath.set(path);
+    this.tabChange.emit('files');
+  }
+
+  protected onAskPmAboutTask(task: FactoryTaskRecord): void {
+    this.chatPrefill.set(`Regarding ${task.displayKey} (${task.title}): `);
+    this.tabChange.emit('chat');
   }
 
   protected async copySelectedCode(): Promise<void> {

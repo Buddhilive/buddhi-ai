@@ -38,6 +38,9 @@ import type {
   FactoryEpisodicSearchHit,
   FactoryFileRecord,
   FactoryGateContext,
+  FactoryMessageIntent,
+  FactoryMessageRecord,
+  FactoryMessageSender,
   FactoryPhase,
   FactoryPreset,
   FactoryProject,
@@ -47,6 +50,9 @@ import type {
   FactoryRlmExecResult,
   FactoryRole,
   FactorySalienceEntry,
+  FactoryTaskPriority,
+  FactoryTaskRecord,
+  FactoryTaskStatus,
   FactoryTurnTelemetry,
 } from './factory.types';
 
@@ -1547,4 +1553,214 @@ export async function handleFactoryDeleteCapabilityEdge(
     [sourceId, targetId, relation],
   );
   return res.rows.length > 0;
+}
+
+function parseJsonStringArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.filter((v): v is string => typeof v === 'string');
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((v): v is string => typeof v === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function mapTaskRow(row: Record<string, unknown>): FactoryTaskRecord {
+  return {
+    id: String(row['id']),
+    projectId: String(row['project_id']),
+    displayKey: String(row['display_key'] ?? 'T-01'),
+    title: String(row['title'] ?? ''),
+    description: String(row['description'] ?? ''),
+    status: String(row['column_status'] ?? 'todo') as FactoryTaskStatus,
+    priority: String(row['priority'] ?? 'medium') as FactoryTaskPriority,
+    assigneeRole: String(row['assignee_role'] ?? 'engineer') as FactoryRole,
+    phase: String(row['phase'] ?? 'coding') as FactoryPhase,
+    linkedFilePaths: parseJsonStringArray(row['linked_file_paths']),
+    dependsOnTaskIds: parseJsonStringArray(row['depends_on_task_ids']),
+    acceptanceCriteria: parseJsonStringArray(row['acceptance_criteria']),
+    qaAttempts: toNumber(row['qa_attempts']),
+    lastAgentNote: row['last_agent_note'] == null ? undefined : String(row['last_agent_note']),
+    position: toNumber(row['position']),
+    createdAt: toNumber(row['created_at']),
+    updatedAt: toNumber(row['updated_at']),
+  };
+}
+
+function mapMessageRow(row: Record<string, unknown>): FactoryMessageRecord {
+  return {
+    id: String(row['id']),
+    projectId: String(row['project_id']),
+    sender: String(row['sender'] ?? 'customer') as FactoryMessageSender,
+    intent: row['intent'] == null ? undefined : (String(row['intent']) as FactoryMessageIntent),
+    content: String(row['content'] ?? ''),
+    linkedTaskIds: parseJsonStringArray(row['linked_task_ids']),
+    createdAt: toNumber(row['created_at']),
+  };
+}
+
+export async function handleFactoryUpsertTask(
+  db: PGlite,
+  task: FactoryTaskRecord,
+): Promise<FactoryTaskRecord> {
+  await db.query(
+    `INSERT INTO factory_tasks (
+      id, project_id, display_key, title, description, column_status, priority,
+      assignee_role, phase, linked_file_paths, depends_on_task_ids, acceptance_criteria,
+      qa_attempts, last_agent_note, position, created_at, updated_at
+    ) VALUES (
+      $1, $2, $3, $4, $5, $6, $7,
+      $8, $9, $10::jsonb, $11::jsonb, $12::jsonb,
+      $13, $14, $15, $16, $17
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      display_key = EXCLUDED.display_key,
+      title = EXCLUDED.title,
+      description = EXCLUDED.description,
+      column_status = EXCLUDED.column_status,
+      priority = EXCLUDED.priority,
+      assignee_role = EXCLUDED.assignee_role,
+      phase = EXCLUDED.phase,
+      linked_file_paths = EXCLUDED.linked_file_paths,
+      depends_on_task_ids = EXCLUDED.depends_on_task_ids,
+      acceptance_criteria = EXCLUDED.acceptance_criteria,
+      qa_attempts = EXCLUDED.qa_attempts,
+      last_agent_note = EXCLUDED.last_agent_note,
+      position = EXCLUDED.position,
+      updated_at = EXCLUDED.updated_at`,
+    [
+      task.id,
+      task.projectId,
+      task.displayKey,
+      task.title,
+      task.description,
+      task.status,
+      task.priority,
+      task.assigneeRole,
+      task.phase,
+      JSON.stringify(task.linkedFilePaths),
+      JSON.stringify(task.dependsOnTaskIds),
+      JSON.stringify(task.acceptanceCriteria),
+      task.qaAttempts,
+      task.lastAgentNote ?? null,
+      task.position,
+      task.createdAt,
+      task.updatedAt,
+    ],
+  );
+  return task;
+}
+
+export async function handleFactoryUpsertTasks(
+  db: PGlite,
+  tasks: readonly FactoryTaskRecord[],
+): Promise<readonly FactoryTaskRecord[]> {
+  for (const task of tasks) {
+    await handleFactoryUpsertTask(db, task);
+  }
+  return tasks;
+}
+
+export async function handleFactoryListTasks(
+  db: PGlite,
+  projectId: string,
+): Promise<readonly FactoryTaskRecord[]> {
+  const res = await db.query<Record<string, unknown>>(
+    `SELECT * FROM factory_tasks
+     WHERE project_id = $1
+     ORDER BY position ASC, created_at ASC`,
+    [projectId],
+  );
+  return res.rows.map(mapTaskRow);
+}
+
+export async function handleFactoryUpdateTaskStatus(
+  db: PGlite,
+  params: {
+    readonly id: string;
+    readonly status: FactoryTaskStatus;
+    readonly assigneeRole?: FactoryRole;
+    readonly lastAgentNote?: string;
+    readonly qaAttempts?: number;
+  },
+): Promise<FactoryTaskRecord | null> {
+  const now = Date.now();
+  const res = await db.query<Record<string, unknown>>(
+    `UPDATE factory_tasks
+     SET column_status = $2,
+         assignee_role = COALESCE($3, assignee_role),
+         last_agent_note = COALESCE($4, last_agent_note),
+         qa_attempts = COALESCE($5, qa_attempts),
+         updated_at = $6
+     WHERE id = $1
+     RETURNING *`,
+    [
+      params.id,
+      params.status,
+      params.assigneeRole ?? null,
+      params.lastAgentNote ?? null,
+      params.qaAttempts ?? null,
+      now,
+    ],
+  );
+  return res.rows.length > 0 ? mapTaskRow(res.rows[0]) : null;
+}
+
+export async function handleFactoryDeleteTask(db: PGlite, id: string): Promise<boolean> {
+  const res = await db.query<{ id: string }>(
+    `DELETE FROM factory_tasks WHERE id = $1 RETURNING id`,
+    [id],
+  );
+  return res.rows.length > 0;
+}
+
+export async function handleFactoryAppendMessage(
+  db: PGlite,
+  message: FactoryMessageRecord,
+): Promise<FactoryMessageRecord> {
+  await db.query(
+    `INSERT INTO factory_messages (
+      id, project_id, sender, intent, content, linked_task_ids, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+    ON CONFLICT (id) DO UPDATE SET
+      content = EXCLUDED.content,
+      intent = EXCLUDED.intent,
+      linked_task_ids = EXCLUDED.linked_task_ids`,
+    [
+      message.id,
+      message.projectId,
+      message.sender,
+      message.intent ?? null,
+      message.content,
+      JSON.stringify(message.linkedTaskIds),
+      message.createdAt,
+    ],
+  );
+  return message;
+}
+
+export async function handleFactoryListMessages(
+  db: PGlite,
+  projectId: string,
+  limit = 100,
+): Promise<readonly FactoryMessageRecord[]> {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit || 100)));
+  const res = await db.query<Record<string, unknown>>(
+    `SELECT * FROM (
+       SELECT * FROM factory_messages
+       WHERE project_id = $1
+       ORDER BY created_at DESC
+       LIMIT $2
+     ) sub
+     ORDER BY created_at ASC`,
+    [projectId, safeLimit],
+  );
+  return res.rows.map(mapMessageRow);
 }

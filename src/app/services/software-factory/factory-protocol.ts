@@ -7,11 +7,14 @@ import type {
   FactoryEpisodicNote,
   FactoryFileRecord,
   FactoryLogDigestResult,
+  FactoryMessageRecord,
   FactoryPackItem,
   FactoryPrdArtifact,
   FactoryProject,
   FactoryQaReportArtifact,
   FactoryRlmQuery,
+  FactoryTaskPriority,
+  FactoryTaskRecord,
 } from './factory.types';
 
 export const FACTORY_MAX_ACTIVE_INPUT_TOKENS = 5600;
@@ -957,4 +960,316 @@ export function buildDocumentationPackItems(params: {
     content: 'Generate README.md now.',
   });
   return items;
+}
+
+// ============================================================================
+// Phase R2 & R3: PM Kanban Task Decomposition & Customer <-> PM Chat Protocol
+// ============================================================================
+
+/**
+ * Deterministically decomposes a Blueprint DAG + PRD into a PM-managed Kanban
+ * task list linked to exact file paths and dependency task IDs.
+ */
+export function buildKanbanTasksFromBlueprint(params: {
+  readonly projectId: string;
+  readonly blueprint: FactoryBlueprintDag;
+  readonly prd?: FactoryPrdArtifact;
+  readonly existingTasks?: readonly FactoryTaskRecord[];
+  readonly now?: number;
+}): readonly FactoryTaskRecord[] {
+  const now = params.now ?? Date.now();
+  const existingByFile = new Map<string, FactoryTaskRecord>();
+  for (const t of params.existingTasks ?? []) {
+    for (const fp of t.linkedFilePaths) {
+      existingByFile.set(fp, t);
+    }
+  }
+
+  let nextNum = (params.existingTasks ?? []).reduce((max, t) => {
+    const m = /^T-(\d+)$/.exec(t.displayKey);
+    return m ? Math.max(max, Number(m[1])) : max;
+  }, 0);
+
+  const fileToTaskId = new Map<string, string>();
+  const tasks: FactoryTaskRecord[] = [];
+
+  params.blueprint.files.forEach((file, idx) => {
+    const existing = existingByFile.get(file.path);
+    const id = existing?.id ?? `task:${params.projectId}:${file.path}`;
+    const displayKey = existing?.displayKey ?? `T-${String(++nextNum).padStart(2, '0')}`;
+    fileToTaskId.set(file.path, id);
+
+    const priority: FactoryTaskPriority =
+      idx === 0 || file.path.includes('layout.tsx') || file.path.includes('page.tsx')
+        ? 'high'
+        : 'medium';
+
+    tasks.push({
+      id,
+      projectId: params.projectId,
+      displayKey,
+      title: existing?.title ?? `Implement ${file.path}`,
+      description: file.purpose,
+      status: existing?.status ?? 'todo',
+      priority: existing?.priority ?? priority,
+      assigneeRole: existing?.assigneeRole ?? 'engineer',
+      phase: 'coding',
+      linkedFilePaths: [file.path],
+      dependsOnTaskIds: file.dependencies
+        .map((dep) => fileToTaskId.get(dep))
+        .filter((depId): depId is string => Boolean(depId)),
+      acceptanceCriteria:
+        existing?.acceptanceCriteria ??
+        (file.exports && file.exports.length > 0
+          ? [`Export: ${file.exports.join(', ')}`]
+          : [`AST-valid ${file.language} module implementing ${file.purpose}`]),
+      qaAttempts: existing?.qaAttempts ?? 0,
+      lastAgentNote: existing?.lastAgentNote,
+      position: idx,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    });
+  });
+
+  // Ensure a dedicated QA & Verification task exists at the end of the board
+  const existingQa = (params.existingTasks ?? []).find(
+    (t) => t.phase === 'verification' || t.id === `task:${params.projectId}:qa-verify`,
+  );
+  tasks.push({
+    id: existingQa?.id ?? `task:${params.projectId}:qa-verify`,
+    projectId: params.projectId,
+    displayKey: existingQa?.displayKey ?? `T-${String(++nextNum).padStart(2, '0')}`,
+    title: existingQa?.title ?? 'Verify Next.js Build & Tests',
+    description: `Run "${params.blueprint.verificationCommand}" in Browser WebContainer and confirm zero errors.`,
+    status: existingQa?.status ?? 'todo',
+    priority: 'high',
+    assigneeRole: 'qa_engineer',
+    phase: 'verification',
+    linkedFilePaths: [],
+    dependsOnTaskIds: tasks.map((t) => t.id),
+    acceptanceCriteria: params.prd?.acceptanceCriteria.slice(0, 3) ?? [
+      `Command "${params.blueprint.verificationCommand}" exits with code 0`,
+    ],
+    qaAttempts: existingQa?.qaAttempts ?? 0,
+    lastAgentNote: existingQa?.lastAgentNote,
+    position: tasks.length,
+    createdAt: existingQa?.createdAt ?? now,
+    updatedAt: now,
+  });
+
+  return tasks;
+}
+
+/**
+ * Formats a compact (<= 250 tokens) Kanban board digest for PM Chat / Architect prompts.
+ */
+export function formatKanbanSummaryForPrompt(tasks: readonly FactoryTaskRecord[]): string {
+  if (tasks.length === 0) return '(No Kanban tasks yet)';
+  const counts: Record<string, number> = {};
+  for (const t of tasks) {
+    counts[t.status] = (counts[t.status] ?? 0) + 1;
+  }
+  const summaryLine = Object.entries(counts)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(', ');
+  const lines = tasks.slice(0, 15).map((t) => {
+    const files = t.linkedFilePaths.length > 0 ? ` [${t.linkedFilePaths.join(', ')}]` : '';
+    return `- ${t.displayKey} (${t.status}, ${t.priority}, ${t.assigneeRole}): ${t.title}${files}`;
+  });
+  return `KANBAN SUMMARY (${summaryLine}):\n${lines.join('\n')}`;
+}
+
+export function formatActiveTaskForPrompt(task: FactoryTaskRecord | null | undefined): string {
+  if (!task) return '';
+  return [
+    `ACTIVE KANBAN TASK: ${task.displayKey} — ${task.title}`,
+    `STATUS: ${task.status} | PRIORITY: ${task.priority}`,
+    `DESCRIPTION: ${task.description}`,
+    task.acceptanceCriteria.length > 0
+      ? `ACCEPTANCE: ${task.acceptanceCriteria.join('; ')}`
+      : '',
+    task.lastAgentNote ? `LAST NOTE: ${task.lastAgentNote}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export interface PmChatNewTaskSpec {
+  readonly title: string;
+  readonly description: string;
+  readonly priority: FactoryTaskPriority;
+  readonly filePath: string;
+  readonly language: string;
+  readonly acceptanceCriteria: readonly string[];
+}
+
+export interface PmChatParsedResponse {
+  readonly reply: string;
+  readonly intent: 'clarification' | 'change_request' | 'status' | 'plan_delta';
+  readonly customerInstruction?: string;
+  readonly newTasks: readonly PmChatNewTaskSpec[];
+  readonly reopenTaskKeys: readonly string[];
+  readonly shouldRunPendingTasks: boolean;
+}
+
+export function buildPmChatPackItems(params: {
+  readonly project: FactoryProject;
+  readonly prd: FactoryPrdArtifact | null;
+  readonly blueprint: FactoryBlueprintDag | null;
+  readonly tasks: readonly FactoryTaskRecord[];
+  readonly recentMessages: readonly FactoryMessageRecord[];
+  readonly customerMessage: string;
+  readonly episodicText: string;
+  readonly capabilitiesText: string;
+}): FactoryPackItem[] {
+  const items: FactoryPackItem[] = [
+    {
+      id: 'sop:pm_chat',
+      bucket: 'sop',
+      required: true,
+      priority: 100,
+      content: [
+        'ROLE: Project Manager (BuddhiAI Next.js 16 Software Factory).',
+        'You are chatting directly with the Customer. Be concise, helpful, and action-oriented.',
+        'Return ONLY valid JSON matching this schema:',
+        '{"reply":"concise reply to customer","intent":"clarification|change_request|status|plan_delta","customerInstruction":"optional short rule to remember","newTasks":[{"title":"...","description":"...","priority":"high|medium|low","filePath":"src/...","language":"tsx|typescript|css","acceptanceCriteria":["..."]}],"reopenTaskKeys":["T-01"],"shouldRunPendingTasks":false}',
+        'Only populate newTasks or reopenTaskKeys when the customer asks for a new feature, UI tweak, or bug fix.',
+      ].join('\n'),
+    },
+  ];
+
+  if (params.capabilitiesText) {
+    items.push({
+      id: 'cap:pm_chat',
+      bucket: 'capabilities',
+      priority: 75,
+      content: params.capabilitiesText,
+    });
+  }
+
+  if (params.episodicText) {
+    items.push({
+      id: 'epi:pm_chat',
+      bucket: 'episodic',
+      priority: 75,
+      content: `EPISODIC NOTES & CUSTOMER INSTRUCTIONS:\n${params.episodicText}`,
+    });
+  }
+
+  const astLines = [
+    `PROJECT: ${params.project.title} (status=${params.project.status}, phase=${params.project.currentPhase})`,
+    `BRIEF: ${params.project.brief}`,
+    params.blueprint
+      ? `FILES:\n${params.blueprint.files.map((f) => `- ${f.path}: ${f.purpose}`).join('\n')}`
+      : 'FILES: (Blueprint not created yet)',
+    formatKanbanSummaryForPrompt(params.tasks),
+  ];
+
+  items.push({
+    id: 'ast:pm_context',
+    bucket: 'ast_blueprint',
+    required: true,
+    priority: 90,
+    content: astLines.join('\n\n'),
+  });
+
+  const history = params.recentMessages
+    .slice(-4)
+    .map((m) => `${m.sender.toUpperCase()}: ${m.content}`)
+    .join('\n');
+
+  items.push({
+    id: 'work:pm_chat_turn',
+    bucket: 'working',
+    required: true,
+    priority: 100,
+    content: [
+      history ? `RECENT CHAT:\n${history}` : '',
+      `LATEST CUSTOMER MESSAGE:\n${params.customerMessage}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  });
+
+  return items;
+}
+
+export function parsePmChatResponse(raw: string): PmChatParsedResponse {
+  const jsonRes = extractJsonObject(raw);
+  if (!jsonRes.ok) {
+    return {
+      reply: raw.trim() || 'Understood. I have noted your instruction.',
+      intent: 'clarification',
+      newTasks: [],
+      reopenTaskKeys: [],
+      shouldRunPendingTasks: false,
+    };
+  }
+
+  const obj = jsonRes.value;
+  const reply =
+    typeof obj['reply'] === 'string' && obj['reply'].trim()
+      ? obj['reply'].trim()
+      : 'Understood. I have updated the project board.';
+  const rawIntent = typeof obj['intent'] === 'string' ? obj['intent'].trim() : 'clarification';
+  const intent: PmChatParsedResponse['intent'] =
+    rawIntent === 'change_request' ||
+    rawIntent === 'status' ||
+    rawIntent === 'plan_delta'
+      ? rawIntent
+      : 'clarification';
+
+  const customerInstruction =
+    typeof obj['customerInstruction'] === 'string' && obj['customerInstruction'].trim()
+      ? obj['customerInstruction'].trim()
+      : undefined;
+
+  const newTasks: PmChatNewTaskSpec[] = [];
+  if (Array.isArray(obj['newTasks'])) {
+    for (const item of obj['newTasks']) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const title = typeof rec['title'] === 'string' ? rec['title'].trim() : '';
+      const rawPath = typeof rec['filePath'] === 'string' ? rec['filePath'].trim() : '';
+      if (!title || !rawPath) continue;
+      let safePath = rawPath;
+      try {
+        safePath = sanitizeFactoryZipPath(rawPath);
+      } catch {
+        continue;
+      }
+      const priority: FactoryTaskPriority =
+        rec['priority'] === 'high' || rec['priority'] === 'low' ? rec['priority'] : 'medium';
+      const language =
+        typeof rec['language'] === 'string' && rec['language'].trim()
+          ? rec['language'].trim()
+          : inferLanguageFromPath(safePath);
+      newTasks.push({
+        title,
+        description:
+          typeof rec['description'] === 'string' && rec['description'].trim()
+            ? rec['description'].trim()
+            : title,
+        priority,
+        filePath: safePath,
+        language,
+        acceptanceCriteria: asStringArray(rec['acceptanceCriteria']),
+      });
+    }
+  }
+
+  const reopenTaskKeys = asStringArray(obj['reopenTaskKeys']);
+  const shouldRunPendingTasks =
+    obj['shouldRunPendingTasks'] === true ||
+    newTasks.length > 0 ||
+    reopenTaskKeys.length > 0;
+
+  return {
+    reply,
+    intent,
+    customerInstruction,
+    newTasks,
+    reopenTaskKeys,
+    shouldRunPendingTasks,
+  };
 }

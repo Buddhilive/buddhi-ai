@@ -37,39 +37,68 @@ export interface FactoryPlanRevisionRequest {
   selector: 'app-factory-plan-gate',
   imports: [LkBadge, LkButton, LkIcon, LkInput],
   host: {
-    class: 'block shrink-0 border-t border-amber-500/40 bg-card shadow-lg',
+    class: 'flex h-full min-h-0 flex-col bg-background',
   },
   template: `
-    <div class="flex max-h-[55vh] flex-col overflow-hidden">
+    <div class="flex h-full min-h-0 flex-col overflow-hidden">
       <!-- Header -->
       <div
-        class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-4 py-2.5"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5"
+        [class]="
+          mode() === 'overview' ? 'bg-muted/20' : 'bg-amber-500/10'
+        "
       >
         <div class="flex items-center gap-2">
           <lk-icon
-            [icon]="mode() === 'plan_gate' ? FileCodeIcon : AlertIcon"
+            [icon]="mode() === 'qa_stall' ? AlertIcon : FileCodeIcon"
             size="sm"
-            class="text-amber-600 dark:text-amber-400"
+            [class]="
+              mode() === 'overview'
+                ? 'text-primary'
+                : 'text-amber-600 dark:text-amber-400'
+            "
           />
           <div>
             <h2 class="text-sm font-semibold">
-              {{
-                mode() === 'plan_gate'
-                  ? 'Phase 2.5 Plan Gate — Review Blueprint DAG'
-                  : 'QA Verification Paused — Review Required'
-              }}
+              @switch (mode()) {
+                @case ('plan_gate') {
+                  Phase 2.5 Plan Gate — Review Blueprint DAG
+                }
+                @case ('qa_stall') {
+                  QA Verification Paused — Review Required
+                }
+                @default {
+                  Project Plan &amp; Blueprint DAG
+                }
+              }
             </h2>
             <p class="text-xs text-muted-foreground">
-              {{
-                mode() === 'plan_gate'
-                  ? 'Reorder, add, or remove planned files and confirm the verification command before coding starts.'
-                  : (pauseReason() || 'Bounded QA retries reached without a passing check.')
-              }}
+              @switch (mode()) {
+                @case ('plan_gate') {
+                  Reorder, add, or remove planned files and confirm the verification command before coding starts.
+                }
+                @case ('qa_stall') {
+                  {{ pauseReason() || 'Bounded QA retries reached without a passing check.' }}
+                }
+                @default {
+                  Approved architecture plan and verification command for this Next.js project.
+                }
+              }
             </p>
           </div>
         </div>
-        <span lkBadge variant="secondary" class="text-[11px]">
-          {{ mode() === 'plan_gate' ? editableFiles().length + ' planned files' : 'Action Required' }}
+        <span lkBadge [variant]="mode() === 'overview' ? 'outline' : 'secondary'" class="text-[11px]">
+          @switch (mode()) {
+            @case ('plan_gate') {
+              {{ editableFiles().length }} planned files
+            }
+            @case ('qa_stall') {
+              Action Required
+            }
+            @default {
+              {{ editableFiles().length > 0 ? editableFiles().length + ' planned files' : 'Pending Plan' }}
+            }
+          }
         </span>
       </div>
 
@@ -180,14 +209,14 @@ export interface FactoryPlanRevisionRequest {
               class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"
             >
               <lk-icon [icon]="TerminalIcon" size="xs" />
-              <span>Verification Command (Tier 2 OpenSandbox)</span>
+              <span>Verification Command (Browser WebContainer)</span>
             </label>
             <input
               id="plan-gate-verify-cmd"
               lkInput
               type="text"
               class="h-8 font-mono text-xs"
-              placeholder="e.g., npm test || node --test"
+              placeholder="e.g., npx tsc --noEmit && npx vitest run"
               [value]="verificationCommand()"
               (input)="verificationCommand.set($any($event.target).value)"
             />
@@ -211,7 +240,7 @@ export interface FactoryPlanRevisionRequest {
           @if (validationError(); as err) {
             <p role="alert" class="text-xs text-destructive">{{ err }}</p>
           }
-        } @else {
+        } @else if (mode() === 'qa_stall') {
           <!-- QA Stall Summary -->
           @if (qaReport(); as report) {
             <div class="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
@@ -227,15 +256,98 @@ export interface FactoryPlanRevisionRequest {
               }
             </div>
           }
+        } @else {
+          <!-- Overview Mode (read-only approved plan summary) -->
+          @if (blueprint(); as bp) {
+            <div class="space-y-3 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium text-muted-foreground">Verification Command</span>
+                <code class="rounded bg-muted px-2 py-0.5 font-mono text-[11px]">
+                  {{ bp.verificationCommand }}
+                </code>
+              </div>
+
+              <div class="space-y-1.5">
+                <span class="font-medium text-muted-foreground">Approved File DAG</span>
+                <ul class="divide-y divide-border rounded-md border border-border">
+                  @for (node of bp.files; track node.path) {
+                    <li class="px-2.5 py-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-mono font-medium">{{ node.path }}</span>
+                        <span lkBadge variant="outline" class="text-[10px]">{{ node.language }}</span>
+                      </div>
+                      <p class="mt-0.5 text-[11px] text-muted-foreground">{{ node.purpose }}</p>
+                    </li>
+                  }
+                </ul>
+              </div>
+
+              @if (bp.decisions.length > 0) {
+                <div class="space-y-1">
+                  <span class="font-medium text-muted-foreground">Architecture Decisions</span>
+                  <ul class="list-disc space-y-0.5 pl-4 text-muted-foreground">
+                    @for (d of bp.decisions; track $index) {
+                      <li>{{ d }}</li>
+                    }
+                  </ul>
+                </div>
+              }
+            </div>
+          } @else {
+            <div class="flex flex-col items-center justify-center rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+              <p class="font-medium text-foreground">No Blueprint Plan Yet</p>
+              <p class="mt-1">
+                Start the build or chat with the Project Manager to generate a PRD and Next.js Architecture Blueprint for your approval here.
+              </p>
+            </div>
+          }
         }
       </div>
 
       <!-- Footer Actions -->
-      <div
-        class="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-4 py-2.5"
-      >
-        @if (mode() === 'plan_gate') {
-          <div class="flex flex-wrap items-center gap-2">
+      @if (mode() !== 'overview') {
+        <div
+          class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-4 py-2.5"
+        >
+          @if (mode() === 'plan_gate') {
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                lkButton
+                type="button"
+                variant="outline"
+                size="sm"
+                class="h-8 gap-1.5 text-xs"
+                [disabled]="isBusy()"
+                (click)="onRevise(false)"
+              >
+                <lk-icon [icon]="RefreshIcon" size="xs" />
+                <span>Revise Blueprint</span>
+              </button>
+              <button
+                lkButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="h-8 text-xs"
+                [disabled]="isBusy()"
+                (click)="onRevise(true)"
+              >
+                Revise PRD + Blueprint
+              </button>
+            </div>
+
+            <button
+              lkButton
+              type="button"
+              size="sm"
+              class="h-8 gap-1.5 text-xs"
+              [disabled]="isBusy() || editableFiles().length === 0"
+              (click)="onApprove()"
+            >
+              <lk-icon [icon]="CheckIcon" size="xs" />
+              <span>Approve &amp; Build</span>
+            </button>
+          } @else {
             <button
               lkButton
               type="button"
@@ -243,67 +355,31 @@ export interface FactoryPlanRevisionRequest {
               size="sm"
               class="h-8 gap-1.5 text-xs"
               [disabled]="isBusy()"
-              (click)="onRevise(false)"
+              (click)="resumeRequested.emit()"
             >
               <lk-icon [icon]="RefreshIcon" size="xs" />
-              <span>Revise Blueprint</span>
+              <span>Retry Verification</span>
             </button>
+
             <button
               lkButton
               type="button"
-              variant="ghost"
               size="sm"
-              class="h-8 text-xs"
+              class="h-8 gap-1.5 text-xs"
               [disabled]="isBusy()"
-              (click)="onRevise(true)"
+              (click)="continueToDocsRequested.emit()"
             >
-              Revise PRD + Blueprint
+              <lk-icon [icon]="CheckIcon" size="xs" />
+              <span>Continue to Docs &amp; Export</span>
             </button>
-          </div>
-
-          <button
-            lkButton
-            type="button"
-            size="sm"
-            class="h-8 gap-1.5 text-xs"
-            [disabled]="isBusy() || editableFiles().length === 0"
-            (click)="onApprove()"
-          >
-            <lk-icon [icon]="CheckIcon" size="xs" />
-            <span>Approve &amp; Build</span>
-          </button>
-        } @else {
-          <button
-            lkButton
-            type="button"
-            variant="outline"
-            size="sm"
-            class="h-8 gap-1.5 text-xs"
-            [disabled]="isBusy()"
-            (click)="resumeRequested.emit()"
-          >
-            <lk-icon [icon]="RefreshIcon" size="xs" />
-            <span>Retry Verification</span>
-          </button>
-
-          <button
-            lkButton
-            type="button"
-            size="sm"
-            class="h-8 gap-1.5 text-xs"
-            [disabled]="isBusy()"
-            (click)="continueToDocsRequested.emit()"
-          >
-            <lk-icon [icon]="CheckIcon" size="xs" />
-            <span>Continue to Docs &amp; Export</span>
-          </button>
-        }
-      </div>
+          }
+        </div>
+      }
     </div>
   `,
 })
 export class FactoryPlanGateComponent {
-  readonly mode = input<'plan_gate' | 'qa_stall'>('plan_gate');
+  readonly mode = input<'plan_gate' | 'qa_stall' | 'overview'>('plan_gate');
   readonly blueprint = input<FactoryBlueprintDag | null>(null);
   readonly qaReport = input<FactoryQaReportArtifact | null>(null);
   readonly pauseReason = input<string | null>(null);
@@ -424,7 +500,8 @@ export class FactoryPlanGateComponent {
     this.approvePlan.emit({
       files: sanitizedFiles,
       interfaces: base?.interfaces ?? [],
-      verificationCommand: this.verificationCommand().trim() || base?.verificationCommand || 'node --test',
+      verificationCommand:
+        this.verificationCommand().trim() || base?.verificationCommand || 'npx tsc --noEmit',
       decisions: base?.decisions ?? [],
     });
   }

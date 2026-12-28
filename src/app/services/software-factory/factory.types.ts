@@ -30,7 +30,57 @@ export type FactoryArtifactKind = 'prd' | 'blueprint_dag' | 'qa_report' | 'readm
 
 export type FactoryAstStatus = 'pending' | 'valid' | 'syntax_error';
 
-export type FactoryEpisodicNoteKind = 'decision' | 'bug_lesson' | 'constraint';
+export type FactoryEpisodicNoteKind = 'decision' | 'bug_lesson' | 'constraint' | 'customer_instruction';
+
+export type FactoryTaskStatus =
+  | 'backlog'
+  | 'todo'
+  | 'in_progress'
+  | 'in_review'
+  | 'done'
+  | 'blocked';
+
+export type FactoryTaskPriority = 'high' | 'medium' | 'low';
+
+export interface FactoryTaskRecord {
+  readonly id: string;
+  readonly projectId: string;
+  readonly displayKey: string;
+  readonly title: string;
+  readonly description: string;
+  readonly status: FactoryTaskStatus;
+  readonly priority: FactoryTaskPriority;
+  readonly assigneeRole: FactoryRole;
+  readonly phase: FactoryPhase;
+  readonly linkedFilePaths: readonly string[];
+  readonly dependsOnTaskIds: readonly string[];
+  readonly acceptanceCriteria: readonly string[];
+  readonly qaAttempts: number;
+  readonly lastAgentNote?: string;
+  readonly position: number;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export type FactoryMessageSender = 'customer' | 'product_manager' | 'system';
+
+export type FactoryMessageIntent =
+  | 'brief'
+  | 'clarification'
+  | 'change_request'
+  | 'status'
+  | 'plan_delta'
+  | 'delivery';
+
+export interface FactoryMessageRecord {
+  readonly id: string;
+  readonly projectId: string;
+  readonly sender: FactoryMessageSender;
+  readonly intent?: FactoryMessageIntent;
+  readonly content: string;
+  readonly linkedTaskIds: readonly string[];
+  readonly createdAt: number;
+}
 
 export type FactoryAstSymbolKind = 'function' | 'class' | 'interface' | 'type' | 'export';
 
@@ -195,6 +245,10 @@ export type FactoryOrchestratorEventKind =
   | 'verification_finished'
   | 'guardrail_nudge'
   | 'guardrail_pause'
+  | 'task_created'
+  | 'task_updated'
+  | 'task_moved'
+  | 'pm_message'
   | 'project_completed'
   | 'project_paused'
   | 'project_error';
@@ -1001,6 +1055,47 @@ export type FactoryWorkerRequest =
       readonly id: number;
       readonly type: 'factoryListBenchmarkResults';
       readonly payload: { readonly runId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertTask';
+      readonly payload: { readonly task: FactoryTaskRecord };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertTasks';
+      readonly payload: { readonly tasks: readonly FactoryTaskRecord[] };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryListTasks';
+      readonly payload: { readonly projectId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpdateTaskStatus';
+      readonly payload: {
+        readonly id: string;
+        readonly status: FactoryTaskStatus;
+        readonly assigneeRole?: FactoryRole;
+        readonly lastAgentNote?: string;
+        readonly qaAttempts?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryDeleteTask';
+      readonly payload: { readonly id: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryAppendMessage';
+      readonly payload: { readonly message: FactoryMessageRecord };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryListMessages';
+      readonly payload: { readonly projectId: string; readonly limit?: number };
     };
 
 export type FactoryAblationArm = 'B1' | 'B2' | 'V3' | 'FULL';

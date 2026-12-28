@@ -33,16 +33,19 @@ import { LkButton } from '../../components/ui/button';
 import { LkIcon } from '../../components/ui/icon/icon';
 import { FactoryOrchestratorService } from '../../services/software-factory/factory-orchestrator.service';
 import { FactoryPersistenceService } from '../../services/software-factory/factory-persistence.service';
+import { FactoryPmChatService } from '../../services/software-factory/factory-pm-chat.service';
 import {
   type FactoryBlueprintDag,
   type FactoryCheckpointRecord,
   type FactoryFileRecord,
+  type FactoryMessageRecord,
   type FactoryPhase,
   type FactoryPrdArtifact,
   type FactoryProject,
   type FactoryProjectStatus,
   type FactoryQaReportArtifact,
   type FactoryRole,
+  type FactoryTaskRecord,
   type FactoryTurnTelemetry,
   type SandboxHealthSummary,
 } from '../../services/software-factory/factory.types';
@@ -50,10 +53,7 @@ import { WebContainerService } from '../../services/webcontainer/webcontainer.se
 import { LkToastService } from '../../services/toast.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
 import type { FactoryStationId } from './components/factory-pixel-art';
-import {
-  FactoryPlanGateComponent,
-  type FactoryPlanRevisionRequest,
-} from './components/factory-plan-gate.component';
+import type { FactoryPlanRevisionRequest } from './components/factory-plan-gate.component';
 import { FactorySimulationCanvasComponent } from './components/factory-simulation-canvas.component';
 import { FactoryWhiteboardComponent } from './components/factory-whiteboard.component';
 import {
@@ -80,7 +80,6 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
     LkIcon,
     FactoryWhiteboardComponent,
     FactorySimulationCanvasComponent,
-    FactoryPlanGateComponent,
     FactoryWorkbenchComponent,
   ],
   host: {
@@ -182,7 +181,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
     } @else {
       <!-- Split Office + Workbench Layout -->
       <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
-        <!-- Left Pane: Docked Whiteboard + 2D Agentopia Factory Floor + Slide-in Plan Gate -->
+        <!-- Left Pane: Docked Whiteboard + Full-Height 2D Agentopia Factory Floor -->
         <div
           class="flex min-h-0 min-w-0 flex-col overflow-hidden"
           [class]="workbenchOpen() ? 'h-[48%] shrink-0 lg:h-auto lg:flex-1' : 'flex-1'"
@@ -191,6 +190,8 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
             [phase]="effectivePhase()"
             [blueprint]="effectiveBlueprint()"
             [files]="files()"
+            [tasksDone]="tasksDoneCount()"
+            [tasksTotal]="effectiveTasks().length"
             [packResult]="isThisActiveProject() ? orchestrator.lastPackResult() : null"
             [telemetry]="effectiveTelemetry()"
             [sandboxHealth]="webcontainerHealth()"
@@ -210,34 +211,25 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [selectedRole]="selectedRole()"
               (agentSelected)="onAgentSelected($event)"
               (stationSelected)="onStationSelected($event)"
-              (approvalPromptClicked)="planGateExpanded.set(true)"
+              (approvalPromptClicked)="openPlanTab()"
             />
           </div>
-
-          @if (showPlanGate() && planGateExpanded()) {
-            <app-factory-plan-gate
-              [mode]="planGateMode()"
-              [blueprint]="effectiveBlueprint()"
-              [qaReport]="effectiveQaReport()"
-              [pauseReason]="effectivePauseReason()"
-              [isBusy]="isActiveProjectRunning()"
-              (approvePlan)="onApprovePlan($event)"
-              (revisePlan)="onRevisePlan($event)"
-              (resumeRequested)="resumeBuild()"
-              (continueToDocsRequested)="onContinueToDocs()"
-            />
-          }
         </div>
 
-        <!-- Right Pane: Tabbed Interactive Workbench -->
+        <!-- Right Pane: Tabbed Interactive Workbench (including Plan & Approval) -->
         @if (workbenchOpen()) {
           <aside
-            class="min-h-0 w-full flex-1 overflow-hidden border-t border-border lg:w-[460px] lg:flex-none lg:shrink-0 lg:border-t-0 lg:border-l xl:w-[540px]"
+            class="min-h-0 w-full flex-1 overflow-hidden border-t border-border lg:w-[480px] lg:flex-none lg:shrink-0 lg:border-t-0 lg:border-l xl:w-[560px]"
           >
             <app-factory-workbench
               [activeTab]="activeTab()"
+              [projectId]="project()?.id ?? ''"
               [projectTitle]="project()?.title ?? ''"
               [files]="files()"
+              [tasks]="effectiveTasks()"
+              [activeTaskId]="isThisActiveProject() ? (orchestrator.activeTask()?.id ?? null) : null"
+              [messages]="messages()"
+              [isPmResponding]="pmChat.isResponding()"
               [consoleLogs]="isThisActiveProject() ? orchestrator.consoleLogs() : []"
               [streamingText]="isThisActiveProject() ? orchestrator.streamingText() : ''"
               [prd]="effectivePrd()"
@@ -245,8 +237,18 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [qaReport]="effectiveQaReport()"
               [turnMetrics]="turnMetrics()"
               [checkpoints]="checkpoints()"
+              [planGateMode]="planGateMode()"
+              [planAttention]="showPlanGate()"
+              [pauseReason]="effectivePauseReason()"
+              [isBusy]="isActiveProjectRunning()"
               (tabChange)="activeTab.set($event)"
               (deleteFile)="deleteFile($event)"
+              (approvePlan)="onApprovePlan($event)"
+              (revisePlan)="onRevisePlan($event)"
+              (resumeRequested)="resumeBuild()"
+              (continueToDocsRequested)="onContinueToDocs()"
+              (sendPmMessage)="onSendPmMessage($event)"
+              (runPendingTasks)="onRunPendingTasks()"
             />
           </aside>
         }
@@ -282,6 +284,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   private readonly persistence = inject(FactoryPersistenceService);
   private readonly toast = inject(LkToastService);
   protected readonly orchestrator = inject(FactoryOrchestratorService);
+  protected readonly pmChat = inject(FactoryPmChatService);
   protected readonly webcontainer = inject(WebContainerService);
 
   protected readonly webcontainerHealth = computed<SandboxHealthSummary>(() => ({
@@ -305,6 +308,8 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
 
   protected readonly project = signal<FactoryProject | null>(null);
   protected readonly files = signal<readonly FactoryFileRecord[]>([]);
+  protected readonly storedTasks = signal<readonly FactoryTaskRecord[]>([]);
+  protected readonly messages = signal<readonly FactoryMessageRecord[]>([]);
   protected readonly checkpoints = signal<readonly FactoryCheckpointRecord[]>([]);
   protected readonly turnMetrics = signal<readonly FactoryTurnTelemetry[]>([]);
   protected readonly storedPrd = signal<FactoryPrdArtifact | null>(null);
@@ -316,7 +321,6 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected readonly workbenchOpen = signal<boolean>(true);
   protected readonly activeTab = signal<FactoryWorkbenchTab>('preview');
   protected readonly selectedRole = signal<FactoryRole>('product_manager');
-  protected readonly planGateExpanded = signal<boolean>(true);
   protected readonly leaveDialogOpen = signal<boolean>(false);
 
   private leaveResolver: ((allow: boolean) => void) | null = null;
@@ -357,6 +361,17 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
       : this.storedQaReport(),
   );
 
+  protected readonly effectiveTasks = computed<readonly FactoryTaskRecord[]>(() => {
+    if (this.isThisActiveProject() && this.orchestrator.tasks().length > 0) {
+      return this.orchestrator.tasks();
+    }
+    return this.storedTasks();
+  });
+
+  protected readonly tasksDoneCount = computed(
+    () => this.effectiveTasks().filter((t) => t.status === 'done').length,
+  );
+
   protected readonly effectivePauseReason = computed<string | null>(() =>
     this.isThisActiveProject() ? this.orchestrator.pauseReason() : null,
   );
@@ -378,9 +393,11 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     return false;
   });
 
-  protected readonly planGateMode = computed<'plan_gate' | 'qa_stall'>(() =>
-    this.effectiveStatus() === 'waiting_plan' ? 'plan_gate' : 'qa_stall',
-  );
+  protected readonly planGateMode = computed<'plan_gate' | 'qa_stall' | 'overview'>(() => {
+    if (this.effectiveStatus() === 'waiting_plan') return 'plan_gate';
+    if (this.showPlanGate()) return 'qa_stall';
+    return 'overview';
+  });
 
   constructor() {
     this.orchestrator.events$
@@ -390,7 +407,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
         if (!proj || ev.projectId !== proj.id) return;
 
         if (ev.kind === 'plan_gate_waiting' || ev.kind === 'guardrail_pause') {
-          this.planGateExpanded.set(true);
+          this.openPlanTab();
         }
 
         if (ev.kind === 'project_completed') {
@@ -403,6 +420,10 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
           ev.kind === 'file_patched' ||
           ev.kind === 'turn_completed' ||
           ev.kind === 'phase_changed' ||
+          ev.kind === 'task_created' ||
+          ev.kind === 'task_updated' ||
+          ev.kind === 'task_moved' ||
+          ev.kind === 'pm_message' ||
           ev.kind === 'plan_gate_waiting' ||
           ev.kind === 'project_completed' ||
           ev.kind === 'project_paused' ||
@@ -508,6 +529,43 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     }
   }
 
+  protected openPlanTab(): void {
+    this.workbenchOpen.set(true);
+    this.activeTab.set('plan');
+  }
+
+  protected async onSendPmMessage(text: string): Promise<void> {
+    const proj = this.project();
+    if (!proj) return;
+    try {
+      const res = await this.pmChat.sendCustomerMessage({
+        project: proj,
+        text,
+        prd: this.effectivePrd(),
+        blueprint: this.effectiveBlueprint(),
+      });
+      await this.refreshProjectData(proj.id);
+      if (res.createdTasks.length > 0 || res.reopenedTasks.length > 0) {
+        this.toast.success(
+          `PM updated the Kanban board (${res.createdTasks.length} new, ${res.reopenedTasks.length} reopened).`,
+        );
+      }
+    } catch (err) {
+      this.toast.error(err instanceof Error ? err.message : 'PM failed to respond.');
+    }
+  }
+
+  protected async onRunPendingTasks(): Promise<void> {
+    const proj = this.project();
+    if (!proj) return;
+    try {
+      await this.orchestrator.runPendingTasks(proj.id);
+      await this.refreshProjectData(proj.id);
+    } catch (err) {
+      this.toast.error(err instanceof Error ? err.message : 'Failed to execute pending tasks.');
+    }
+  }
+
   protected async onContinueToDocs(): Promise<void> {
     const proj = this.project();
     if (!proj) return;
@@ -524,11 +582,13 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     this.workbenchOpen.set(true);
     switch (role) {
       case 'product_manager':
+        this.activeTab.set('chat');
+        break;
       case 'architect':
-        this.activeTab.set('artifacts');
+        this.activeTab.set('plan');
         break;
       case 'engineer':
-        this.activeTab.set('files');
+        this.activeTab.set('board');
         break;
       case 'qa_engineer':
         this.activeTab.set('console');
@@ -541,15 +601,15 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     switch (station) {
       case 'product_desk':
         this.selectedRole.set('product_manager');
-        this.activeTab.set('artifacts');
+        this.activeTab.set('chat');
         break;
       case 'architecture_board':
         this.selectedRole.set('architect');
-        this.activeTab.set('artifacts');
+        this.activeTab.set('plan');
         break;
       case 'coding_cubicles':
         this.selectedRole.set('engineer');
-        this.activeTab.set('files');
+        this.activeTab.set('board');
         break;
       case 'sandbox_lab':
         this.selectedRole.set('qa_engineer');
@@ -612,7 +672,9 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     try {
       await this.refreshProjectData(id);
       const proj = this.project();
-      if (proj && autoStart && proj.status === 'idle' && !this.orchestrator.isRunning()) {
+      if (proj && proj.status === 'waiting_plan') {
+        this.openPlanTab();
+      } else if (proj && autoStart && proj.status === 'idle' && !this.orchestrator.isRunning()) {
         void this.startBuild();
       }
     } catch (err) {
@@ -624,17 +686,26 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   }
 
   private async refreshProjectData(id: string): Promise<void> {
-    const [proj, files, checkpoints, artifacts, metrics] = await Promise.all([
+    const [proj, files, checkpoints, artifacts, metrics, tasks] = await Promise.all([
       this.persistence.getProject(id),
       this.persistence.listFiles(id),
       this.persistence.listCheckpoints(id),
       this.persistence.listArtifacts(id),
       this.persistence.listTurnMetrics(id),
+      typeof this.persistence.listTasks === 'function'
+        ? this.persistence.listTasks(id)
+        : Promise.resolve([]),
     ]);
     this.project.set(proj);
     this.files.set(files);
     this.checkpoints.set(checkpoints);
     this.turnMetrics.set(metrics);
+    this.storedTasks.set(tasks);
+
+    if (proj && typeof this.persistence.listMessages === 'function') {
+      const msgs = await this.pmChat.loadMessages(proj).catch(() => []);
+      this.messages.set(msgs);
+    }
 
     const latestByKind = (kind: string) =>
       artifacts
