@@ -5,6 +5,22 @@ All notable changes to `buddhi-ai` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-28
+
+### Added
+
+- **MemGPT hierarchical memory** (`src/app/services/memory/`): Opt-in tiered memory with Core, Recall, and Archival tables in PGlite + `pgvector` (hybrid RRF with FTS fallback), context budgeting & FIFO eviction, adaptive `<mem_call>` execution loop, and Trace panel spans (`memory_load`, `heartbeat`, `memory_tool`, `memory_evict`).
+- **Mem0 / Mem0g long-term memory**: Bi-temporal relational knowledge graph (`mem_entities`, `mem_relations`, `mem_memory_history`), 2-pass `rawMode` consolidation pipeline (`ADD`, `UPDATE`, `DELETE`, `NOOP`), preemptible batch scheduling, and selectable memory modes (`Off | MemGPT | Mem0 | Hybrid`).
+- **OpenAlex Research Search**: Academic paper search service (`OpenAlexSearchService`) with optional API key configuration and key testing in Settings, `search_openalex` chat tool integration, publication year range and arXiv-only filters, abstract reconstruction, and disambiguated author-year citation keys.
+- **LitLLM Literature Review (`Research` mode)**: In-chat **Chat | Research** mode toggle (with locked OpenAlex, Reasoning, and KB toggles when active), 4-stage in-browser LitLLM pipeline (keyword extraction, multi-query OpenAlex retrieval + optional KB, hybrid `EmbeddingGemma` + LLM re-ranking, and plan-based synthesis), **Auto | Guided** execution with interactive paper-selection & editable-outline checkpoint card, `rawMode` grounded review generation without persona preamble, context-aware follow-up turns, Trace spans (`research_keywords`, `research_rerank`, `research_plan`), and one-click **Copy BibTeX** / **Export Markdown** actions.
+- PGlite `chats` schema migration for `mode` and `research_state`, plus Research thread indicators in the sidebar and Chat History page.
+
+### Changed
+
+- Renamed the primary sidebar **New Chat** button to **New** (and updated the History page CTA to match).
+- Hidden Agent Lab UI entry points (sidebar link, Settings compute card) and redirected `/app/lab*` routes to `/app/chat` while keeping the underlying implementation dormant as a stub for future use.
+- Updated `ACKNOWLEDGEMENTS.md` with the LitLLM paper and adaptation notes.
+
 ## [3.0.2] - 2026-12-13
 
 ### Added
