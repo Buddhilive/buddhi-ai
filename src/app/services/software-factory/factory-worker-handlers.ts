@@ -23,6 +23,10 @@ import type {
   FactoryDocChunkInput,
   FactoryDocRecord,
   FactoryDocSearchHit,
+  FactoryEpisodicNote,
+  FactoryEpisodicNoteInput,
+  FactoryEpisodicNoteKind,
+  FactoryEpisodicSearchHit,
   FactoryFileRecord,
   FactoryGateContext,
   FactoryPhase,
@@ -33,6 +37,7 @@ import type {
   FactoryRankedEntry,
   FactoryRlmExecResult,
   FactoryRole,
+  FactorySalienceEntry,
   FactoryTurnTelemetry,
 } from './factory.types';
 
@@ -1018,4 +1023,202 @@ export async function handleFactorySearchDocsHybrid(
     hits.push({ doc, score: item.score });
   }
   return hits;
+}
+
+function mapEpisodicNoteRow(row: Record<string, unknown>): FactoryEpisodicNote {
+  return {
+    id: String(row['id']),
+    projectId: String(row['project_id']),
+    kind: String(row['kind'] ?? 'decision') as FactoryEpisodicNoteKind,
+    summary: String(row['summary'] ?? ''),
+    importance: toNumber(row['importance'], 5),
+    createdAt: toNumber(row['created_at'], 0),
+    lastUsedAt: toNumber(row['last_used_at'], 0),
+  };
+}
+
+export async function handleFactoryUpsertEpisodicNote(
+  db: PGlite,
+  note: FactoryEpisodicNoteInput,
+): Promise<FactoryEpisodicNote> {
+  const now = Date.now();
+  const id =
+    note.id?.trim() ||
+    `epi:${note.projectId}:${now.toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+  const summary = note.summary.trim();
+  const importance = Number.isFinite(note.importance) ? Number(note.importance) : 5.0;
+  const createdAt = note.createdAt ?? now;
+  const lastUsedAt = note.lastUsedAt ?? createdAt;
+  const vecLiteral =
+    note.embedding && note.embedding.length > 0 ? `[${note.embedding.join(',')}]` : null;
+
+  await db.query(
+    `INSERT INTO factory_episodic_notes (
+      id, project_id, kind, summary, importance, created_at, last_used_at, embedding
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::vector)
+    ON CONFLICT (id) DO UPDATE SET
+      kind = EXCLUDED.kind,
+      summary = EXCLUDED.summary,
+      importance = EXCLUDED.importance,
+      last_used_at = EXCLUDED.last_used_at,
+      embedding = COALESCE(EXCLUDED.embedding, factory_episodic_notes.embedding)`,
+    [id, note.projectId, note.kind, summary, importance, createdAt, lastUsedAt, vecLiteral],
+  );
+
+  return {
+    id,
+    projectId: note.projectId,
+    kind: note.kind,
+    summary,
+    importance,
+    createdAt,
+    lastUsedAt,
+  };
+}
+
+export async function handleFactoryListEpisodicNotes(
+  db: PGlite,
+  projectId: string,
+  limit = 20,
+): Promise<readonly FactoryEpisodicNote[]> {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const res = await db.query<Record<string, unknown>>(
+    `SELECT id, project_id, kind, summary, importance, created_at, last_used_at
+     FROM factory_episodic_notes
+     WHERE project_id = $1
+     ORDER BY importance DESC, last_used_at DESC, id ASC
+     LIMIT $2`,
+    [projectId, safeLimit],
+  );
+  return res.rows.map(mapEpisodicNoteRow);
+}
+
+export async function handleFactoryTouchEpisodicNotes(
+  db: PGlite,
+  projectId: string,
+  ids: readonly string[],
+  usedAt = Date.now(),
+): Promise<{ readonly updatedCount: number }> {
+  if (ids.length === 0) return { updatedCount: 0 };
+  const res = await db.query<{ id: string }>(
+    `UPDATE factory_episodic_notes
+     SET last_used_at = $3
+     WHERE project_id = $1 AND id = ANY($2::text[])
+     RETURNING id`,
+    [projectId, [...ids], usedAt],
+  );
+  return { updatedCount: res.rows.length };
+}
+
+/**
+ * Ranks inline episodic notes via hybrid pgvector + keyword/FTS + salience decay.
+ * Gracefully falls back to salience + keyword ranking when embeddings are absent.
+ */
+export async function handleFactorySearchEpisodicNotes(
+  db: PGlite,
+  wasm: FactoryWasmKernel | null,
+  params: {
+    readonly projectId: string;
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly limit?: number;
+  },
+): Promise<readonly FactoryEpisodicSearchHit[]> {
+  const limit = Math.max(1, Math.min(20, Math.floor(params.limit ?? 3)));
+  const allNotes = await handleFactoryListEpisodicNotes(db, params.projectId, 100);
+  if (allNotes.length === 0) return [];
+
+  const byId = new Map<string, FactoryEpisodicNote>();
+  for (const n of allNotes) {
+    byId.set(n.id, n);
+  }
+
+  const trimmed = params.query.trim();
+  const ftsRanks: FactoryRankedEntry[] = [];
+  if (trimmed) {
+    const ftsRes = await db.query<{ id: string; rank: number }>(
+      `SELECT id, ts_rank_cd(to_tsvector('english', summary), plainto_tsquery('english', $2)) AS rank
+       FROM factory_episodic_notes
+       WHERE project_id = $1
+         AND to_tsvector('english', summary) @@ plainto_tsquery('english', $2)
+       ORDER BY rank DESC, importance DESC, id ASC
+       LIMIT 40`,
+      [params.projectId, trimmed],
+    );
+    ftsRes.rows.forEach((row, idx) => {
+      ftsRanks.push({ id: row.id, rank: idx + 1, score: Number(row.rank) });
+    });
+
+    if (ftsRanks.length === 0) {
+      const pattern = escapeFactoryLikePattern(trimmed);
+      const likeRes = await db.query<{ id: string }>(
+        `SELECT id FROM factory_episodic_notes
+         WHERE project_id = $1 AND summary ILIKE $2 ESCAPE '\\'
+         ORDER BY importance DESC, last_used_at DESC, id ASC
+         LIMIT 40`,
+        [params.projectId, pattern],
+      );
+      likeRes.rows.forEach((row, idx) => {
+        ftsRanks.push({ id: row.id, rank: idx + 1 });
+      });
+    }
+  }
+
+  const vectorRanks: FactoryRankedEntry[] = [];
+  if (params.queryEmbedding && params.queryEmbedding.length > 0) {
+    const vecLiteral = `[${params.queryEmbedding.join(',')}]`;
+    const vecRes = await db.query<{ id: string; dist: number }>(
+      `SELECT id, (embedding <=> $2::vector) AS dist
+       FROM factory_episodic_notes
+       WHERE project_id = $1 AND embedding IS NOT NULL
+       ORDER BY embedding <=> $2::vector ASC, id ASC
+       LIMIT 40`,
+      [params.projectId, vecLiteral],
+    );
+    vecRes.rows.forEach((row, idx) => {
+      vectorRanks.push({ id: row.id, rank: idx + 1, score: 1 - Number(row.dist) });
+    });
+  }
+
+  // Always seed salience entries so even if neither vector nor FTS matched, top salient notes surface.
+  const nowMs = Date.now();
+  const salience: FactorySalienceEntry[] = allNotes.map((n) => ({
+    id: n.id,
+    importance: n.importance,
+    last_used_at: n.lastUsedAt,
+  }));
+
+  if (wasm) {
+    const fused = wasm.fuseRrf({
+      vector_ranks: vectorRanks,
+      fts_ranks: ftsRanks.length > 0 ? ftsRanks : allNotes.map((n, i) => ({ id: n.id, rank: i + 1 })),
+      salience,
+      now_ms: nowMs,
+      limit,
+    });
+    const hits: FactoryEpisodicSearchHit[] = [];
+    for (const item of fused) {
+      const note = byId.get(item.id);
+      if (note) {
+        hits.push({ note, score: item.score });
+      }
+    }
+    return hits;
+  }
+
+  // Deterministic JS fallback when WASM is unavailable
+  const queryTerms = trimmed
+    .toLowerCase()
+    .split(/\W+/)
+    .filter((t) => t.length >= 3);
+  const scored = allNotes.map((note) => {
+    const lower = note.summary.toLowerCase();
+    const keywordHits = queryTerms.reduce((acc, term) => acc + (lower.includes(term) ? 1 : 0), 0);
+    const ageHours = Math.max(0, (nowMs - note.lastUsedAt) / (1000 * 60 * 60));
+    const recency = Math.pow(0.5, ageHours / 24);
+    const score = (note.importance / 10) * (0.5 + 0.5 * recency) + keywordHits * 0.25;
+    return { note, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit);
 }

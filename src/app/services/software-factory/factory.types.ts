@@ -131,6 +131,91 @@ export interface FactoryEpisodicNote {
   readonly lastUsedAt: number;
 }
 
+export interface FactoryEpisodicNoteInput {
+  readonly id?: string;
+  readonly projectId: string;
+  readonly kind: FactoryEpisodicNoteKind;
+  readonly summary: string;
+  readonly importance?: number;
+  readonly createdAt?: number;
+  readonly lastUsedAt?: number;
+  readonly embedding?: readonly number[];
+}
+
+export interface FactoryEpisodicSearchHit {
+  readonly note: FactoryEpisodicNote;
+  readonly score: number;
+}
+
+export interface FactoryPrdArtifact {
+  readonly goals: readonly string[];
+  readonly userStories: readonly string[];
+  readonly acceptanceCriteria: readonly string[];
+  readonly constraints: readonly string[];
+  readonly clarifyingQuestions?: readonly string[];
+}
+
+export interface FactoryQaReportArtifact {
+  readonly tier: FactoryComputeTier;
+  readonly status: FactoryVerificationStatus;
+  readonly verified: boolean;
+  readonly exitCode: number | null;
+  readonly attempts: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly digest?: FactoryLogDigestResult;
+  readonly fallbackReason?: string;
+  readonly haltedReason?: string;
+  readonly updatedAt: number;
+}
+
+export interface FactoryOrchestratorCheckpointState {
+  readonly prd?: FactoryPrdArtifact;
+  readonly blueprint?: FactoryBlueprintDag;
+  readonly nextFileIndex: number;
+  readonly qaAttempts: number;
+  readonly qaReport?: FactoryQaReportArtifact;
+  readonly pauseReason?: string;
+  readonly lastError?: string;
+}
+
+export type FactoryOrchestratorEventKind =
+  | 'phase_changed'
+  | 'role_changed'
+  | 'turn_started'
+  | 'turn_completed'
+  | 'rlm_inspected'
+  | 'file_written'
+  | 'file_patched'
+  | 'plan_gate_waiting'
+  | 'plan_approved'
+  | 'plan_revision_requested'
+  | 'verification_started'
+  | 'verification_finished'
+  | 'guardrail_nudge'
+  | 'guardrail_pause'
+  | 'project_completed'
+  | 'project_paused'
+  | 'project_error';
+
+export interface FactoryOrchestratorEvent {
+  readonly kind: FactoryOrchestratorEventKind;
+  readonly projectId: string;
+  readonly phase: FactoryPhase;
+  readonly role: FactoryRole | null;
+  readonly message: string;
+  readonly filePath?: string;
+  readonly timestamp: number;
+  readonly detail?: Readonly<Record<string, unknown>>;
+}
+
+export interface FactoryOrchestratorRunOptions {
+  /** Optional override to enable prefixCacheKey across sibling Phase 3 file turns (for Phase 6 ablation). */
+  readonly enablePrefixCache?: boolean;
+  /** Optional AbortSignal to cancel an active run cleanly. */
+  readonly signal?: AbortSignal;
+}
+
 export interface FactoryTurnTelemetry {
   readonly id: string;
   readonly projectId: string;
@@ -761,6 +846,35 @@ export type FactoryWorkerRequest =
         readonly query: string;
         readonly queryEmbedding?: readonly number[];
         readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertEpisodicNote';
+      readonly payload: { readonly note: FactoryEpisodicNoteInput };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryListEpisodicNotes';
+      readonly payload: { readonly projectId: string; readonly limit?: number };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factorySearchEpisodicNotes';
+      readonly payload: {
+        readonly projectId: string;
+        readonly query: string;
+        readonly queryEmbedding?: readonly number[];
+        readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryTouchEpisodicNotes';
+      readonly payload: {
+        readonly projectId: string;
+        readonly ids: readonly string[];
+        readonly usedAt?: number;
       };
     };
 

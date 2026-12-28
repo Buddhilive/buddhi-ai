@@ -1,0 +1,1762 @@
+import { inject, Injectable, InjectionToken, signal } from '@angular/core';
+import { Subject } from 'rxjs';
+import type {
+  OpenAiChatCompletionRequest,
+  OpenAiChatCompletionResponse,
+} from '../ai-engines/ai-engine.types';
+import { LiteRtLmEngineService } from '../ai-engines/litert-lm-engine.service';
+import { FactoryComputeRouter } from './factory-compute-router';
+import {
+  EvidenceLedger,
+  FuzzyReplaceEngine,
+  RepeatCallTracker,
+} from './factory-guardrails';
+import { FactoryHarnessService } from './factory-harness.service';
+import { FactoryPersistenceService } from './factory-persistence.service';
+import {
+  buildArchitecturePackItems,
+  buildCodingPackItems,
+  buildDocumentationPackItems,
+  buildQaPackItems,
+  buildRequirementsPackItems,
+  buildSyntaxRepairPackItems,
+  FACTORY_MAX_ACTIVE_INPUT_TOKENS,
+  FACTORY_MAX_CONTEXT_WINDOW,
+  FACTORY_MAX_QA_RETRIES,
+  formatAstSignaturesForPrompt,
+  formatCapabilitiesForPrompt,
+  formatEpisodicNotesForPrompt,
+  inferLanguageFromPath,
+  parseBlueprintDag,
+  parseCodingResponse,
+  parsePrdArtifact,
+  parseQaActionResponse,
+  validateAndSortBlueprintDag,
+} from './factory-protocol';
+import type {
+  FactoryAstSymbolRecord,
+  FactoryBlueprintDag,
+  FactoryBlueprintFileNode,
+  FactoryCheckpointRecord,
+  FactoryEpisodicNote,
+  FactoryFileRecord,
+  FactoryOrchestratorCheckpointState,
+  FactoryOrchestratorEvent,
+  FactoryOrchestratorEventKind,
+  FactoryOrchestratorRunOptions,
+  FactoryPackItem,
+  FactoryPackResult,
+  FactoryPhase,
+  FactoryPrdArtifact,
+  FactoryProject,
+  FactoryProjectStatus,
+  FactoryQaReportArtifact,
+  FactoryRole,
+  FactoryTurnTelemetry,
+  SandboxCommandChunk,
+} from './factory.types';
+import { SandboxBridgeService } from './sandbox-bridge.service';
+
+export interface FactoryLlmAdapter {
+  ensureModelReady(modelId: string, signal?: AbortSignal): Promise<void>;
+  complete(
+    request: OpenAiChatCompletionRequest,
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly onChunk?: (text: string) => void;
+    },
+  ): Promise<OpenAiChatCompletionResponse>;
+  flushConversation(signal?: AbortSignal): Promise<void>;
+}
+
+export interface FactoryEmbeddingAdapter {
+  embed(text: string): Promise<readonly number[] | undefined>;
+}
+
+export const FACTORY_LLM_ADAPTER = new InjectionToken<FactoryLlmAdapter>('FACTORY_LLM_ADAPTER');
+export const FACTORY_EMBEDDING_ADAPTER = new InjectionToken<FactoryEmbeddingAdapter>(
+  'FACTORY_EMBEDDING_ADAPTER',
+);
+
+const MAX_FORMAT_REPAIR_RETRIES = 1;
+const MAX_CONSOLE_LOG_CHUNKS = 200;
+
+function makeId(prefix: string): string {
+  return `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error && err.name === 'AbortError') return true;
+  return false;
+}
+
+function extractResponseText(res: OpenAiChatCompletionResponse): string {
+  return res.choices[0]?.message?.content ?? '';
+}
+
+function extractFilePointerCandidate(
+  pointers: readonly string[],
+  files: readonly FactoryFileRecord[],
+): FactoryFileRecord | null {
+  if (pointers.length === 0 || files.length === 0) return null;
+  for (const rawPointer of pointers) {
+    const cleaned = rawPointer
+      .replaceAll('\\', '/')
+      .replace(/:\d+(?::\d+)?$/, '')
+      .replace(/^\.\/+/, '')
+      .replace(/^\/+/, '');
+    const exact = files.find((f) => f.path === cleaned);
+    if (exact) return exact;
+    const suffix = files.find((f) => cleaned.endsWith(f.path) || f.path.endsWith(cleaned));
+    if (suffix) return suffix;
+  }
+  return null;
+}
+
+/**
+ * MetaGPT + ChatDev SOP DAG Orchestrator with bounded Depth-1 RLM inspection,
+ * strict <= 5,600 active input token U-curve packing, per-file PGlite checkpoints,
+ * inline episodic memory, and bounded QA verification guardrails.
+ */
+@Injectable({ providedIn: 'root' })
+export class FactoryOrchestratorService {
+  private readonly persistence = inject(FactoryPersistenceService);
+  private readonly harness = inject(FactoryHarnessService);
+  private readonly computeRouter = inject(FactoryComputeRouter);
+  private readonly sandboxBridge = inject(SandboxBridgeService);
+  private readonly liteRt = inject(LiteRtLmEngineService);
+  private readonly customLlm = inject(FACTORY_LLM_ADAPTER, { optional: true });
+  private readonly embeddingAdapter = inject(FACTORY_EMBEDDING_ADAPTER, { optional: true });
+
+  // ---- Reactive UI Signals (consumed by Phase 5 Agentopia UI & factoryActiveRunGuard) ----
+  readonly activeProject = signal<FactoryProject | null>(null);
+  readonly phase = signal<FactoryPhase>('idle');
+  readonly status = signal<FactoryProjectStatus>('idle');
+  readonly activeRole = signal<FactoryRole | null>(null);
+  readonly currentFilePath = signal<string | null>(null);
+  readonly isTurnActive = signal<boolean>(false);
+  readonly isRunning = signal<boolean>(false);
+  readonly lastPackResult = signal<FactoryPackResult | null>(null);
+  readonly lastTelemetry = signal<FactoryTurnTelemetry | null>(null);
+  readonly streamingText = signal<string>('');
+  readonly consoleLogs = signal<readonly SandboxCommandChunk[]>([]);
+  readonly prd = signal<FactoryPrdArtifact | null>(null);
+  readonly blueprint = signal<FactoryBlueprintDag | null>(null);
+  readonly qaReport = signal<FactoryQaReportArtifact | null>(null);
+  readonly pauseReason = signal<string | null>(null);
+  readonly errorMessage = signal<string | null>(null);
+
+  private readonly eventSubject = new Subject<FactoryOrchestratorEvent>();
+  readonly events$ = this.eventSubject.asObservable();
+
+  private activeAbortController: AbortController | null = null;
+  private latestState: FactoryOrchestratorCheckpointState | null = null;
+  private readonly fuzzyReplace = new FuzzyReplaceEngine();
+
+  private readonly defaultLlmAdapter: FactoryLlmAdapter = {
+    ensureModelReady: async (modelId: string, signal?: AbortSignal) => {
+      if (this.liteRt.activeModelId() === modelId && this.liteRt.status() === 'ready') {
+        return;
+      }
+      await this.liteRt.initialize(modelId, signal, {
+        maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW,
+      });
+    },
+    complete: async (request, options) => {
+      if (options?.onChunk) {
+        return this.liteRt.chat.completionStream(request, {
+          signal: options.signal,
+          onChunk: (chunk) => {
+            if (chunk.delta.content) {
+              options.onChunk?.(chunk.delta.content);
+            }
+          },
+        });
+      }
+      return this.liteRt.chat.completion(request, { signal: options?.signal });
+    },
+    flushConversation: async (signal?: AbortSignal) => {
+      await this.liteRt.flushConversation(signal);
+    },
+  };
+
+  private get llm(): FactoryLlmAdapter {
+    return this.customLlm ?? this.defaultLlmAdapter;
+  }
+
+  /**
+   * Starts a fresh or idle Software Factory project from Phase 1 (Requirements),
+   * pausing at Phase 2.5 (`waiting_plan`) for human Plan Gate review.
+   */
+  async startProject(
+    projectId: string,
+    options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    const project = await this.requireProject(projectId);
+    const state: FactoryOrchestratorCheckpointState = {
+      nextFileIndex: 0,
+      qaAttempts: 0,
+    };
+    return this.executeLifecycle(project, 'requirements', state, options);
+  }
+
+  /**
+   * Resumes a project from its exact latest PGlite checkpoint (including mid-Phase 3 file index `i`).
+   * If the project is waiting at the Plan Gate, restores UI state and returns without advancing.
+   */
+  async resumeProject(
+    projectId: string,
+    options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    const project = await this.requireProject(projectId);
+    const [checkpoint, artifacts] = await Promise.all([
+      this.persistence.getLatestCheckpoint(projectId),
+      this.persistence.listArtifacts(projectId),
+    ]);
+
+    const restoredState = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    this.syncUiFromProject(project, restoredState);
+
+    if (project.status === 'completed' || project.currentPhase === 'completed') {
+      return project;
+    }
+
+    if (project.status === 'waiting_plan' || project.currentPhase === 'plan_gate') {
+      return project;
+    }
+
+    const startPhase: FactoryPhase =
+      checkpoint?.phase && checkpoint.phase !== 'idle'
+        ? checkpoint.phase
+        : project.currentPhase !== 'idle'
+          ? project.currentPhase
+          : 'requirements';
+
+    return this.executeLifecycle(project, startPhase, restoredState, options);
+  }
+
+  /**
+   * Approves the Blueprint DAG at Phase 2.5 (`waiting_plan`), optionally applying
+   * user-edited file lists or verification commands, and executes Phases 3 -> 4 -> 5.
+   */
+  async approvePlan(
+    projectId: string,
+    editedBlueprint?: FactoryBlueprintDag,
+    options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    const project = await this.requireProject(projectId);
+    const [checkpoint, artifacts] = await Promise.all([
+      this.persistence.getLatestCheckpoint(projectId),
+      this.persistence.listArtifacts(projectId),
+    ]);
+
+    const state = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    const candidateDag = editedBlueprint ?? state.blueprint;
+    if (!candidateDag) {
+      throw new Error(`Cannot approve plan for project "${projectId}": no Blueprint DAG found.`);
+    }
+
+    const validation = validateAndSortBlueprintDag(candidateDag);
+    if (!validation.ok || !validation.dag) {
+      throw new Error(validation.error || 'Edited Blueprint DAG is invalid.');
+    }
+
+    const approvedDag = validation.dag;
+    if (editedBlueprint) {
+      const prevVersion =
+        artifacts.filter((a) => a.kind === 'blueprint_dag').reduce((m, a) => Math.max(m, a.version), 0);
+      await this.persistence.upsertArtifact({
+        id: makeId('art'),
+        projectId,
+        kind: 'blueprint_dag',
+        version: prevVersion + 1,
+        content: approvedDag as unknown as Record<string, unknown>,
+        createdAt: Date.now(),
+      });
+    }
+
+    const nextState: FactoryOrchestratorCheckpointState = {
+      ...state,
+      blueprint: approvedDag,
+      nextFileIndex: 0,
+      qaAttempts: 0,
+      pauseReason: undefined,
+      lastError: undefined,
+    };
+
+    this.blueprint.set(approvedDag);
+    this.emitEvent('plan_approved', projectId, 'plan_gate', 'product_manager', 'Blueprint plan approved by user.');
+    await this.saveCheckpoint(projectId, 'coding', null, nextState);
+
+    return this.executeLifecycle(project, 'coding', nextState, options);
+  }
+
+  /**
+   * Requests a revision at Phase 2.5 (`waiting_plan`). Re-runs Phase 2 (Architect) by default,
+   * or re-runs from Phase 1 (Requirements) when `rerunPrd` is true, returning to `waiting_plan`.
+   */
+  async revisePlan(
+    projectId: string,
+    feedback: string,
+    options?: FactoryOrchestratorRunOptions & { readonly rerunPrd?: boolean },
+  ): Promise<FactoryProject> {
+    const project = await this.requireProject(projectId);
+    const [checkpoint, artifacts] = await Promise.all([
+      this.persistence.getLatestCheckpoint(projectId),
+      this.persistence.listArtifacts(projectId),
+    ]);
+
+    const state = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    const startPhase: FactoryPhase = options?.rerunPrd ? 'requirements' : 'architecture';
+    this.emitEvent(
+      'plan_revision_requested',
+      projectId,
+      'plan_gate',
+      'product_manager',
+      `Plan revision requested (${options?.rerunPrd ? 'PRD + Architecture' : 'Architecture'}).`,
+    );
+
+    return this.executeLifecycle(project, startPhase, state, options, feedback);
+  }
+
+  /**
+   * Proceeds directly to Phase 5 (Documentation) after a Phase 4 QA pause so the user
+   * can still package and export the project.
+   */
+  async continueToDocumentation(
+    projectId: string,
+    options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    const project = await this.requireProject(projectId);
+    const [checkpoint, artifacts] = await Promise.all([
+      this.persistence.getLatestCheckpoint(projectId),
+      this.persistence.listArtifacts(projectId),
+    ]);
+    const state = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    return this.executeLifecycle(project, 'documentation', state, options);
+  }
+
+  /**
+   * Cancels the currently active turn and transitions the orchestrator cleanly to `paused`.
+   */
+  pause(): void {
+    if (this.activeAbortController && !this.activeAbortController.signal.aborted) {
+      this.activeAbortController.abort(new DOMException('Paused by user.', 'AbortError'));
+    }
+  }
+
+  /**
+   * Main state-machine driver executing phases sequentially until `waiting_plan`, `paused`, or `completed`.
+   */
+  private async executeLifecycle(
+    initialProject: FactoryProject,
+    startPhase: FactoryPhase,
+    initialState: FactoryOrchestratorCheckpointState,
+    options?: FactoryOrchestratorRunOptions,
+    revisionFeedback?: string,
+  ): Promise<FactoryProject> {
+    if (this.isRunning()) {
+      throw new Error('Software Factory orchestrator is already running an active project.');
+    }
+
+    const controller = new AbortController();
+    this.activeAbortController = controller;
+    const externalAbortHandler = () => {
+      controller.abort(options?.signal?.reason ?? new DOMException('Aborted.', 'AbortError'));
+    };
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        controller.abort(options.signal.reason);
+      } else {
+        options.signal.addEventListener('abort', externalAbortHandler, { once: true });
+      }
+    }
+
+    let project = initialProject;
+    let state = { ...initialState };
+    let currentPhase = startPhase;
+    this.latestState = state;
+
+    this.isRunning.set(true);
+    this.pauseReason.set(null);
+    this.errorMessage.set(null);
+    this.syncUiFromProject(project, state);
+
+    try {
+      await this.harness.seedCapabilities().catch(() => undefined);
+      await this.llm.ensureModelReady(project.modelId, controller.signal);
+
+      project = await this.updateProjectState(project, 'running', currentPhase);
+
+      // Phase 1: Requirements (PRD)
+      if (currentPhase === 'requirements') {
+        this.setPhaseAndRole('requirements', 'product_manager', project.id);
+        const prdArtifact = await this.runRequirementsPhase(
+          project,
+          controller.signal,
+          revisionFeedback,
+        );
+        state = { ...state, prd: prdArtifact };
+        this.prd.set(prdArtifact);
+        await this.saveCheckpoint(project.id, 'architecture', null, state);
+        await this.llm.flushConversation(controller.signal);
+        currentPhase = 'architecture';
+      }
+
+      // Phase 2: Architecture (Blueprint DAG)
+      if (currentPhase === 'architecture') {
+        this.setPhaseAndRole('architecture', 'architect', project.id);
+        if (!state.prd) {
+          throw new Error('Cannot run Architecture phase without a PRD artifact.');
+        }
+        const blueprintDag = await this.runArchitecturePhase(
+          project,
+          state.prd,
+          controller.signal,
+          revisionFeedback,
+        );
+        state = { ...state, blueprint: blueprintDag, nextFileIndex: 0, qaAttempts: 0 };
+        this.blueprint.set(blueprintDag);
+
+        // Phase 2.5: Human Plan Review Gate
+        currentPhase = 'plan_gate';
+        this.setPhaseAndRole('plan_gate', 'product_manager', project.id);
+        await this.saveCheckpoint(project.id, 'plan_gate', null, state);
+        await this.llm.flushConversation(controller.signal);
+        project = await this.updateProjectState(project, 'waiting_plan', 'plan_gate');
+        this.emitEvent(
+          'plan_gate_waiting',
+          project.id,
+          'plan_gate',
+          'product_manager',
+          `Blueprint ready (${blueprintDag.files.length} files). Awaiting user approval.`,
+        );
+        return project;
+      }
+
+      // Phase 3: Isolated Per-File Coding (ChatDev Chat-Chain + Optional Depth-1 RLM)
+      if (currentPhase === 'coding') {
+        this.setPhaseAndRole('coding', 'engineer', project.id);
+        if (!state.blueprint) {
+          throw new Error('Cannot run Coding phase without an approved Blueprint DAG.');
+        }
+        state = await this.runCodingPhase(
+          project,
+          state,
+          controller.signal,
+          options?.enablePrefixCache === true,
+        );
+        currentPhase = 'verification';
+        await this.saveCheckpoint(project.id, 'verification', null, state);
+      }
+
+      // Phase 4: Mechanical Verification & Bounded QA Loop
+      if (currentPhase === 'verification') {
+        this.setPhaseAndRole('verification', 'qa_engineer', project.id);
+        if (!state.blueprint) {
+          throw new Error('Cannot run Verification phase without a Blueprint DAG.');
+        }
+        const qaOutcome = await this.runVerificationPhase(project, state, controller.signal);
+        state = qaOutcome.state;
+        if (qaOutcome.paused) {
+          this.pauseReason.set(qaOutcome.pauseReason ?? 'Verification paused.');
+          await this.saveCheckpoint(project.id, 'verification', null, state);
+          project = await this.updateProjectState(project, 'paused', 'verification');
+          this.emitEvent(
+            'project_paused',
+            project.id,
+            'verification',
+            'qa_engineer',
+            qaOutcome.pauseReason ?? 'Verification paused for user review.',
+          );
+          return project;
+        }
+        currentPhase = 'documentation';
+        await this.saveCheckpoint(project.id, 'documentation', null, state);
+      }
+
+      // Phase 5: Documentation & Packaging
+      if (currentPhase === 'documentation') {
+        this.setPhaseAndRole('documentation', 'product_manager', project.id);
+        if (!state.blueprint) {
+          throw new Error('Cannot run Documentation phase without a Blueprint DAG.');
+        }
+        await this.runDocumentationPhase(project, state, controller.signal);
+        await this.llm.flushConversation(controller.signal);
+        currentPhase = 'completed';
+        await this.saveCheckpoint(project.id, 'completed', null, state);
+        project = await this.updateProjectState(project, 'completed', 'completed');
+        this.setPhaseAndRole('completed', null, project.id);
+        this.emitEvent(
+          'project_completed',
+          project.id,
+          'completed',
+          null,
+          'Software Factory run completed.',
+        );
+        return project;
+      }
+
+      return project;
+    } catch (err) {
+      const latest = this.latestState ?? state;
+      if (isAbortError(err) || controller.signal.aborted) {
+        const reason = 'Paused by user.';
+        state = { ...latest, pauseReason: reason };
+        this.pauseReason.set(reason);
+        await this.saveCheckpoint(project.id, currentPhase, this.currentFilePath(), state).catch(
+          () => undefined,
+        );
+        project = await this.updateProjectState(project, 'paused', currentPhase).catch(
+          () => project,
+        );
+        this.emitEvent('project_paused', project.id, currentPhase, this.activeRole(), reason);
+        return project;
+      }
+
+      const message = err instanceof Error ? err.message : String(err);
+      state = { ...latest, lastError: message };
+      this.errorMessage.set(message);
+      await this.saveCheckpoint(project.id, currentPhase, this.currentFilePath(), state).catch(
+        () => undefined,
+      );
+      project = await this.updateProjectState(project, 'error', currentPhase).catch(() => project);
+      this.emitEvent('project_error', project.id, currentPhase, this.activeRole(), message);
+      throw err;
+    } finally {
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', externalAbortHandler);
+      }
+      if (this.activeAbortController === controller) {
+        this.activeAbortController = null;
+      }
+      this.isTurnActive.set(false);
+      this.isRunning.set(false);
+      this.currentFilePath.set(null);
+    }
+  }
+
+  // ============================================================================
+  // Phase 1: Requirements (PRD)
+  // ============================================================================
+  private async runRequirementsPhase(
+    project: FactoryProject,
+    signal: AbortSignal,
+    revisionFeedback?: string,
+  ): Promise<FactoryPrdArtifact> {
+    const capText = await this.hydrateCapabilityText({
+      query: `prd requirements ${project.title} ${project.brief}`,
+      phase: 'requirements',
+      role: 'product_manager',
+      computeMode: project.computeMode,
+    });
+
+    const baseItems = buildRequirementsPackItems({
+      project,
+      capabilitiesText: capText,
+      revisionFeedback,
+    });
+
+    let lastError = '';
+    for (let attempt = 0; attempt <= MAX_FORMAT_REPAIR_RETRIES; attempt++) {
+      const items: FactoryPackItem[] =
+        attempt === 0
+          ? baseItems
+          : [
+              ...baseItems,
+              {
+                id: 'work:format_repair',
+                bucket: 'working',
+                required: true,
+                priority: 100,
+                content: `FORMAT REPAIR: Previous output was invalid (${lastError}). Return ONLY valid JSON with non-empty "goals" and "acceptanceCriteria" arrays.`,
+              },
+            ];
+
+      const raw = await this.runPackedTurn({
+        project,
+        phase: 'requirements',
+        role: 'product_manager',
+        items,
+        rlmDepth: 0,
+        signal,
+      });
+
+      const parsed = parsePrdArtifact(raw);
+      if (parsed.ok) {
+        const existing = await this.persistence.listArtifacts(project.id);
+        const version =
+          existing.filter((a) => a.kind === 'prd').reduce((m, a) => Math.max(m, a.version), 0) + 1;
+        await this.persistence.upsertArtifact({
+          id: makeId('art'),
+          projectId: project.id,
+          kind: 'prd',
+          version,
+          content: parsed.value as unknown as Record<string, unknown>,
+          createdAt: Date.now(),
+        });
+
+        // Persist key PRD constraints inline into episodic memory (zero auxiliary LLM)
+        for (const constraint of parsed.value.constraints.slice(0, 3)) {
+          await this.saveEpisodicNote(project.id, 'constraint', constraint, 7.0);
+        }
+        return parsed.value;
+      }
+      lastError = parsed.error;
+    }
+
+    throw new Error(`Phase 1 (Requirements) failed to produce valid PRD JSON: ${lastError}`);
+  }
+
+  // ============================================================================
+  // Phase 2: Architecture (Blueprint DAG)
+  // ============================================================================
+  private async runArchitecturePhase(
+    project: FactoryProject,
+    prd: FactoryPrdArtifact,
+    signal: AbortSignal,
+    revisionFeedback?: string,
+  ): Promise<FactoryBlueprintDag> {
+    const [capText, episodicNotes] = await Promise.all([
+      this.hydrateCapabilityText({
+        query: `architecture blueprint dag ${project.title} ${prd.goals.join(' ')}`,
+        phase: 'architecture',
+        role: 'architect',
+        computeMode: project.computeMode,
+      }),
+      this.fetchTopEpisodicNotes(project.id, `${project.title} ${prd.constraints.join(' ')}`, 3),
+    ]);
+
+    const baseItems = buildArchitecturePackItems({
+      project,
+      prd,
+      capabilitiesText: capText,
+      episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+      revisionFeedback,
+    });
+
+    let lastError = '';
+    for (let attempt = 0; attempt <= MAX_FORMAT_REPAIR_RETRIES; attempt++) {
+      const items: FactoryPackItem[] =
+        attempt === 0
+          ? baseItems
+          : [
+              ...baseItems,
+              {
+                id: 'work:dag_repair',
+                bucket: 'working',
+                required: true,
+                priority: 100,
+                content: `DAG / FORMAT REPAIR: Previous output was invalid (${lastError}). Return ONLY valid JSON with an acyclic "files" array ordered dependencies-first.`,
+              },
+            ];
+
+      const raw = await this.runPackedTurn({
+        project,
+        phase: 'architecture',
+        role: 'architect',
+        items,
+        rlmDepth: 0,
+        signal,
+      });
+
+      const parsed = parseBlueprintDag(raw);
+      if (!parsed.ok) {
+        lastError = parsed.error;
+        continue;
+      }
+
+      const dagCheck = validateAndSortBlueprintDag(parsed.value);
+      if (!dagCheck.ok || !dagCheck.dag) {
+        lastError = dagCheck.error ?? 'Blueprint DAG validation failed.';
+        continue;
+      }
+
+      const validDag = dagCheck.dag;
+      const existing = await this.persistence.listArtifacts(project.id);
+      const version =
+        existing
+          .filter((a) => a.kind === 'blueprint_dag')
+          .reduce((m, a) => Math.max(m, a.version), 0) + 1;
+
+      await this.persistence.upsertArtifact({
+        id: makeId('art'),
+        projectId: project.id,
+        kind: 'blueprint_dag',
+        version,
+        content: validDag as unknown as Record<string, unknown>,
+        createdAt: Date.now(),
+      });
+
+      // Persist architecture decisions inline into factory_episodic_notes (zero auxiliary LLM)
+      for (const decision of validDag.decisions.slice(0, 5)) {
+        await this.saveEpisodicNote(project.id, 'decision', decision, 8.0);
+      }
+
+      return validDag;
+    }
+
+    throw new Error(`Phase 2 (Architecture) failed to produce an acyclic Blueprint DAG: ${lastError}`);
+  }
+
+  // ============================================================================
+  // Phase 3: Isolated Per-File Coding (Chat-Chain + Optional Depth-1 RLM)
+  // ============================================================================
+  private async runCodingPhase(
+    project: FactoryProject,
+    initialState: FactoryOrchestratorCheckpointState,
+    signal: AbortSignal,
+    enablePrefixCache: boolean,
+  ): Promise<FactoryOrchestratorCheckpointState> {
+    const blueprint = initialState.blueprint!;
+    let state = { ...initialState };
+    const startIndex = Math.max(0, state.nextFileIndex);
+    const prefixCacheKey = enablePrefixCache ? `factory:${project.id}:coding` : undefined;
+
+    for (let i = startIndex; i < blueprint.files.length; i++) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted during coding phase.', 'AbortError');
+      }
+
+      const targetFile = blueprint.files[i];
+      this.currentFilePath.set(targetFile.path);
+
+      const [capText, episodicNotes, depSignaturesText] = await Promise.all([
+        this.hydrateCapabilityText({
+          query: `implement ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
+          phase: 'coding',
+          role: 'engineer',
+          language: targetFile.language,
+          computeMode: project.computeMode,
+        }),
+        this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${targetFile.purpose}`, 3),
+        this.collectDependencyAstSignatures(project.id, targetFile),
+      ]);
+
+      // Leaf files or 'quick' preset run strictly at depth = 0.
+      const allowRlm = project.preset === 'standard' && targetFile.dependencies.length > 0;
+      let rlmDepth = 0;
+      let rlmSliceText: string | undefined;
+
+      // Exchange 1 (either direct code or optional depth-1 inspect_ast)
+      const firstItems = buildCodingPackItems({
+        project,
+        blueprint,
+        targetFile,
+        capabilitiesText: capText,
+        episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+        dependencySignaturesText: depSignaturesText,
+        allowRlm,
+      });
+
+      const firstRaw = await this.runPackedTurn({
+        project,
+        phase: 'coding',
+        role: 'engineer',
+        items: firstItems,
+        rlmDepth: 0,
+        prefixCacheKey,
+        signal,
+      });
+
+      let parsedCoding = parseCodingResponse(firstRaw, allowRlm);
+
+      // Optional Depth-1 RLM Inspection -> Exchange 2 (final code)
+      if (parsedCoding.ok && parsedCoding.value.kind === 'inspect_ast') {
+        const rlmResult = await this.harness.executeRlmQuery({
+          current_depth: 0,
+          project_id: project.id,
+          query: parsedCoding.value.query,
+        });
+        rlmDepth = Math.min(1, rlmResult.nextDepth);
+        rlmSliceText = rlmResult.allowed
+          ? rlmResult.content
+          : `(RLM query denied: ${rlmResult.reason ?? 'policy'})`;
+        this.emitEvent(
+          'rlm_inspected',
+          project.id,
+          'coding',
+          'engineer',
+          `RLM depth-${rlmDepth} inspection for ${targetFile.path}`,
+          targetFile.path,
+          { allowed: rlmResult.allowed, tokens: rlmResult.tokens, rlmDepth },
+        );
+
+        const secondItems = buildCodingPackItems({
+          project,
+          blueprint,
+          targetFile,
+          capabilitiesText: capText,
+          episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+          dependencySignaturesText: depSignaturesText,
+          allowRlm: false, // Hard depth <= 1 cap
+          rlmSliceText,
+        });
+
+        const secondRaw = await this.runPackedTurn({
+          project,
+          phase: 'coding',
+          role: 'engineer',
+          items: secondItems,
+          rlmDepth,
+          prefixCacheKey,
+          signal,
+        });
+        parsedCoding = parseCodingResponse(secondRaw, false);
+      }
+
+      if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
+        // 1 format-repair retry
+        const repairItems: FactoryPackItem[] = [
+          ...buildCodingPackItems({
+            project,
+            blueprint,
+            targetFile,
+            capabilitiesText: capText,
+            episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+            dependencySignaturesText: depSignaturesText,
+            allowRlm: false,
+            rlmSliceText,
+          }),
+          {
+            id: 'work:coding_format_repair',
+            bucket: 'working',
+            required: true,
+            priority: 100,
+            content: `FORMAT REPAIR: Return ONLY the complete source code for ${targetFile.path} inside a single fenced code block.`,
+          },
+        ];
+        const repairedRaw = await this.runPackedTurn({
+          project,
+          phase: 'coding',
+          role: 'engineer',
+          items: repairItems,
+          rlmDepth,
+          prefixCacheKey,
+          signal,
+        });
+        parsedCoding = parseCodingResponse(repairedRaw, false);
+      }
+
+      if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
+        throw new Error(
+          `Phase 3 (Coding) failed to produce valid code for "${targetFile.path}".`,
+        );
+      }
+
+      let codeContent = parsedCoding.value.content;
+      let fileRecord = await this.saveFactoryFile(
+        project.id,
+        targetFile.path,
+        targetFile.language,
+        codeContent,
+        'pending',
+        false,
+      );
+
+      // Deterministic web-tree-sitter AST indexing + max 1 immediate syntax repair
+      let astResult = await this.harness.indexFileAst(project.id, fileRecord);
+      let hasSyntaxError = astResult.syntaxErrorFiles.includes(targetFile.path);
+
+      if (hasSyntaxError) {
+        const repairRaw = await this.runPackedTurn({
+          project,
+          phase: 'coding',
+          role: 'engineer',
+          items: buildSyntaxRepairPackItems({
+            targetFile,
+            brokenContent: codeContent,
+          }),
+          rlmDepth,
+          prefixCacheKey,
+          signal,
+        });
+        const repairedParsed = parseCodingResponse(repairRaw, false);
+        if (repairedParsed.ok && repairedParsed.value.kind === 'code') {
+          codeContent = repairedParsed.value.content;
+          fileRecord = await this.saveFactoryFile(
+            project.id,
+            targetFile.path,
+            targetFile.language,
+            codeContent,
+            'pending',
+            false,
+          );
+          astResult = await this.harness.indexFileAst(project.id, fileRecord);
+          hasSyntaxError = astResult.syntaxErrorFiles.includes(targetFile.path);
+        }
+      }
+
+      fileRecord = await this.saveFactoryFile(
+        project.id,
+        targetFile.path,
+        targetFile.language,
+        codeContent,
+        hasSyntaxError ? 'syntax_error' : 'valid',
+        false,
+      );
+
+      this.emitEvent(
+        'file_written',
+        project.id,
+        'coding',
+        'engineer',
+        `Wrote ${targetFile.path} (${fileRecord.astStatus})`,
+        targetFile.path,
+        { index: i, total: blueprint.files.length, astStatus: fileRecord.astStatus },
+      );
+
+      // Persist durable per-file checkpoint so crash/reload resumes at exact file i + 1
+      state = { ...state, nextFileIndex: i + 1 };
+      await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+
+      // Strict KV flush between sibling file turns unless prefix caching is explicitly enabled
+      if (!enablePrefixCache) {
+        await this.llm.flushConversation(signal);
+      }
+    }
+
+    if (enablePrefixCache) {
+      await this.llm.flushConversation(signal);
+    }
+
+    this.currentFilePath.set(null);
+    return state;
+  }
+
+  // ============================================================================
+  // Phase 4: Mechanical Verification & Bounded QA Loop (max 3 retries)
+  // ============================================================================
+  private async runVerificationPhase(
+    project: FactoryProject,
+    initialState: FactoryOrchestratorCheckpointState,
+    signal: AbortSignal,
+  ): Promise<{
+    readonly state: FactoryOrchestratorCheckpointState;
+    readonly paused: boolean;
+    readonly pauseReason?: string;
+  }> {
+    const blueprint = initialState.blueprint!;
+    let state = { ...initialState };
+    const repeatTracker = new RepeatCallTracker();
+    const evidenceLedger = new EvidenceLedger(3);
+    const pendingLessons: string[] = [];
+
+    // Seed EvidenceLedger with initial file hashes so identical no-op writes count as zero progress
+    const initialFiles = await this.persistence.listFiles(project.id);
+    evidenceLedger.recordTurn({
+      filesWritten: initialFiles.map((f) => ({ path: f.path, content: f.content })),
+      astValidCount: initialFiles.filter((f) => f.astStatus === 'valid').length,
+    });
+
+    for (let attempt = state.qaAttempts; attempt <= FACTORY_MAX_QA_RETRIES; attempt++) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted during verification phase.', 'AbortError');
+      }
+
+      const files = await this.persistence.listFiles(project.id);
+      this.emitEvent(
+        'verification_started',
+        project.id,
+        'verification',
+        'qa_engineer',
+        `Running verification (attempt ${attempt + 1})...`,
+      );
+
+      const verifyRes = await this.computeRouter.verifyProject({
+        projectId: project.id,
+        files,
+        command: blueprint.verificationCommand,
+        computeMode: project.computeMode,
+        signal,
+        onChunk: (chunk) => this.appendConsoleChunk(chunk),
+      });
+
+      this.emitEvent(
+        'verification_finished',
+        project.id,
+        'verification',
+        'qa_engineer',
+        `Verification ${verifyRes.status} (tier=${verifyRes.tier}, exitCode=${verifyRes.exitCode ?? 'n/a'})`,
+        undefined,
+        { tier: verifyRes.tier, status: verifyRes.status, exitCode: verifyRes.exitCode },
+      );
+
+      // Case 1: Verified (exitCode === 0)
+      if (verifyRes.verified) {
+        for (const file of files) {
+          await this.saveFactoryFile(
+            project.id,
+            file.path,
+            file.language,
+            file.content,
+            'valid',
+            true,
+          );
+        }
+        for (const lesson of pendingLessons) {
+          await this.saveEpisodicNote(project.id, 'bug_lesson', lesson, 8.5);
+        }
+        const report = await this.persistQaReport(project.id, {
+          tier: verifyRes.tier,
+          status: verifyRes.status,
+          verified: true,
+          exitCode: verifyRes.exitCode,
+          attempts: attempt + 1,
+          stdout: verifyRes.stdout,
+          stderr: verifyRes.stderr,
+          digest: verifyRes.digest,
+          fallbackReason: verifyRes.fallbackReason,
+          updatedAt: Date.now(),
+        });
+        state = { ...state, qaAttempts: attempt + 1, qaReport: report };
+        this.qaReport.set(report);
+        await this.llm.flushConversation(signal);
+        return { state, paused: false };
+      }
+
+      // Case 2: Tier 1 Offline AST-only (non-Python project, syntax valid, OpenSandbox unavailable)
+      if (verifyRes.status === 'ast_only') {
+        for (const file of files) {
+          await this.saveFactoryFile(
+            project.id,
+            file.path,
+            file.language,
+            file.content,
+            'valid',
+            false,
+          );
+        }
+        const report = await this.persistQaReport(project.id, {
+          tier: verifyRes.tier,
+          status: 'ast_only',
+          verified: false,
+          exitCode: null,
+          attempts: attempt + 1,
+          stdout: verifyRes.stdout,
+          stderr: verifyRes.stderr,
+          fallbackReason: verifyRes.fallbackReason,
+          updatedAt: Date.now(),
+        });
+        state = { ...state, qaAttempts: attempt + 1, qaReport: report };
+        this.qaReport.set(report);
+        await this.llm.flushConversation(signal);
+        return { state, paused: false };
+      }
+
+      // Case 3: Failed or error — check retry budget (max 3 repair attempts)
+      if (attempt >= FACTORY_MAX_QA_RETRIES) {
+        const haltedReason = `Verification failed after ${FACTORY_MAX_QA_RETRIES} QA repair attempts.`;
+        const report = await this.persistQaReport(project.id, {
+          tier: verifyRes.tier,
+          status: verifyRes.status,
+          verified: false,
+          exitCode: verifyRes.exitCode,
+          attempts: attempt,
+          stdout: verifyRes.stdout,
+          stderr: verifyRes.stderr,
+          digest: verifyRes.digest,
+          fallbackReason: verifyRes.fallbackReason,
+          haltedReason,
+          updatedAt: Date.now(),
+        });
+        state = { ...state, qaAttempts: attempt, qaReport: report, pauseReason: haltedReason };
+        this.qaReport.set(report);
+        this.emitEvent('guardrail_pause', project.id, 'verification', 'qa_engineer', haltedReason);
+        return { state, paused: true, pauseReason: haltedReason };
+      }
+
+      // Select failing target file
+      const pointerTarget = extractFilePointerCandidate(
+        verifyRes.digest?.file_pointers ?? [],
+        files,
+      );
+      const syntaxTarget =
+        verifyRes.syntaxErrorFiles.length > 0
+          ? (files.find((f) => f.path === verifyRes.syntaxErrorFiles[0]) ?? null)
+          : null;
+      const targetFile = pointerTarget ?? syntaxTarget ?? files[files.length - 1];
+
+      if (!targetFile) {
+        const haltedReason = 'Verification failed and no project files exist to repair.';
+        const report = await this.persistQaReport(project.id, {
+          tier: verifyRes.tier,
+          status: 'error',
+          verified: false,
+          exitCode: verifyRes.exitCode,
+          attempts: attempt + 1,
+          stdout: verifyRes.stdout,
+          stderr: verifyRes.stderr,
+          haltedReason,
+          updatedAt: Date.now(),
+        });
+        state = { ...state, qaReport: report, pauseReason: haltedReason };
+        this.qaReport.set(report);
+        return { state, paused: true, pauseReason: haltedReason };
+      }
+
+      this.currentFilePath.set(targetFile.path);
+      const [capText, episodicNotes] = await Promise.all([
+        this.hydrateCapabilityText({
+          query: `fix qa error ${targetFile.path} ${verifyRes.digest?.digest ?? verifyRes.stderr.slice(0, 200)}`,
+          phase: 'verification',
+          role: 'qa_engineer',
+          language: targetFile.language,
+          computeMode: project.computeMode,
+        }),
+        this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${verifyRes.stderr.slice(0, 120)}`, 3),
+      ]);
+
+      let rlmDepth = 0;
+      let rlmSliceText: string | undefined;
+      let nudgeMessage: string | undefined;
+      let mutatedFiles: { readonly path: string; readonly content: string }[] = [];
+
+      // Up to 2 inner exchanges: optional depth-1 inspect_ast (or 1 repeat nudge), then patch/write
+      for (let step = 0; step < 2; step++) {
+        const qaItems = buildQaPackItems({
+          blueprint,
+          targetFile,
+          digest: verifyRes.digest,
+          fallbackStderr: verifyRes.stderr || verifyRes.error || '',
+          capabilitiesText: capText,
+          episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+          allowRlm: rlmDepth === 0,
+          rlmSliceText,
+          nudgeMessage,
+          attempt: attempt + 1,
+        });
+
+        const qaRaw = await this.runPackedTurn({
+          project,
+          phase: 'verification',
+          role: 'qa_engineer',
+          items: qaItems,
+          rlmDepth,
+          signal,
+        });
+
+        const parsedAction = parseQaActionResponse(qaRaw);
+        if (!parsedAction.ok) {
+          nudgeMessage = `Previous QA response was invalid (${parsedAction.error}). Return valid JSON.`;
+          continue;
+        }
+
+        const action = parsedAction.value;
+        const repeatDecision = repeatTracker.record(action.action, action);
+        if (repeatDecision.action === 'abort') {
+          const haltedReason = repeatDecision.message ?? 'RepeatCallTracker halted QA loop.';
+          const report = await this.persistQaReport(project.id, {
+            tier: verifyRes.tier,
+            status: verifyRes.status,
+            verified: false,
+            exitCode: verifyRes.exitCode,
+            attempts: attempt + 1,
+            stdout: verifyRes.stdout,
+            stderr: verifyRes.stderr,
+            digest: verifyRes.digest,
+            haltedReason,
+            updatedAt: Date.now(),
+          });
+          state = { ...state, qaAttempts: attempt + 1, qaReport: report, pauseReason: haltedReason };
+          this.qaReport.set(report);
+          this.emitEvent('guardrail_pause', project.id, 'verification', 'qa_engineer', haltedReason);
+          return { state, paused: true, pauseReason: haltedReason };
+        }
+        if (repeatDecision.action === 'nudge') {
+          nudgeMessage = repeatDecision.message ?? undefined;
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'verification',
+            'qa_engineer',
+            repeatDecision.message ?? 'Injected repeat-call corrective nudge.',
+            targetFile.path,
+          );
+          if (step === 0) continue;
+        }
+
+        if (action.action === 'inspect_ast' && rlmDepth === 0) {
+          const rlmRes = await this.harness.executeRlmQuery({
+            current_depth: 0,
+            project_id: project.id,
+            query: action.query,
+          });
+          rlmDepth = Math.min(1, rlmRes.nextDepth);
+          rlmSliceText = rlmRes.allowed
+            ? rlmRes.content
+            : `(RLM query denied: ${rlmRes.reason ?? 'policy'})`;
+          this.emitEvent(
+            'rlm_inspected',
+            project.id,
+            'verification',
+            'qa_engineer',
+            `QA RLM depth-${rlmDepth} inspection for ${targetFile.path}`,
+            targetFile.path,
+            { allowed: rlmRes.allowed, tokens: rlmRes.tokens, rlmDepth },
+          );
+          continue;
+        }
+
+        if (action.action === 'patch_file') {
+          const fileToPatch = files.find((f) => f.path === action.path) ?? targetFile;
+          const patchRes = this.fuzzyReplace.replace(
+            fileToPatch.content,
+            action.search,
+            action.replace,
+          );
+          if (patchRes.ok) {
+            const updated = await this.saveFactoryFile(
+              project.id,
+              fileToPatch.path,
+              fileToPatch.language,
+              patchRes.content,
+              'pending',
+              false,
+            );
+            const astRes = await this.harness.indexFileAst(project.id, updated);
+            const astOk = !astRes.syntaxErrorFiles.includes(updated.path);
+            await this.saveFactoryFile(
+              project.id,
+              updated.path,
+              updated.language,
+              updated.content,
+              astOk ? 'valid' : 'syntax_error',
+              false,
+            );
+            mutatedFiles = [{ path: updated.path, content: updated.content }];
+            if (action.bugLesson) pendingLessons.push(action.bugLesson);
+            this.emitEvent(
+              'file_patched',
+              project.id,
+              'verification',
+              'qa_engineer',
+              `Patched ${updated.path} via ${patchRes.stage}`,
+              updated.path,
+              { stage: patchRes.stage },
+            );
+          } else {
+            nudgeMessage = `patch_file failed (${patchRes.reason}). Use write_file or provide a unique search block.`;
+            if (step === 0) continue;
+          }
+          break;
+        }
+
+        if (action.action === 'write_file') {
+          const existing = files.find((f) => f.path === action.path);
+          const lang = action.language ?? existing?.language ?? inferLanguageFromPath(action.path);
+          const updated = await this.saveFactoryFile(
+            project.id,
+            action.path,
+            lang,
+            action.content,
+            'pending',
+            false,
+          );
+          const astRes = await this.harness.indexFileAst(project.id, updated);
+          const astOk = !astRes.syntaxErrorFiles.includes(updated.path);
+          await this.saveFactoryFile(
+            project.id,
+            updated.path,
+            updated.language,
+            updated.content,
+            astOk ? 'valid' : 'syntax_error',
+            false,
+          );
+          mutatedFiles = [{ path: updated.path, content: updated.content }];
+          if (action.bugLesson) pendingLessons.push(action.bugLesson);
+          this.emitEvent(
+            'file_written',
+            project.id,
+            'verification',
+            'qa_engineer',
+            `Rewrote ${updated.path} during QA fix`,
+            updated.path,
+          );
+          break;
+        }
+      }
+
+      const refreshedFiles = await this.persistence.listFiles(project.id);
+      const ledgerRes = evidenceLedger.recordTurn({
+        filesWritten: mutatedFiles,
+        astValidCount: refreshedFiles.filter((f) => f.astStatus === 'valid').length,
+      });
+
+      state = { ...state, qaAttempts: attempt + 1 };
+      await this.saveCheckpoint(project.id, 'verification', targetFile.path, state);
+      await this.llm.flushConversation(signal);
+
+      if (ledgerRes.shouldPause) {
+        const haltedReason = `EvidenceLedger paused QA loop after ${ledgerRes.consecutiveZeroProgressTurns} consecutive zero-progress turns.`;
+        const report = await this.persistQaReport(project.id, {
+          tier: verifyRes.tier,
+          status: verifyRes.status,
+          verified: false,
+          exitCode: verifyRes.exitCode,
+          attempts: attempt + 1,
+          stdout: verifyRes.stdout,
+          stderr: verifyRes.stderr,
+          digest: verifyRes.digest,
+          haltedReason,
+          updatedAt: Date.now(),
+        });
+        state = { ...state, qaReport: report, pauseReason: haltedReason };
+        this.qaReport.set(report);
+        this.emitEvent('guardrail_pause', project.id, 'verification', 'qa_engineer', haltedReason);
+        return { state, paused: true, pauseReason: haltedReason };
+      }
+    }
+
+    return { state, paused: false };
+  }
+
+  // ============================================================================
+  // Phase 5: Documentation & Packaging
+  // ============================================================================
+  private async runDocumentationPhase(
+    project: FactoryProject,
+    state: FactoryOrchestratorCheckpointState,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const [files, capText] = await Promise.all([
+      this.persistence.listFiles(project.id),
+      this.hydrateCapabilityText({
+        query: `documentation readme ${project.title}`,
+        phase: 'documentation',
+        role: 'product_manager',
+        computeMode: project.computeMode,
+      }),
+    ]);
+
+    const items = buildDocumentationPackItems({
+      project,
+      prd: state.prd,
+      blueprint: state.blueprint!,
+      files,
+      qaReport: state.qaReport,
+      capabilitiesText: capText,
+    });
+
+    const rawReadme = await this.runPackedTurn({
+      project,
+      phase: 'documentation',
+      role: 'product_manager',
+      items,
+      rlmDepth: 0,
+      signal,
+    });
+
+    const trimmed = rawReadme.trim();
+    const readmeContent =
+      trimmed.length > 0
+        ? trimmed + '\n'
+        : `# ${project.title}\n\n${project.brief}\n\n## Verification\n\n\`${state.blueprint!.verificationCommand}\`\n`;
+
+    await this.saveFactoryFile(
+      project.id,
+      'README.md',
+      'markdown',
+      readmeContent,
+      'valid',
+      state.qaReport?.verified ?? false,
+    );
+
+    const existing = await this.persistence.listArtifacts(project.id);
+    const version =
+      existing.filter((a) => a.kind === 'readme').reduce((m, a) => Math.max(m, a.version), 0) + 1;
+    await this.persistence.upsertArtifact({
+      id: makeId('art'),
+      projectId: project.id,
+      kind: 'readme',
+      version,
+      content: { markdown: readmeContent },
+      createdAt: Date.now(),
+    });
+  }
+
+  // ============================================================================
+  // Core Packed Turn Helper (Enforces <= 5,600 active input tokens + telemetry)
+  // ============================================================================
+  private async runPackedTurn(params: {
+    readonly project: FactoryProject;
+    readonly phase: FactoryPhase;
+    readonly role: FactoryRole;
+    readonly items: readonly FactoryPackItem[];
+    readonly rlmDepth: number;
+    readonly prefixCacheKey?: string;
+    readonly signal: AbortSignal;
+  }): Promise<string> {
+    const packResult = await this.harness.packContext({
+      max_tokens: FACTORY_MAX_ACTIVE_INPUT_TOKENS,
+      items: params.items,
+    });
+    if (packResult.total_tokens > FACTORY_MAX_ACTIVE_INPUT_TOKENS) {
+      throw new Error(
+        `Packed input (${packResult.total_tokens} tokens) exceeded hard active budget (${FACTORY_MAX_ACTIVE_INPUT_TOKENS}).`,
+      );
+    }
+    this.lastPackResult.set(packResult);
+    this.streamingText.set('');
+    this.isTurnActive.set(true);
+
+    this.emitEvent(
+      'turn_started',
+      params.project.id,
+      params.phase,
+      params.role,
+      `Running ${params.role} turn (${packResult.total_tokens} input tokens, depth=${params.rlmDepth})`,
+      this.currentFilePath() ?? undefined,
+      { inputTokens: packResult.total_tokens, rlmDepth: params.rlmDepth },
+    );
+
+    const started = performance.now();
+    try {
+      const response = await this.llm.complete(
+        {
+          model: params.project.modelId,
+          rawMode: true,
+          temperature: params.phase === 'coding' || params.phase === 'verification' ? 0.2 : 0.3,
+          messages: [{ role: 'user', content: packResult.prompt }],
+          ...(params.prefixCacheKey
+            ? { litertConfig: { prefixCacheKey: params.prefixCacheKey } }
+            : {}),
+        },
+        {
+          signal: params.signal,
+          onChunk: (chunk) => {
+            this.streamingText.update((prev) => prev + chunk);
+          },
+        },
+      );
+
+      const text = extractResponseText(response);
+      const elapsedMs = Math.max(1, Math.round(performance.now() - started));
+      const inputTokens = Math.min(
+        FACTORY_MAX_ACTIVE_INPUT_TOKENS,
+        response.telemetry?.inputTokens ?? response.usage?.prompt_tokens ?? packResult.total_tokens,
+      );
+      const outputTokens =
+        response.telemetry?.outputTokens ??
+        response.usage?.completion_tokens ??
+        Math.max(1, Math.ceil(text.length / 4));
+      const prefillMs = response.telemetry?.prefillMs ?? Math.round(elapsedMs * 0.3);
+      const decodeMs = response.telemetry?.decodeMs ?? Math.max(1, elapsedMs - prefillMs);
+
+      const telemetry: FactoryTurnTelemetry = {
+        id: makeId('metric'),
+        projectId: params.project.id,
+        phase: params.phase,
+        role: params.role,
+        inputTokens,
+        outputTokens,
+        prefillMs,
+        decodeMs,
+        rlmDepth: Math.min(1, Math.max(0, params.rlmDepth)),
+        createdAt: Date.now(),
+      };
+      this.lastTelemetry.set(telemetry);
+      await this.persistence.recordTurnMetric(telemetry);
+
+      this.emitEvent(
+        'turn_completed',
+        params.project.id,
+        params.phase,
+        params.role,
+        `Completed ${params.role} turn (${inputTokens} in / ${outputTokens} out)`,
+        this.currentFilePath() ?? undefined,
+        { inputTokens, outputTokens, prefillMs, decodeMs, rlmDepth: telemetry.rlmDepth },
+      );
+
+      return text;
+    } finally {
+      this.isTurnActive.set(false);
+    }
+  }
+
+  // ============================================================================
+  // Context & Persistence Helpers
+  // ============================================================================
+  private async hydrateCapabilityText(params: {
+    readonly query: string;
+    readonly phase: FactoryPhase;
+    readonly role: FactoryRole;
+    readonly language?: string;
+    readonly computeMode: FactoryProject['computeMode'];
+  }): Promise<string> {
+    try {
+      const flags: string[] = [];
+      if (this.sandboxBridge.health()?.opensandboxReady) {
+        flags.push('sandbox_connected');
+      }
+      const res = await this.harness.hydrateCapabilities({
+        query: params.query,
+        context: {
+          phase: params.phase,
+          role: params.role,
+          language: params.language ?? null,
+          compute_mode: params.computeMode,
+          flags,
+        },
+        tokenBudget: 800,
+      });
+      return formatCapabilitiesForPrompt(res.nodes);
+    } catch {
+      return '';
+    }
+  }
+
+  private async fetchTopEpisodicNotes(
+    projectId: string,
+    query: string,
+    limit: number,
+  ): Promise<readonly FactoryEpisodicNote[]> {
+    try {
+      const queryEmbedding = await this.tryEmbed(query);
+      const hits = await this.harness.searchEpisodicNotes({
+        projectId,
+        query,
+        queryEmbedding,
+        limit,
+      });
+      const notes = hits.map((h) => h.note);
+      if (notes.length > 0) {
+        await this.harness
+          .touchEpisodicNotes(
+            projectId,
+            notes.map((n) => n.id),
+          )
+          .catch(() => undefined);
+      }
+      return notes;
+    } catch {
+      return [];
+    }
+  }
+
+  private async saveEpisodicNote(
+    projectId: string,
+    kind: FactoryEpisodicNote['kind'],
+    summary: string,
+    importance: number,
+  ): Promise<void> {
+    const trimmed = summary.trim();
+    if (!trimmed) return;
+    try {
+      const embedding = await this.tryEmbed(trimmed);
+      await this.harness.upsertEpisodicNote({
+        projectId,
+        kind,
+        summary: trimmed,
+        importance,
+        embedding,
+      });
+    } catch {
+      // Non-fatal: episodic note failure should not abort the SOP run
+    }
+  }
+
+  private async collectDependencyAstSignatures(
+    projectId: string,
+    targetFile: FactoryBlueprintFileNode,
+  ): Promise<string> {
+    if (targetFile.dependencies.length === 0) return '';
+    try {
+      const collected: FactoryAstSymbolRecord[] = [];
+      const seen = new Set<string>();
+      for (const depPath of targetFile.dependencies) {
+        const hits = await this.harness.searchAstHybrid({
+          projectId,
+          query: depPath,
+          limit: 12,
+        });
+        for (const hit of hits) {
+          if (hit.symbol.filePath === depPath && !seen.has(hit.symbol.id)) {
+            seen.add(hit.symbol.id);
+            collected.push(hit.symbol);
+          }
+        }
+      }
+      return formatAstSignaturesForPrompt(collected);
+    } catch {
+      return '';
+    }
+  }
+
+  private async tryEmbed(text: string): Promise<readonly number[] | undefined> {
+    if (!this.embeddingAdapter) return undefined;
+    try {
+      return await this.embeddingAdapter.embed(text);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async saveFactoryFile(
+    projectId: string,
+    path: string,
+    language: string,
+    content: string,
+    astStatus: FactoryFileRecord['astStatus'],
+    verified: boolean,
+  ): Promise<FactoryFileRecord> {
+    const file: FactoryFileRecord = {
+      id: `file:${projectId}:${path}`,
+      projectId,
+      path,
+      language,
+      content,
+      astStatus,
+      verified,
+      updatedAt: Date.now(),
+    };
+    return this.persistence.upsertFile(file);
+  }
+
+  private async persistQaReport(
+    projectId: string,
+    report: FactoryQaReportArtifact,
+  ): Promise<FactoryQaReportArtifact> {
+    const existing = await this.persistence.listArtifacts(projectId);
+    const version =
+      existing.filter((a) => a.kind === 'qa_report').reduce((m, a) => Math.max(m, a.version), 0) +
+      1;
+    await this.persistence.upsertArtifact({
+      id: makeId('art'),
+      projectId,
+      kind: 'qa_report',
+      version,
+      content: report as unknown as Record<string, unknown>,
+      createdAt: Date.now(),
+    });
+    return report;
+  }
+
+  private async saveCheckpoint(
+    projectId: string,
+    phase: FactoryPhase,
+    nodeId: string | null,
+    state: FactoryOrchestratorCheckpointState,
+  ): Promise<FactoryCheckpointRecord> {
+    this.latestState = state;
+    return this.persistence.saveCheckpoint({
+      id: makeId('chk'),
+      projectId,
+      phase,
+      nodeId,
+      state: state as unknown as Record<string, unknown>,
+      createdAt: Date.now(),
+    });
+  }
+
+  private async updateProjectState(
+    project: FactoryProject,
+    status: FactoryProjectStatus,
+    currentPhase: FactoryPhase,
+  ): Promise<FactoryProject> {
+    const updated: FactoryProject = {
+      ...project,
+      status,
+      currentPhase,
+      updatedAt: Date.now(),
+    };
+    const saved = await this.persistence.upsertProject(updated);
+    this.activeProject.set(saved);
+    this.status.set(saved.status);
+    this.phase.set(saved.currentPhase);
+    return saved;
+  }
+
+  private hydrateStateFromCheckpoint(
+    checkpoint: FactoryCheckpointRecord | null,
+    artifacts: readonly { readonly kind: string; readonly version: number; readonly content: Record<string, unknown> }[],
+  ): FactoryOrchestratorCheckpointState {
+    const raw = (checkpoint?.state ?? {}) as Partial<FactoryOrchestratorCheckpointState>;
+    const latestPrd = artifacts
+      .filter((a) => a.kind === 'prd')
+      .sort((a, b) => b.version - a.version)[0]?.content as unknown as FactoryPrdArtifact | undefined;
+    const latestDag = artifacts
+      .filter((a) => a.kind === 'blueprint_dag')
+      .sort((a, b) => b.version - a.version)[0]?.content as unknown as FactoryBlueprintDag | undefined;
+    const latestQa = artifacts
+      .filter((a) => a.kind === 'qa_report')
+      .sort((a, b) => b.version - a.version)[0]?.content as unknown as FactoryQaReportArtifact | undefined;
+
+    return {
+      prd: raw.prd ?? latestPrd,
+      blueprint: raw.blueprint ?? latestDag,
+      nextFileIndex: typeof raw.nextFileIndex === 'number' ? raw.nextFileIndex : 0,
+      qaAttempts: typeof raw.qaAttempts === 'number' ? raw.qaAttempts : 0,
+      qaReport: raw.qaReport ?? latestQa,
+      pauseReason: raw.pauseReason,
+      lastError: raw.lastError,
+    };
+  }
+
+  private syncUiFromProject(
+    project: FactoryProject,
+    state: FactoryOrchestratorCheckpointState,
+  ): void {
+    this.activeProject.set(project);
+    this.phase.set(project.currentPhase);
+    this.status.set(project.status);
+    this.prd.set(state.prd ?? null);
+    this.blueprint.set(state.blueprint ?? null);
+    this.qaReport.set(state.qaReport ?? null);
+    this.pauseReason.set(state.pauseReason ?? null);
+    this.errorMessage.set(state.lastError ?? null);
+  }
+
+  private setPhaseAndRole(
+    phase: FactoryPhase,
+    role: FactoryRole | null,
+    projectId: string,
+  ): void {
+    this.phase.set(phase);
+    this.activeRole.set(role);
+    this.emitEvent('phase_changed', projectId, phase, role, `Entered phase "${phase}"`);
+    if (role) {
+      this.emitEvent('role_changed', projectId, phase, role, `Active role: ${role}`);
+    }
+  }
+
+  private appendConsoleChunk(chunk: SandboxCommandChunk): void {
+    this.consoleLogs.update((prev) => {
+      const next = [...prev, chunk];
+      return next.length > MAX_CONSOLE_LOG_CHUNKS
+        ? next.slice(next.length - MAX_CONSOLE_LOG_CHUNKS)
+        : next;
+    });
+  }
+
+  private emitEvent(
+    kind: FactoryOrchestratorEventKind,
+    projectId: string,
+    phase: FactoryPhase,
+    role: FactoryRole | null,
+    message: string,
+    filePath?: string,
+    detail?: Readonly<Record<string, unknown>>,
+  ): void {
+    this.eventSubject.next({
+      kind,
+      projectId,
+      phase,
+      role,
+      message,
+      filePath,
+      timestamp: Date.now(),
+      detail,
+    });
+  }
+
+  private async requireProject(projectId: string): Promise<FactoryProject> {
+    const project = await this.persistence.getProject(projectId);
+    if (!project) {
+      throw new Error(`Software Factory project "${projectId}" was not found.`);
+    }
+    return project;
+  }
+}

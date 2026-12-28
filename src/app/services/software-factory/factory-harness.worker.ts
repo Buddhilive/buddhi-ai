@@ -18,6 +18,7 @@ import {
   handleFactoryListArtifacts,
   handleFactoryListCheckpoints,
   handleFactoryListDocs,
+  handleFactoryListEpisodicNotes,
   handleFactoryListFiles,
   handleFactoryListProjects,
   handleFactoryListTurnMetrics,
@@ -25,9 +26,12 @@ import {
   handleFactorySaveCheckpoint,
   handleFactorySearchAstHybrid,
   handleFactorySearchDocsHybrid,
+  handleFactorySearchEpisodicNotes,
+  handleFactoryTouchEpisodicNotes,
   handleFactoryUpsertArtifact,
   handleFactoryUpsertCapabilityEmbeddings,
   handleFactoryUpsertDocs,
+  handleFactoryUpsertEpisodicNote,
   handleFactoryUpsertFile,
   handleFactoryUpsertProject,
 } from './factory-worker-handlers';
@@ -141,6 +145,21 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
       const wasm = await ensureFactoryWasm();
       return handleFactorySearchDocsHybrid(db, wasm, req.payload);
     }
+    case 'factoryUpsertEpisodicNote':
+      return handleFactoryUpsertEpisodicNote(db, req.payload.note);
+    case 'factoryListEpisodicNotes':
+      return handleFactoryListEpisodicNotes(db, req.payload.projectId, req.payload.limit);
+    case 'factorySearchEpisodicNotes': {
+      const wasm = await ensureFactoryWasm().catch(() => null);
+      return handleFactorySearchEpisodicNotes(db, wasm, req.payload);
+    }
+    case 'factoryTouchEpisodicNotes':
+      return handleFactoryTouchEpisodicNotes(
+        db,
+        req.payload.projectId,
+        req.payload.ids,
+        req.payload.usedAt,
+      );
   }
 }
 

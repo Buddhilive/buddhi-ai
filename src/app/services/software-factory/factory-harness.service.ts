@@ -11,6 +11,9 @@ import type {
   FactoryDocChunkInput,
   FactoryDocRecord,
   FactoryDocSearchHit,
+  FactoryEpisodicNote,
+  FactoryEpisodicNoteInput,
+  FactoryEpisodicSearchHit,
   FactoryFileRecord,
   FactoryGateContext,
   FactoryLogDigestRequest,
@@ -235,6 +238,50 @@ export class FactoryHarnessService {
       id: 0,
       type: 'factorySearchDocsHybrid',
       payload: params,
+    });
+  }
+
+  async upsertEpisodicNote(note: FactoryEpisodicNoteInput): Promise<FactoryEpisodicNote> {
+    return this.executeWorkerRpc<FactoryEpisodicNote>({
+      id: 0,
+      type: 'factoryUpsertEpisodicNote',
+      payload: { note },
+    });
+  }
+
+  async listEpisodicNotes(
+    projectId: string,
+    limit = 20,
+  ): Promise<readonly FactoryEpisodicNote[]> {
+    return this.executeWorkerRpc<readonly FactoryEpisodicNote[]>({
+      id: 0,
+      type: 'factoryListEpisodicNotes',
+      payload: { projectId, limit },
+    });
+  }
+
+  async searchEpisodicNotes(params: {
+    readonly projectId: string;
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly limit?: number;
+  }): Promise<readonly FactoryEpisodicSearchHit[]> {
+    return this.executeWorkerRpc<readonly FactoryEpisodicSearchHit[]>({
+      id: 0,
+      type: 'factorySearchEpisodicNotes',
+      payload: params,
+    });
+  }
+
+  async touchEpisodicNotes(
+    projectId: string,
+    ids: readonly string[],
+    usedAt?: number,
+  ): Promise<{ readonly updatedCount: number }> {
+    return this.executeWorkerRpc<{ readonly updatedCount: number }>({
+      id: 0,
+      type: 'factoryTouchEpisodicNotes',
+      payload: { projectId, ids, usedAt },
     });
   }
 
