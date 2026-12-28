@@ -8,14 +8,18 @@ import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
+  handleFactoryDeleteBenchmarkRun,
   handleFactoryDeleteDocs,
   handleFactoryDeleteFile,
   handleFactoryDeleteProject,
   handleFactoryExecuteRlmQuery,
+  handleFactoryGetBenchmarkRun,
   handleFactoryGetLatestCheckpoint,
   handleFactoryGetProject,
   handleFactoryHydrateCapabilities,
   handleFactoryListArtifacts,
+  handleFactoryListBenchmarkResults,
+  handleFactoryListBenchmarkRuns,
   handleFactoryListCheckpoints,
   handleFactoryListDocs,
   handleFactoryListEpisodicNotes,
@@ -29,6 +33,8 @@ import {
   handleFactorySearchEpisodicNotes,
   handleFactoryTouchEpisodicNotes,
   handleFactoryUpsertArtifact,
+  handleFactoryUpsertBenchmarkResult,
+  handleFactoryUpsertBenchmarkRun,
   handleFactoryUpsertCapabilityEmbeddings,
   handleFactoryUpsertDocs,
   handleFactoryUpsertEpisodicNote,
@@ -160,6 +166,18 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
         req.payload.ids,
         req.payload.usedAt,
       );
+    case 'factoryUpsertBenchmarkRun':
+      return handleFactoryUpsertBenchmarkRun(db, req.payload.run);
+    case 'factoryListBenchmarkRuns':
+      return handleFactoryListBenchmarkRuns(db, req.payload?.limit);
+    case 'factoryGetBenchmarkRun':
+      return handleFactoryGetBenchmarkRun(db, req.payload.id);
+    case 'factoryDeleteBenchmarkRun':
+      return handleFactoryDeleteBenchmarkRun(db, req.payload.id);
+    case 'factoryUpsertBenchmarkResult':
+      return handleFactoryUpsertBenchmarkResult(db, req.payload.result);
+    case 'factoryListBenchmarkResults':
+      return handleFactoryListBenchmarkResults(db, req.payload.runId);
   }
 }
 

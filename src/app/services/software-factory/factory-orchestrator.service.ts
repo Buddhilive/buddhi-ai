@@ -4,7 +4,10 @@ import type {
   OpenAiChatCompletionRequest,
   OpenAiChatCompletionResponse,
 } from '../ai-engines/ai-engine.types';
-import { LiteRtLmEngineService } from '../ai-engines/litert-lm-engine.service';
+import {
+  isWebGpuRecoverableError,
+  LiteRtLmEngineService,
+} from '../ai-engines/litert-lm-engine.service';
 import { FactoryComputeRouter } from './factory-compute-router';
 import {
   EvidenceLedger,
@@ -67,6 +70,7 @@ export interface FactoryLlmAdapter {
     },
   ): Promise<OpenAiChatCompletionResponse>;
   flushConversation(signal?: AbortSignal): Promise<void>;
+  recycleModel?(modelId: string, signal?: AbortSignal): Promise<void>;
 }
 
 export interface FactoryEmbeddingAdapter {
@@ -153,6 +157,8 @@ export class FactoryOrchestratorService {
 
   private activeAbortController: AbortController | null = null;
   private latestState: FactoryOrchestratorCheckpointState | null = null;
+  private activeRunOptions: FactoryOrchestratorRunOptions | undefined;
+  private recoveryAttemptsInRun = 0;
   private readonly fuzzyReplace = new FuzzyReplaceEngine();
 
   private readonly defaultLlmAdapter: FactoryLlmAdapter = {
@@ -179,6 +185,11 @@ export class FactoryOrchestratorService {
     },
     flushConversation: async (signal?: AbortSignal) => {
       await this.liteRt.flushConversation(signal);
+    },
+    recycleModel: async (modelId: string, signal?: AbortSignal) => {
+      await this.liteRt.recycleEngine(modelId, signal, {
+        maxNumTokens: FACTORY_MAX_CONTEXT_WINDOW,
+      });
     },
   };
 
@@ -378,6 +389,8 @@ export class FactoryOrchestratorService {
     let state = { ...initialState };
     let currentPhase = startPhase;
     this.latestState = state;
+    this.activeRunOptions = options;
+    this.recoveryAttemptsInRun = 0;
 
     this.isRunning.set(true);
     this.pauseReason.set(null);
@@ -425,15 +438,28 @@ export class FactoryOrchestratorService {
         this.setPhaseAndRole('plan_gate', 'product_manager', project.id);
         await this.saveCheckpoint(project.id, 'plan_gate', null, state);
         await this.llm.flushConversation(controller.signal);
-        project = await this.updateProjectState(project, 'waiting_plan', 'plan_gate');
-        this.emitEvent(
-          'plan_gate_waiting',
-          project.id,
-          'plan_gate',
-          'product_manager',
-          `Blueprint ready (${blueprintDag.files.length} files). Awaiting user approval.`,
-        );
-        return project;
+
+        if (options?.autoApprovePlanGate) {
+          this.emitEvent(
+            'plan_approved',
+            project.id,
+            'plan_gate',
+            'product_manager',
+            `Blueprint auto-approved (${blueprintDag.files.length} files) for benchmark run.`,
+          );
+          currentPhase = 'coding';
+          await this.saveCheckpoint(project.id, 'coding', null, state);
+        } else {
+          project = await this.updateProjectState(project, 'waiting_plan', 'plan_gate');
+          this.emitEvent(
+            'plan_gate_waiting',
+            project.id,
+            'plan_gate',
+            'product_manager',
+            `Blueprint ready (${blueprintDag.files.length} files). Awaiting user approval.`,
+          );
+          return project;
+        }
       }
 
       // Phase 3: Isolated Per-File Coding (ChatDev Chat-Chain + Optional Depth-1 RLM)
@@ -447,6 +473,7 @@ export class FactoryOrchestratorService {
           state,
           controller.signal,
           options?.enablePrefixCache === true,
+          options?.rlmEnabled ?? true,
         );
         currentPhase = 'verification';
         await this.saveCheckpoint(project.id, 'verification', null, state);
@@ -709,6 +736,7 @@ export class FactoryOrchestratorService {
     initialState: FactoryOrchestratorCheckpointState,
     signal: AbortSignal,
     enablePrefixCache: boolean,
+    rlmEnabled = true,
   ): Promise<FactoryOrchestratorCheckpointState> {
     const blueprint = initialState.blueprint!;
     let state = { ...initialState };
@@ -735,8 +763,9 @@ export class FactoryOrchestratorService {
         this.collectDependencyAstSignatures(project.id, targetFile),
       ]);
 
-      // Leaf files or 'quick' preset run strictly at depth = 0.
-      const allowRlm = project.preset === 'standard' && targetFile.dependencies.length > 0;
+      // Leaf files, 'quick' preset, or rlmEnabled=false (V3 arm) run strictly at depth = 0.
+      const allowRlm =
+        rlmEnabled && project.preset === 'standard' && targetFile.dependencies.length > 0;
       let rlmDepth = 0;
       let rlmSliceText: string | undefined;
 
@@ -1413,31 +1442,99 @@ export class FactoryOrchestratorService {
     );
 
     const started = performance.now();
+    const maxRecoveries = Math.max(0, this.activeRunOptions?.maxWebGpuRecoveries ?? 2);
+    const turnTimeoutMs = this.activeRunOptions?.turnTimeoutMs ?? 0;
+
     try {
-      const response = await this.llm.complete(
-        {
-          model: params.project.modelId,
-          rawMode: true,
-          temperature: params.phase === 'coding' || params.phase === 'verification' ? 0.2 : 0.3,
-          messages: [{ role: 'user', content: packResult.prompt }],
-          ...(params.prefixCacheKey
-            ? { litertConfig: { prefixCacheKey: params.prefixCacheKey } }
-            : {}),
-        },
-        {
-          signal: params.signal,
-          onChunk: (chunk) => {
-            this.streamingText.update((prev) => prev + chunk);
-          },
-        },
-      );
+      let response: OpenAiChatCompletionResponse | null = null;
+      while (response === null) {
+        this.streamingText.set('');
+        const turnController = new AbortController();
+        const onParentAbort = () => turnController.abort(params.signal.reason);
+        if (params.signal.aborted) {
+          turnController.abort(params.signal.reason);
+        } else {
+          params.signal.addEventListener('abort', onParentAbort, { once: true });
+        }
+
+        let timedOut = false;
+        const timeoutHandle =
+          turnTimeoutMs > 0
+            ? setTimeout(() => {
+                timedOut = true;
+                turnController.abort(new Error(`WebGPU turn timed out after ${turnTimeoutMs}ms`));
+              }, turnTimeoutMs)
+            : null;
+
+        try {
+          response = await this.llm.complete(
+            {
+              model: params.project.modelId,
+              rawMode: true,
+              temperature: params.phase === 'coding' || params.phase === 'verification' ? 0.2 : 0.3,
+              messages: [{ role: 'user', content: packResult.prompt }],
+              ...(params.prefixCacheKey
+                ? { litertConfig: { prefixCacheKey: params.prefixCacheKey } }
+                : {}),
+            },
+            {
+              signal: turnController.signal,
+              onChunk: (chunk) => {
+                this.streamingText.update((prev) => prev + chunk);
+              },
+            },
+          );
+        } catch (err) {
+          const normalizedErr = timedOut
+            ? new Error(`WebGPU inference timeout after ${turnTimeoutMs}ms`)
+            : err;
+
+          if (params.signal.aborted && !timedOut) {
+            throw err;
+          }
+
+          if (
+            isWebGpuRecoverableError(normalizedErr) &&
+            this.recoveryAttemptsInRun < maxRecoveries
+          ) {
+            this.recoveryAttemptsInRun++;
+            const reason =
+              normalizedErr instanceof Error ? normalizedErr.message : String(normalizedErr);
+            this.activeRunOptions?.onWebGpuRecovery?.({
+              reason,
+              attempt: this.recoveryAttemptsInRun,
+            });
+            this.emitEvent(
+              'guardrail_nudge',
+              params.project.id,
+              params.phase,
+              params.role,
+              `WebGPU recovery attempt ${this.recoveryAttemptsInRun}/${maxRecoveries}: ${reason}`,
+              this.currentFilePath() ?? undefined,
+              { webgpuRecovery: true, attempt: this.recoveryAttemptsInRun, reason },
+            );
+            if (this.llm.recycleModel) {
+              await this.llm.recycleModel(params.project.modelId, params.signal);
+            } else {
+              await this.llm.flushConversation(params.signal).catch(() => undefined);
+              await this.llm.ensureModelReady(params.project.modelId, params.signal);
+            }
+            continue;
+          }
+
+          throw normalizedErr;
+        } finally {
+          if (timeoutHandle !== null) {
+            clearTimeout(timeoutHandle);
+          }
+          params.signal.removeEventListener('abort', onParentAbort);
+        }
+      }
 
       const text = extractResponseText(response);
       const elapsedMs = Math.max(1, Math.round(performance.now() - started));
-      const inputTokens = Math.min(
-        FACTORY_MAX_ACTIVE_INPUT_TOKENS,
-        response.telemetry?.inputTokens ?? response.usage?.prompt_tokens ?? packResult.total_tokens,
-      );
+      const inputTokens =
+        response.telemetry?.inputTokens ?? response.usage?.prompt_tokens ?? packResult.total_tokens;
       const outputTokens =
         response.telemetry?.outputTokens ??
         response.usage?.completion_tokens ??

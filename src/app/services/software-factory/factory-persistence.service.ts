@@ -4,6 +4,8 @@ import { strToU8, zipSync } from 'fflate';
 import { FactoryHarnessService } from './factory-harness.service';
 import type {
   FactoryArtifactRecord,
+  FactoryBenchmarkResultRecord,
+  FactoryBenchmarkRunRecord,
   FactoryCheckpointRecord,
   FactoryFileRecord,
   FactoryProject,
@@ -245,5 +247,61 @@ export class FactoryPersistenceService {
       filename: `${slug || project.id}.zip`,
       bytes,
     };
+  }
+
+  async upsertBenchmarkRun(run: FactoryBenchmarkRunRecord): Promise<FactoryBenchmarkRunRecord> {
+    if (!this.isBrowser) return run;
+    return this.harness.executeWorkerRpc<FactoryBenchmarkRunRecord>({
+      id: 0,
+      type: 'factoryUpsertBenchmarkRun',
+      payload: { run },
+    });
+  }
+
+  async listBenchmarkRuns(limit = 20): Promise<readonly FactoryBenchmarkRunRecord[]> {
+    if (!this.isBrowser) return [];
+    return this.harness.executeWorkerRpc<readonly FactoryBenchmarkRunRecord[]>({
+      id: 0,
+      type: 'factoryListBenchmarkRuns',
+      payload: { limit },
+    });
+  }
+
+  async getBenchmarkRun(id: string): Promise<FactoryBenchmarkRunRecord | null> {
+    if (!this.isBrowser) return null;
+    return this.harness.executeWorkerRpc<FactoryBenchmarkRunRecord | null>({
+      id: 0,
+      type: 'factoryGetBenchmarkRun',
+      payload: { id },
+    });
+  }
+
+  async deleteBenchmarkRun(id: string): Promise<boolean> {
+    if (!this.isBrowser) return false;
+    return this.harness.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryDeleteBenchmarkRun',
+      payload: { id },
+    });
+  }
+
+  async upsertBenchmarkResult(
+    result: FactoryBenchmarkResultRecord,
+  ): Promise<FactoryBenchmarkResultRecord> {
+    if (!this.isBrowser) return result;
+    return this.harness.executeWorkerRpc<FactoryBenchmarkResultRecord>({
+      id: 0,
+      type: 'factoryUpsertBenchmarkResult',
+      payload: { result },
+    });
+  }
+
+  async listBenchmarkResults(runId: string): Promise<readonly FactoryBenchmarkResultRecord[]> {
+    if (!this.isBrowser) return [];
+    return this.harness.executeWorkerRpc<readonly FactoryBenchmarkResultRecord[]>({
+      id: 0,
+      type: 'factoryListBenchmarkResults',
+      payload: { runId },
+    });
   }
 }

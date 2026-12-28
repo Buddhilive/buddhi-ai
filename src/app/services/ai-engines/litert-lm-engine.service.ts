@@ -44,6 +44,38 @@ export const LITERT_WORKER_FACTORY = new InjectionToken<() => LiteRtWorkerLike |
   'LITERT_WORKER_FACTORY',
 );
 
+/**
+ * Classifies whether an inference error is a recoverable WebGPU device-loss,
+ * worker termination/crash, VRAM allocation failure, or turn hang timeout.
+ */
+export function isWebGpuRecoverableError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return false;
+  if (err instanceof Error && err.name === 'AbortError') return false;
+
+  const raw =
+    err instanceof Error
+      ? `${err.name} ${err.message}`
+      : typeof err === 'object' && err !== null && 'message' in err
+        ? String((err as { message?: unknown }).message ?? '')
+        : String(err);
+  const lower = raw.toLowerCase();
+
+  return (
+    lower.includes('device lost') ||
+    lower.includes('gpudevice') ||
+    lower.includes('webgpu') ||
+    lower.includes('worker error') ||
+    lower.includes('worker crashed') ||
+    lower.includes('worker terminated') ||
+    lower.includes('out of memory') ||
+    lower.includes('oom') ||
+    lower.includes('allocation failed') ||
+    lower.includes('turn timed out') ||
+    lower.includes('inference timeout')
+  );
+}
+
 interface PendingRpc {
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason: unknown) => void;
@@ -175,6 +207,22 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       return;
     }
     await this.clearMainThreadPrefixCache();
+  }
+
+  /**
+   * Tears down the active LiteRT-LM worker / WebGPU context and re-initializes
+   * the target model cleanly to recover from GPU device loss or prevent VRAM fragmentation.
+   */
+  async recycleEngine(
+    modelId?: string,
+    signal?: AbortSignal,
+    options?: { readonly maxNumTokens?: number },
+  ): Promise<void> {
+    const targetModelId = modelId ?? this.activeModelId();
+    await this.destroy();
+    if (targetModelId) {
+      await this.initialize(targetModelId, signal, options);
+    }
   }
 
   async destroy(): Promise<void> {

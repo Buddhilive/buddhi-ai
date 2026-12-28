@@ -3,6 +3,7 @@ import { Router, RouterLink } from '@angular/router';
 import {
   LucideArrowRight,
   LucideFactory,
+  LucideFlaskConical,
   LucidePlus,
   LucideSearch,
   LucideTrash2,
@@ -97,10 +98,16 @@ const PAGE_SIZE = 9;
             </p>
           </div>
 
-          <a lkButton routerLink="/app/factory/new" class="shrink-0 gap-2">
-            <lk-icon [icon]="PlusIcon" size="sm" />
-            <span>New Project</span>
-          </a>
+          <div class="flex shrink-0 items-center gap-2">
+            <a lkButton variant="outline" routerLink="/app/factory/benchmark" class="gap-2">
+              <lk-icon [icon]="BenchmarkIcon" size="sm" />
+              <span>Benchmarks</span>
+            </a>
+            <a lkButton routerLink="/app/factory/new" class="gap-2">
+              <lk-icon [icon]="PlusIcon" size="sm" />
+              <span>New Project</span>
+            </a>
+          </div>
         </div>
 
         <div class="relative max-w-xl">
@@ -288,6 +295,7 @@ export class FactoryProjectsPageComponent implements OnInit {
   protected readonly deleteTarget = signal<FactoryProject | null>(null);
 
   protected readonly FactoryIcon = LucideFactory;
+  protected readonly BenchmarkIcon = LucideFlaskConical;
   protected readonly PlusIcon = LucidePlus;
   protected readonly SearchIcon = LucideSearch;
   protected readonly TrashIcon = LucideTrash2;

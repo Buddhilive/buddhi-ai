@@ -75,6 +75,15 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'factory/benchmark',
+        title: 'Software Factory Benchmarks | BuddhiAI',
+        canDeactivate: [factoryActiveRunGuard],
+        loadComponent: () =>
+          import('./features/software-factory/factory-benchmark-page.component').then(
+            (m) => m.FactoryBenchmarkPageComponent,
+          ),
+      },
+      {
         path: 'lab',
         redirectTo: 'chat',
         pathMatch: 'full',
