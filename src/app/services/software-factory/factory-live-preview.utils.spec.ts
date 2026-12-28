@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildFactoryLivePreview,
   FACTORY_PREVIEW_MESSAGE_TYPE,
+  previewEntryToRouteLabel,
   resolveRelativeVfsPath,
   stripErasableTypeScript,
 } from './factory-live-preview.utils';
@@ -130,6 +131,129 @@ export function increment(value: number, step: number = 1): number {
       const pyRes = buildFactoryLivePreview([makeFile('main.py', 'print("hi")', 'python')]);
       expect(pyRes.mode).toBe('empty');
       expect(pyRes.warnings.length).toBeGreaterThan(0);
+    });
+
+    it('builds Next.js 16 preview with ESM React 19 (no broken UMD), ErrorBoundary, layout, router, and shims', () => {
+      const files: FactoryFileRecord[] = [
+        makeFile(
+          'src/app/globals.css',
+          '@tailwind base;\n@tailwind utilities;\n@import "tailwindcss";\nbody { font-family: sans-serif; }',
+          'css',
+        ),
+        makeFile(
+          'src/app/layout.tsx',
+          `import './globals.css';\nexport default function RootLayout({ children }: { children: React.ReactNode }) {\n  return <html lang="en"><body className="bg-slate-900">{children}</body></html>;\n}`,
+          'tsx',
+        ),
+        makeFile(
+          'src/app/page.tsx',
+          `'use client';\nimport { useState } from 'react';\nimport Link from 'next/link';\nexport default function HomePage() {\n  const [count, setCount] = useState(0);\n  return <main><button onClick={() => setCount(count + 1)}>{count}</button><Link href="/about">About</Link></main>;\n}`,
+          'tsx',
+        ),
+        makeFile(
+          'src/app/about/page.tsx',
+          `export default async function AboutPage() {\n  return <div>About</div>;\n}`,
+          'tsx',
+        ),
+        makeFile(
+          'src/app/api/ping/route.ts',
+          `import { NextResponse } from 'next/server';\nexport async function GET() { return NextResponse.json({ ok: true }); }`,
+          'typescript',
+        ),
+      ];
+
+      const res = buildFactoryLivePreview(files);
+      expect(res.mode).toBe('nextjs-app');
+      expect(res.entryPath).toBe('src/app/page.tsx');
+      // Only navigable Next.js page routes should appear in availableEntries (no layout/config/api files)
+      expect(res.availableEntries).toEqual(['src/app/page.tsx', 'src/app/about/page.tsx']);
+      expect(previewEntryToRouteLabel('src/app/page.tsx')).toBe('/');
+      expect(previewEntryToRouteLabel('src/app/about/page.tsx')).toBe('/about');
+      expect(previewEntryToRouteLabel('src/pages/index.tsx')).toBe('/');
+      expect(previewEntryToRouteLabel('src/App.tsx')).toBe('/');
+
+      // Must NOT reference removed React 19 UMD builds
+      expect(res.srcdoc).not.toContain('react@19/umd');
+      expect(res.srcdoc).not.toContain('react-dom@19/umd');
+
+      // Must load React 19 ESM with fallback and wrap in PreviewErrorBoundary + PageRunner
+      expect(res.srcdoc).toContain('https://esm.sh/react@19');
+      expect(res.srcdoc).toContain('https://cdn.jsdelivr.net/npm/react@19/+esm');
+      expect(res.srcdoc).toContain('PreviewErrorBoundary');
+      expect(res.srcdoc).toContain('function PageRunner');
+      expect(res.srcdoc).toContain('isAsyncFunction');
+
+      // Must include sandbox storage fallback, layout/router support, /api fetch interceptor, and shims
+      expect(res.srcdoc).toContain('createMemoryStorage');
+      expect(res.srcdoc).toContain('next/image');
+      expect(res.srcdoc).toContain('next/font/google');
+      expect(res.srcdoc).toContain('next/server');
+      expect(res.srcdoc).toContain('lucide-react');
+      expect(res.srcdoc).toContain('apiRoutes');
+
+      // Must strip both @tailwind and @import "tailwindcss"
+      expect(res.srcdoc).not.toContain('@tailwind base;');
+      expect(res.srcdoc).not.toContain('@import "tailwindcss";');
+      expect(res.srcdoc).toContain('body { font-family: sans-serif; }');
+
+      // Every inline <script> block in srcdoc must parse with zero JS syntax errors
+      const scriptBlocks = Array.from(
+        res.srcdoc.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/gi),
+      );
+      expect(scriptBlocks.length).toBe(2);
+      for (const [, attrs, body] of scriptBlocks) {
+        const isModule = /type=["']module["']/i.test(attrs);
+        expect(() =>
+          isModule ? new Function(`return (async () => {\n${body}\n});`) : new Function(body),
+        ).not.toThrow();
+      }
+    });
+
+    it('excludes config/utility files from Next.js preview entries and supports Pages Router & React App entries', () => {
+      const starterLike: FactoryFileRecord[] = [
+        makeFile('next.config.mjs', 'export default {};', 'javascript'),
+        makeFile('tailwind.config.ts', 'export default {};', 'typescript'),
+        makeFile('src/app/layout.tsx', 'export default function L({ children }: any) { return <html><body>{children}</body></html>; }', 'tsx'),
+        makeFile('workspace/src/app/page.tsx', 'export default function Home() { return <h1>Hi</h1>; }', 'tsx'),
+      ];
+      const appRes = buildFactoryLivePreview(starterLike, 'next.config.mjs');
+      expect(appRes.mode).toBe('nextjs-app');
+      expect(appRes.entryPath).toBe('src/app/page.tsx');
+      expect(appRes.availableEntries).toEqual(['src/app/page.tsx']);
+
+      const pagesRes = buildFactoryLivePreview([
+        makeFile('pages/index.tsx', 'export default function Home() { return <div>Pages</div>; }', 'tsx'),
+        makeFile('pages/about.tsx', 'export default function About() { return <div>About</div>; }', 'tsx'),
+      ]);
+      expect(pagesRes.mode).toBe('nextjs-app');
+      expect(pagesRes.entryPath).toBe('pages/index.tsx');
+      expect(pagesRes.availableEntries).toEqual(['pages/index.tsx', 'pages/about.tsx']);
+
+      const reactRes = buildFactoryLivePreview([
+        makeFile('src/App.tsx', 'export default function App() { return <div>App</div>; }', 'tsx'),
+        makeFile('src/utils.ts', 'export const x = 1;', 'typescript'),
+      ]);
+      expect(reactRes.mode).toBe('nextjs-app');
+      expect(reactRes.entryPath).toBe('src/App.tsx');
+      expect(reactRes.availableEntries).toEqual(['src/App.tsx']);
+    });
+
+    it('escapes closing </script> and </style> tags case-insensitively in Next.js preview payload', () => {
+      const files: FactoryFileRecord[] = [
+        makeFile(
+          'src/app/page.tsx',
+          `export default function Page() { return <div>{"</SCRIPT>"}</div>; }`,
+          'tsx',
+        ),
+        makeFile('src/app/globals.css', `/* </STYLE> */ .a { color: red; }`, 'css'),
+      ];
+
+      const res = buildFactoryLivePreview(files);
+      expect(res.mode).toBe('nextjs-app');
+      expect(res.srcdoc).not.toContain('</SCRIPT>');
+      expect(res.srcdoc).not.toContain('</STYLE>');
+      expect(res.srcdoc).toContain('<\\/script');
+      expect(res.srcdoc).toContain('<\\/style');
     });
   });
 });

@@ -23,12 +23,23 @@ export interface FactoryPreviewConsoleMessage {
 }
 
 export const FACTORY_PREVIEW_MESSAGE_TYPE = 'buddhi-factory-preview-console';
+export const FACTORY_PREVIEW_ROUTE_MESSAGE_TYPE = 'buddhi-factory-preview-route';
 
 const NEXTJS_ENTRY_PRIORITY = [
   'src/app/page.tsx',
   'src/app/page.jsx',
   'app/page.tsx',
   'app/page.jsx',
+  'src/app/page.ts',
+  'app/page.ts',
+  'src/pages/index.tsx',
+  'src/pages/index.jsx',
+  'pages/index.tsx',
+  'pages/index.jsx',
+  'src/App.tsx',
+  'src/App.jsx',
+  'App.tsx',
+  'App.jsx',
 ];
 
 const HTML_ENTRY_PRIORITY = [
@@ -65,7 +76,32 @@ export function normalizePreviewPath(rawPath: string): string {
     .replaceAll('\\', '/')
     .replace(/^\/+/, '')
     .replace(/^\.\//, '')
+    .replace(/^workspace\//, '')
     .trim();
+}
+
+/**
+ * Converts a Next.js / React page file path into a clean browser route path (e.g. `src/app/about/page.tsx` -> `/about`).
+ */
+export function previewEntryToRouteLabel(entryPath: string): string {
+  const norm = normalizePreviewPath(entryPath);
+  if (/^(?:src\/)?App\.(?:tsx|jsx|ts|js)$/.test(norm)) {
+    return '/';
+  }
+  if (/^(?:src\/)?pages\//.test(norm)) {
+    const stripped = norm
+      .replace(/^(?:src\/)?pages\/?/, '')
+      .replace(/(?:^|\/)index\.(?:tsx|jsx|ts|js)$/, '')
+      .replace(/\.(?:tsx|jsx|ts|js)$/, '');
+    return stripped ? `/${stripped}` : '/';
+  }
+  const stripped = norm
+    .replace(/^(?:src\/)?app\/?/, '')
+    .replace(/(?:^|\/)page\.(?:tsx|jsx|ts|js)$/, '');
+  const segments = stripped
+    .split('/')
+    .filter((s) => s.length > 0 && !/^\([^)]+\)$/.test(s));
+  return `/${segments.join('/')}`;
 }
 
 /**
@@ -818,16 +854,20 @@ function buildNextJsAppSrcdoc(
   for (const f of files) {
     const norm = normalizePreviewPath(f.path);
     if (norm.endsWith('.css')) {
-      // Strip @tailwind directives since Tailwind Play CDN handles utilities
-      cssParts.push(f.content.replace(/@tailwind\s+[^;]+;/g, ''));
+      // Strip Tailwind v3 (@tailwind) and v4 (@import "tailwindcss") directives since Tailwind Play CDN handles utilities
+      cssParts.push(
+        f.content
+          .replace(/@tailwind\s+[^;]+;/g, '')
+          .replace(/@import\s+['"]tailwindcss(?:\/[^'"]*)?['"]\s*;/g, ''),
+      );
     } else if (/\.(?:tsx?|jsx?|mjs|json)$/i.test(norm)) {
       vfsPayload[norm] = f.content;
     }
   }
 
   const entryNorm = normalizePreviewPath(entryFile.path);
-  const safeVfsJson = JSON.stringify(vfsPayload).replaceAll('</script>', '<\\/script>');
-  const safeCss = cssParts.join('\n').replaceAll('</style>', '<\\/style>');
+  const safeVfsJson = escapeInlineScript(JSON.stringify(vfsPayload));
+  const safeCss = cssParts.join('\n').replace(/<\/style/gi, '<\\/style');
 
   return `<!doctype html>
 <html lang="en">
@@ -835,54 +875,403 @@ function buildNextJsAppSrcdoc(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Next.js 16 Live Preview</title>
-  <script src="https://cdn.tailwindcss.com"><\/script>
-  <script crossorigin src="https://unpkg.com/react@19/umd/react.production.min.js"><\/script>
-  <script crossorigin src="https://unpkg.com/react-dom@19/umd/react-dom.production.min.js"><\/script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"><\/script>
-  <style>${safeCss}</style>
   <script>
     (function () {
-      const TYPE = ${JSON.stringify(FACTORY_PREVIEW_MESSAGE_TYPE)};
-      const send = (level, args) => {
-        try {
-          const message = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
-          parent.postMessage({ type: TYPE, level, message, timestamp: Date.now() }, '*');
-        } catch {}
-      };
-      for (const level of ['log', 'info', 'warn', 'error']) {
-        const orig = console[level].bind(console);
-        console[level] = (...args) => { orig(...args); send(level, args); };
+      var TYPE = ${JSON.stringify(FACTORY_PREVIEW_MESSAGE_TYPE)};
+      function formatArg(arg) {
+        if (typeof arg === 'string') return arg;
+        if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+        try { return JSON.stringify(arg); } catch (_) { return String(arg); }
       }
-      window.addEventListener('error', (e) => send('error', [e.message || 'Runtime error']));
-      window.addEventListener('unhandledrejection', (e) => send('error', [String(e.reason || 'Unhandled rejection')]));
+      function send(level, args) {
+        try {
+          var message = Array.prototype.map.call(args, formatArg).join(' ');
+          window.parent.postMessage({ type: TYPE, level: level, message: message, timestamp: Date.now() }, '*');
+        } catch (_) {}
+      }
+      ['log', 'info', 'warn', 'error'].forEach(function (level) {
+        var orig = console[level] ? console[level].bind(console) : null;
+        console[level] = function () {
+          if (orig) orig.apply(console, arguments);
+          send(level, arguments);
+        };
+      });
+      window.addEventListener('error', function (e) {
+        send('error', [e.error || e.message || 'Uncaught runtime error']);
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        send('error', ['Unhandled promise rejection:', e.reason]);
+      });
+
+      // Safe in-memory Storage fallback for sandboxed iframes without allow-same-origin
+      function createMemoryStorage() {
+        var store = new Map();
+        return {
+          get length() { return store.size; },
+          clear: function () { store.clear(); },
+          getItem: function (key) { return store.has(String(key)) ? store.get(String(key)) : null; },
+          key: function (index) { return Array.from(store.keys())[index] ?? null; },
+          removeItem: function (key) { store.delete(String(key)); },
+          setItem: function (key, value) { store.set(String(key), String(value)); },
+        };
+      }
+      ['localStorage', 'sessionStorage'].forEach(function (name) {
+        try {
+          window[name].getItem('__buddhi_probe__');
+        } catch (_) {
+          try {
+            Object.defineProperty(window, name, {
+              value: createMemoryStorage(),
+              configurable: true,
+              writable: true,
+            });
+          } catch (_) {}
+        }
+      });
     })();
   <\/script>
+  <script src="https://cdn.tailwindcss.com"><\/script>
+  <script crossorigin="anonymous" src="https://unpkg.com/@babel/standalone@7/babel.min.js"><\/script>
+  <style>${safeCss}</style>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-900 antialiased">
   <div id="__next">
     <div style="padding:24px;font-family:system-ui;color:#64748b;font-size:13px;">Booting Next.js 16 browser preview…</div>
   </div>
-  <script>
-    (function () {
-      const VFS = ${safeVfsJson};
-      const ENTRY = ${JSON.stringify(entryNorm)};
+  <script type="module">
+    const VFS = ${safeVfsJson};
+    const ENTRY = ${JSON.stringify(entryNorm)};
+    const rootEl = document.getElementById('__next');
+
+    function renderFatalError(title, err) {
+      const detail = err && err.stack ? err.stack : String(err || 'Unknown error');
+      console.error(title + ': ' + detail);
+      rootEl.innerHTML =
+        '<div style="margin:16px;padding:16px;border-radius:8px;border:1px solid #fecdd3;background:#fff1f2;color:#9f1239;font-family:ui-monospace,monospace;font-size:12px;">' +
+        '<div style="font-weight:700;margin-bottom:8px;font-family:system-ui,sans-serif;font-size:13px;">' +
+        String(title).replace(/</g, '&lt;') + '</div>' +
+        '<pre style="margin:0;white-space:pre-wrap;word-break:break-word;">' +
+        detail.replace(/</g, '&lt;') + '</pre></div>';
+    }
+
+    async function importWithFallback(urls) {
+      let lastErr;
+      for (const url of urls) {
+        try {
+          return await import(url);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('Failed to load ESM module from CDN');
+    }
+
+    function ensureBabelLoaded() {
+      if (window.Babel && typeof window.Babel.transform === 'function') {
+        return Promise.resolve(window.Babel);
+      }
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js';
+        script.crossOrigin = 'anonymous';
+        script.onload = () => {
+          if (window.Babel && typeof window.Babel.transform === 'function') {
+            resolve(window.Babel);
+          } else {
+            reject(new Error('Babel loaded but window.Babel.transform is unavailable.'));
+          }
+        };
+        script.onerror = () => reject(new Error('Failed to load @babel/standalone from CDN.'));
+        document.head.appendChild(script);
+      });
+    }
+
+    try {
+      const [Babel, reactMod, reactDomMod, reactDomClientMod, jsxRuntimeMod] = await Promise.all([
+        ensureBabelLoaded(),
+        importWithFallback([
+          'https://esm.sh/react@19',
+          'https://cdn.jsdelivr.net/npm/react@19/+esm',
+        ]),
+        importWithFallback([
+          'https://esm.sh/react-dom@19',
+          'https://cdn.jsdelivr.net/npm/react-dom@19/+esm',
+        ]),
+        importWithFallback([
+          'https://esm.sh/react-dom@19/client',
+          'https://cdn.jsdelivr.net/npm/react-dom@19/client/+esm',
+        ]),
+        importWithFallback([
+          'https://esm.sh/react@19/jsx-runtime',
+          'https://cdn.jsdelivr.net/npm/react@19/jsx-runtime/+esm',
+        ]),
+      ]);
+
+      const React = reactMod.default || reactMod;
+      const ReactDOMBase = reactDomMod.default || reactDomMod;
+      const ReactDOMClient = reactDomClientMod.default || reactDomClientMod;
+      const ReactDOM = Object.assign({}, ReactDOMBase, ReactDOMClient);
+
+      window.React = React;
+      window.ReactDOM = ReactDOM;
+
+      const reactCjs = Object.assign({ __esModule: true }, reactMod, React, { default: React });
+      const reactDomCjs = Object.assign({ __esModule: true }, reactDomMod, ReactDOM, { default: ReactDOM });
+      const reactDomClientCjs = Object.assign({ __esModule: true }, reactDomClientMod, ReactDOMClient, {
+        default: ReactDOMClient,
+      });
+      const jsxRuntimeBase = jsxRuntimeMod.default || jsxRuntimeMod;
+      const jsxRuntimeCjs = Object.assign(
+        { __esModule: true },
+        jsxRuntimeMod,
+        jsxRuntimeBase,
+        { Fragment: React.Fragment },
+      );
+
+      // Wrap React for RootLayout so <html> and <body> render safely inside #__next
+      const layoutReact = Object.assign({}, React, {
+        createElement: function (type, props, ...children) {
+          if (type === 'html') {
+            return React.createElement(React.Fragment, null, ...children);
+          }
+          if (type === 'body') {
+            const safeProps = Object.assign({}, props, { 'data-next-body': 'true' });
+            return React.createElement('div', safeProps, ...children);
+          }
+          return React.createElement(type, props, ...children);
+        },
+      });
+      const layoutReactCjs = Object.assign({ __esModule: true }, reactCjs, layoutReact, { default: layoutReact });
+
+      // Route discovery for App Router pages & API route handlers
+      function appPathToRoutePattern(filePath, suffixRe) {
+        const stripped = filePath
+          .replace(/^src\\/app\\/?/, '')
+          .replace(/^app\\/?/, '')
+          .replace(suffixRe, '');
+        const segments = stripped
+          .split('/')
+          .filter((s) => s.length > 0 && !/^\\([^)]+\\)$/.test(s));
+        return '/' + segments.join('/');
+      }
+
+      function matchRoutePattern(pathname, pattern) {
+        const cleanPath = (pathname || '/').split('?')[0].split('#')[0].replace(/\\/+$/, '') || '/';
+        const cleanPattern = pattern.replace(/\\/+$/, '') || '/';
+        if (cleanPattern === cleanPath) return {};
+
+        const pathSegs = cleanPath === '/' ? [] : cleanPath.slice(1).split('/');
+        const patSegs = cleanPattern === '/' ? [] : cleanPattern.slice(1).split('/');
+        const params = {};
+
+        for (let i = 0; i < patSegs.length; i++) {
+          const seg = patSegs[i];
+          const catchAll = /^\\[\\[\\.\\.\\.([^\\]]+)\\]\\]$|^\\[\\.\\.\\.([^\\]]+)\\]$/.exec(seg);
+          if (catchAll) {
+            const key = catchAll[1] || catchAll[2];
+            params[key] = pathSegs.slice(i);
+            return params;
+          }
+          if (i >= pathSegs.length) return null;
+          const dyn = /^\\[([^\\]]+)\\]$/.exec(seg);
+          if (dyn) {
+            params[dyn[1]] = decodeURIComponent(pathSegs[i]);
+          } else if (seg !== pathSegs[i]) {
+            return null;
+          }
+        }
+        return pathSegs.length === patSegs.length ? params : null;
+      }
+
+      const pageRoutes = Object.keys(VFS)
+        .filter(
+          (p) =>
+            /^(?:src\\/)?app(?:\\/.*)?\\/page\\.(?:tsx|jsx|ts|js)$/.test(p) ||
+            (/^(?:src\\/)?pages\\/.*\\.(?:tsx|jsx|ts|js)$/.test(p) &&
+              !/^(?:src\\/)?pages\\/(?:_app|_document|api\\/)/.test(p)) ||
+            /^(?:src\\/)?App\\.(?:tsx|jsx)$/.test(p),
+        )
+        .map((filePath) => {
+          let pattern = '/';
+          if (/^(?:src\\/)?App\\.(?:tsx|jsx)$/.test(filePath)) {
+            pattern = '/';
+          } else if (/^(?:src\\/)?pages\\//.test(filePath)) {
+            const stripped = filePath
+              .replace(/^(?:src\\/)?pages\\/?/, '')
+              .replace(/(?:^|\\/)index\\.(?:tsx|jsx|ts|js)$/, '')
+              .replace(/\\.(?:tsx|jsx|ts|js)$/, '');
+            pattern = stripped ? '/' + stripped : '/';
+          } else {
+            pattern = appPathToRoutePattern(filePath, /(?:^|\\/)page\\.(?:tsx|jsx|ts|js)$/);
+          }
+          return { filePath, pattern };
+        })
+        .sort((a, b) => {
+          const aDyn = a.pattern.includes('[') ? 1 : 0;
+          const bDyn = b.pattern.includes('[') ? 1 : 0;
+          if (aDyn !== bDyn) return aDyn - bDyn;
+          return b.pattern.length - a.pattern.length;
+        });
+
+      const apiRoutes = Object.keys(VFS)
+        .filter((p) => /^(?:src\\/)?app\\/api(?:\\/.*)?\\/route\\.(?:tsx|jsx|ts|js|mjs)$/.test(p))
+        .map((filePath) => ({
+          filePath,
+          pattern: appPathToRoutePattern(filePath, /(?:^|\\/)route\\.(?:tsx|jsx|ts|js|mjs)$/),
+        }))
+        .sort((a, b) => {
+          const aDyn = a.pattern.includes('[') ? 1 : 0;
+          const bDyn = b.pattern.includes('[') ? 1 : 0;
+          if (aDyn !== bDyn) return aDyn - bDyn;
+          return b.pattern.length - a.pattern.length;
+        });
+
+      const rootLayoutPath =
+        ['src/app/layout.tsx', 'src/app/layout.jsx', 'app/layout.tsx', 'app/layout.jsx'].find(
+          (p) => VFS[p] !== undefined,
+        ) || null;
+
+      // Router state context
+      const RouterContext = React.createContext({
+        pathname: '/',
+        search: '',
+        params: {},
+        push: () => {},
+        replace: () => {},
+        back: () => {},
+        refresh: () => {},
+      });
+
+      function parseHref(href) {
+        if (typeof href === 'object' && href !== null) {
+          const pathname = href.pathname || '/';
+          const q = href.query ? new URLSearchParams(href.query).toString() : '';
+          return { pathname, search: q ? '?' + q : '' };
+        }
+        const raw = String(href || '/');
+        const qIdx = raw.indexOf('?');
+        const hIdx = raw.indexOf('#');
+        const end = hIdx >= 0 ? hIdx : raw.length;
+        if (qIdx >= 0 && qIdx < end) {
+          return { pathname: raw.slice(0, qIdx) || '/', search: raw.slice(qIdx, end) };
+        }
+        return { pathname: raw.slice(0, end) || '/', search: '' };
+      }
+
+      // Lightweight UI utility shims
+      function clsxShim() {
+        const out = [];
+        for (let i = 0; i < arguments.length; i++) {
+          const arg = arguments[i];
+          if (!arg) continue;
+          if (typeof arg === 'string' || typeof arg === 'number') {
+            out.push(String(arg));
+          } else if (Array.isArray(arg)) {
+            const inner = clsxShim.apply(null, arg);
+            if (inner) out.push(inner);
+          } else if (typeof arg === 'object') {
+            for (const k in arg) {
+              if (Object.prototype.hasOwnProperty.call(arg, k) && arg[k]) out.push(k);
+            }
+          }
+        }
+        return out.join(' ');
+      }
+
+      const fontProxy = new Proxy(
+        { __esModule: true },
+        {
+          get(target, prop) {
+            if (prop in target) return target[prop];
+            return () => ({
+              className: '',
+              variable: '',
+              style: { fontFamily: 'system-ui, -apple-system, sans-serif' },
+            });
+          },
+        },
+      );
+
+      const lucideProxy = new Proxy(
+        { __esModule: true },
+        {
+          get(target, prop) {
+            if (prop in target) return target[prop];
+            if (typeof prop !== 'string') return undefined;
+            return function LucideIconShim(props) {
+              const size = (props && props.size) || 16;
+              const className = (props && props.className) || '';
+              return React.createElement(
+                'svg',
+                {
+                  width: size,
+                  height: size,
+                  viewBox: '0 0 24 24',
+                  fill: 'none',
+                  stroke: 'currentColor',
+                  strokeWidth: 2,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                  className,
+                  'aria-hidden': 'true',
+                  'data-lucide-shim': prop,
+                },
+                React.createElement('circle', { cx: 12, cy: 12, r: 9 }),
+              );
+            };
+          },
+        },
+      );
+
+      class NextResponseShim extends Response {
+        static json(data, init) {
+          const headers = new Headers((init && init.headers) || {});
+          if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+          return new Response(JSON.stringify(data), Object.assign({}, init, { headers }));
+        }
+        static next() {
+          return new Response(null, { status: 200 });
+        }
+        static redirect(url, status) {
+          return new Response(null, { status: status || 307, headers: { location: String(url) } });
+        }
+      }
+
+      class NextRequestShim extends Request {
+        constructor(input, init) {
+          const url = typeof input === 'string' && input.startsWith('/') ? 'http://localhost' + input : input;
+          super(url, init);
+          this.nextUrl = new URL(this.url);
+        }
+      }
+
       const moduleCache = new Map();
 
-      function resolvePath(fromPath, spec) {
-        if (spec.startsWith('@/')) return 'src/' + spec.slice(2);
-        if (!spec.startsWith('.')) return null;
+      function resolveCandidates(fromPath, spec) {
+        if (spec.startsWith('@/')) {
+          const rest = spec.slice(2);
+          return ['src/' + rest, rest];
+        }
+        if (!spec.startsWith('.') && !spec.startsWith('/')) return [];
+        if (spec.startsWith('/')) return [spec.replace(/^\\/+/, '')];
         const base = fromPath.includes('/') ? fromPath.split('/').slice(0, -1) : [];
         for (const part of spec.split('/')) {
           if (!part || part === '.') continue;
           if (part === '..') base.pop();
           else base.push(part);
         }
-        return base.join('/');
+        return [base.join('/')];
       }
 
       function findFile(base) {
         if (VFS[base] !== undefined) return base;
-        for (const ext of ['.tsx', '.ts', '.jsx', '.js', '.json']) {
+        const withoutJs = base.replace(/\\.(?:m?js|cjs)$/i, '');
+        if (withoutJs !== base) {
+          for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
+            if (VFS[withoutJs + ext] !== undefined) return withoutJs + ext;
+          }
+        }
+        for (const ext of ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.json']) {
           if (VFS[base + ext] !== undefined) return base + ext;
         }
         for (const ext of ['.tsx', '.ts', '.jsx', '.js']) {
@@ -905,6 +1294,7 @@ function buildNextJsAppSrcdoc(
         const mod = { exports: {} };
         moduleCache.set(path, mod);
 
+        const isLayout = path === rootLayoutPath;
         const transformed = Babel.transform(source, {
           filename: path,
           presets: [
@@ -915,62 +1305,396 @@ function buildNextJsAppSrcdoc(
         }).code;
 
         const localRequire = (spec) => {
-          if (spec === 'react') return window.React;
-          if (spec === 'react-dom' || spec === 'react-dom/client') return window.ReactDOM;
+          if (spec === 'react') return isLayout ? layoutReactCjs : reactCjs;
+          if (spec === 'react/jsx-runtime' || spec === 'react/jsx-dev-runtime') return jsxRuntimeCjs;
+          if (spec === 'react-dom') return reactDomCjs;
+          if (spec === 'react-dom/client') return reactDomClientCjs;
           if (spec === 'next/link') {
             return {
               __esModule: true,
-              default: ({ href, children, ...rest }) =>
-                window.React.createElement('a', { href: typeof href === 'string' ? href : '#', ...rest }, children),
+              default: function NextLinkShim({ href, children, onClick, replace: shouldReplace, ...rest }) {
+                const router = React.useContext(RouterContext);
+                const parsed = parseHref(href);
+                const hrefStr = typeof href === 'string' ? href : parsed.pathname + parsed.search;
+                const isExternal = /^https?:\\/\\//i.test(hrefStr);
+                return React.createElement(
+                  'a',
+                  Object.assign({}, rest, {
+                    href: hrefStr,
+                    target: isExternal ? (rest.target || '_blank') : rest.target,
+                    rel: isExternal ? (rest.rel || 'noopener noreferrer') : rest.rel,
+                    onClick: (ev) => {
+                      if (typeof onClick === 'function') onClick(ev);
+                      if (ev.defaultPrevented || isExternal) return;
+                      ev.preventDefault();
+                      if (shouldReplace) router.replace(hrefStr);
+                      else router.push(hrefStr);
+                    },
+                  }),
+                  children,
+                );
+              },
             };
           }
           if (spec === 'next/navigation') {
             return {
-              useRouter: () => ({ push: () => {}, replace: () => {}, back: () => {}, refresh: () => {} }),
-              usePathname: () => '/',
-              useSearchParams: () => new URLSearchParams(),
-              redirect: () => {},
+              __esModule: true,
+              useRouter: () => React.useContext(RouterContext),
+              usePathname: () => React.useContext(RouterContext).pathname,
+              useSearchParams: () => new URLSearchParams(React.useContext(RouterContext).search),
+              useParams: () => React.useContext(RouterContext).params,
+              redirect: (url) => {
+                if (typeof window.__buddhiNavigate === 'function') window.__buddhiNavigate(url, true);
+              },
+              notFound: () => {
+                throw new Error('NEXT_NOT_FOUND');
+              },
             };
           }
-          if (spec === 'next/cache') {
-            return { revalidatePath: () => {}, revalidateTag: () => {} };
+          if (spec === 'next/image') {
+            return {
+              __esModule: true,
+              default: function NextImageShim(props) {
+                const {
+                  src,
+                  alt,
+                  fill,
+                  priority,
+                  unoptimized,
+                  loader,
+                  quality,
+                  placeholder,
+                  blurDataURL,
+                  style,
+                  ...rest
+                } = props || {};
+                const resolvedSrc = typeof src === 'object' && src && src.src ? src.src : src;
+                const imgStyle = fill
+                  ? Object.assign({ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }, style)
+                  : style;
+                return React.createElement('img', Object.assign({ src: resolvedSrc, alt: alt || '', style: imgStyle }, rest));
+              },
+            };
           }
+          if (spec === 'next/font/google' || spec === 'next/font/local') return fontProxy;
+          if (spec === 'next/head' || spec === 'next/script') {
+            return { __esModule: true, default: () => null };
+          }
+          if (spec === 'next/cache') {
+            return {
+              __esModule: true,
+              revalidatePath: () => {},
+              revalidateTag: () => {},
+              unstable_cache: (fn) => fn,
+            };
+          }
+          if (spec === 'next/headers') {
+            return {
+              __esModule: true,
+              headers: async () => new Headers(),
+              cookies: async () => ({
+                get: () => undefined,
+                getAll: () => [],
+                has: () => false,
+                set: () => {},
+                delete: () => {},
+              }),
+            };
+          }
+          if (spec === 'next/server') {
+            return {
+              __esModule: true,
+              NextRequest: NextRequestShim,
+              NextResponse: NextResponseShim,
+            };
+          }
+          if (spec === 'clsx') {
+            return { __esModule: true, default: clsxShim, clsx: clsxShim };
+          }
+          if (spec === 'tailwind-merge') {
+            return { __esModule: true, twMerge: clsxShim, extendTailwindMerge: () => clsxShim };
+          }
+          if (spec === 'lucide-react') return lucideProxy;
           if (spec.endsWith('.css')) return {};
-          const resolved = resolvePath(path, spec);
-          if (resolved) {
-            const found = findFile(resolved);
+
+          const candidates = resolveCandidates(path, spec);
+          for (const candidate of candidates) {
+            const found = findFile(candidate);
             if (found) return loadModule(found);
           }
-          return {};
+
+          console.warn('[Next.js Preview] Unshimmed external package "' + spec + '" imported in ' + path);
+          return { __esModule: true, default: {} };
         };
 
         const fn = new Function('require', 'module', 'exports', 'React', transformed);
-        fn(localRequire, mod, mod.exports, window.React);
+        fn(localRequire, mod, mod.exports, isLayout ? layoutReact : React);
         return mod.exports;
       }
 
-      try {
-        const pageMod = loadModule(ENTRY);
-        const Page = pageMod.default || pageMod;
-        const root = window.ReactDOM.createRoot(document.getElementById('__next'));
-        if (typeof Page === 'function') {
-          const result = Page({ params: Promise.resolve({}), searchParams: Promise.resolve({}) });
-          if (result && typeof result.then === 'function') {
-            result.then((el) => root.render(el)).catch((err) => {
-              console.error(err);
-              root.render(window.React.createElement('pre', { className: 'p-4 text-xs text-rose-600' }, String(err)));
+      // Intercept relative /api/* fetch calls and dispatch to VFS route handlers
+      if (apiRoutes.length > 0) {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async function (input, init) {
+          const rawUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          if (rawUrl.startsWith('/api/')) {
+            const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            for (const route of apiRoutes) {
+              const params = matchRoutePattern(rawUrl, route.pattern);
+              if (params !== null) {
+                try {
+                  const routeMod = loadModule(route.filePath);
+                  const handler = routeMod[method];
+                  if (typeof handler !== 'function') {
+                    return NextResponseShim.json(
+                      { error: 'Method ' + method + ' not allowed' },
+                      { status: 405 },
+                    );
+                  }
+                  const req = new NextRequestShim(rawUrl, init);
+                  const res = await handler(req, { params: Promise.resolve(params) });
+                  return res instanceof Response ? res : NextResponseShim.json(res);
+                } catch (err) {
+                  console.error('API route error (' + route.filePath + '):', err);
+                  return NextResponseShim.json(
+                    { error: err && err.message ? err.message : String(err) },
+                    { status: 500 },
+                  );
+                }
+              }
+            }
+          }
+          return origFetch(input, init);
+        };
+      }
+
+      class PreviewErrorBoundary extends React.Component {
+        constructor(props) {
+          super(props);
+          this.state = { error: null };
+        }
+        static getDerivedStateFromError(error) {
+          return { error };
+        }
+        componentDidCatch(error) {
+          console.error(error);
+        }
+        render() {
+          if (this.state.error) {
+            const err = this.state.error;
+            const detail = err && err.stack ? err.stack : String(err);
+            return React.createElement(
+              'div',
+              {
+                style: {
+                  margin: '16px',
+                  padding: '16px',
+                  borderRadius: '8px',
+                  border: '1px solid #fecdd3',
+                  background: '#fff1f2',
+                  color: '#9f1239',
+                  fontFamily: 'ui-monospace, monospace',
+                  fontSize: '12px',
+                },
+              },
+              React.createElement(
+                'div',
+                { style: { fontWeight: 700, marginBottom: '8px', fontFamily: 'system-ui, sans-serif', fontSize: '13px' } },
+                'Next.js Preview Runtime Error',
+              ),
+              React.createElement('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, detail),
+            );
+          }
+          return this.props.children;
+        }
+      }
+
+      function isAsyncFunction(fn) {
+        return typeof fn === 'function' && fn.constructor && fn.constructor.name === 'AsyncFunction';
+      }
+
+      function PageRunner({ Component, params, searchParams }) {
+        const asyncMode = isAsyncFunction(Component);
+        const [asyncState, setAsyncState] = React.useState({ status: 'loading', node: null, error: null });
+
+        React.useEffect(() => {
+          if (!asyncMode) return;
+          let cancelled = false;
+          setAsyncState({ status: 'loading', node: null, error: null });
+          Promise.resolve(
+            Component({
+              params: Promise.resolve(params),
+              searchParams: Promise.resolve(searchParams),
+            }),
+          )
+            .then((node) => {
+              if (!cancelled) setAsyncState({ status: 'ready', node, error: null });
+            })
+            .catch((error) => {
+              if (!cancelled) setAsyncState({ status: 'error', node: null, error });
             });
-          } else {
-            root.render(window.React.createElement(Page));
+          return () => {
+            cancelled = true;
+          };
+        }, [asyncMode, Component, params, searchParams]);
+
+        if (!asyncMode) {
+          return React.createElement(Component, {
+            params: Promise.resolve(params),
+            searchParams: Promise.resolve(searchParams),
+          });
+        }
+        if (asyncState.status === 'error') {
+          throw asyncState.error;
+        }
+        if (asyncState.status === 'loading') {
+          return React.createElement(
+            'div',
+            { style: { padding: '24px', fontFamily: 'system-ui', color: '#64748b', fontSize: '13px' } },
+            'Rendering page…',
+          );
+        }
+        return asyncState.node;
+      }
+
+      const initialRouteMatch = pageRoutes.find((r) => r.filePath === ENTRY);
+      const initialPathname = initialRouteMatch
+        ? initialRouteMatch.pattern
+        : appPathToRoutePattern(ENTRY, /(?:^|\\/)page\\.(?:tsx|jsx|ts|js)$/);
+      let RootLayoutComponent = null;
+      if (rootLayoutPath) {
+        try {
+          const layoutMod = loadModule(rootLayoutPath);
+          const candidate = layoutMod.default || layoutMod;
+          if (typeof candidate === 'function') RootLayoutComponent = candidate;
+        } catch (layoutErr) {
+          console.warn('Could not load root layout (' + rootLayoutPath + '):', layoutErr);
+        }
+      }
+
+      function PreviewApp() {
+        const [historyState, setHistoryState] = React.useState({
+          stack: [{ pathname: initialPathname, search: '' }],
+          index: 0,
+          revision: 0,
+        });
+
+        const current = historyState.stack[historyState.index] || { pathname: '/', search: '' };
+
+        React.useEffect(() => {
+          try {
+            window.parent.postMessage(
+              {
+                type: ${JSON.stringify(FACTORY_PREVIEW_ROUTE_MESSAGE_TYPE)},
+                pathname: current.pathname,
+                search: current.search,
+              },
+              '*',
+            );
+          } catch (_) {}
+        }, [current.pathname, current.search]);
+
+        const navigate = React.useCallback((href, replace) => {
+          const next = parseHref(href);
+          setHistoryState((prev) => {
+            const stack = prev.stack.slice(0, prev.index + 1);
+            if (replace) {
+              stack[stack.length - 1] = next;
+              return { stack, index: stack.length - 1, revision: prev.revision + 1 };
+            }
+            stack.push(next);
+            return { stack, index: stack.length - 1, revision: prev.revision + 1 };
+          });
+        }, []);
+
+        window.__buddhiNavigate = navigate;
+
+        let matchedFile = ENTRY;
+        let matchedParams = {};
+        let foundMatch = false;
+        for (const route of pageRoutes) {
+          const p = matchRoutePattern(current.pathname, route.pattern);
+          if (p !== null) {
+            matchedFile = route.filePath;
+            matchedParams = p;
+            foundMatch = true;
+            break;
           }
         }
-      } catch (err) {
-        console.error(err);
-        document.getElementById('__next').innerHTML =
-          '<pre style="padding:16px;color:#e11d48;font-family:monospace;font-size:12px;white-space:pre-wrap;">' +
-          String(err && err.stack ? err.stack : err) + '</pre>';
+
+        const searchObj = React.useMemo(() => {
+          const obj = {};
+          const usp = new URLSearchParams(current.search);
+          usp.forEach((v, k) => { obj[k] = v; });
+          return obj;
+        }, [current.search]);
+
+        const routerValue = React.useMemo(
+          () => ({
+            pathname: current.pathname,
+            search: current.search,
+            params: matchedParams,
+            push: (href) => navigate(href, false),
+            replace: (href) => navigate(href, true),
+            back: () =>
+              setHistoryState((prev) => ({
+                stack: prev.stack,
+                index: Math.max(0, prev.index - 1),
+                revision: prev.revision + 1,
+              })),
+            refresh: () =>
+              setHistoryState((prev) => Object.assign({}, prev, { revision: prev.revision + 1 })),
+          }),
+          [current.pathname, current.search, matchedParams, navigate],
+        );
+
+        let pageElement;
+        if (!foundMatch && pageRoutes.length > 0 && current.pathname !== initialPathname) {
+          pageElement = React.createElement(
+            'div',
+            { className: 'mx-auto max-w-md p-8 text-center' },
+            React.createElement('h1', { className: 'text-2xl font-bold' }, '404'),
+            React.createElement('p', { className: 'mt-2 text-sm text-slate-600' }, 'No page found for ' + current.pathname),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mt-4 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white',
+                onClick: () => navigate(initialPathname, true),
+              },
+              'Return Home',
+            ),
+          );
+        } else {
+          const pageMod = loadModule(matchedFile);
+          const Page = pageMod.default || pageMod;
+          if (typeof Page !== 'function') {
+            throw new Error('Default export in ' + matchedFile + ' is not a React component.');
+          }
+          pageElement = React.createElement(PageRunner, {
+            key: matchedFile + ':' + historyState.revision,
+            Component: Page,
+            params: matchedParams,
+            searchParams: searchObj,
+          });
+        }
+
+        const content = RootLayoutComponent
+          ? React.createElement(RootLayoutComponent, null, pageElement)
+          : pageElement;
+
+        return React.createElement(
+          RouterContext.Provider,
+          { value: routerValue },
+          React.createElement(PreviewErrorBoundary, { key: current.pathname + ':' + historyState.revision }, content),
+        );
       }
-    })();
+
+      const root = ReactDOM.createRoot(rootEl);
+      root.render(React.createElement(PreviewApp));
+    } catch (err) {
+      renderFatalError('Next.js Preview Boot Failed', err);
+    }
   <\/script>
 </body>
 </html>`;
@@ -1000,11 +1724,27 @@ export function buildFactoryLivePreview(
   }
 
   const baseEntries = listAvailableEntries(files);
-  const nextJsEntries = NEXTJS_ENTRY_PRIORITY.filter((p) => fileMap.has(p));
-  const availableEntries = [
-    ...nextJsEntries,
-    ...baseEntries.filter((p) => !nextJsEntries.includes(p)),
-  ];
+  const nextJsPriorityEntries = NEXTJS_ENTRY_PRIORITY.filter((p) => fileMap.has(p));
+  const nextJsSubPageEntries = baseEntries
+    .filter(
+      (p) =>
+        !nextJsPriorityEntries.includes(p) &&
+        (/(?:^|\/)app\/.*page\.(?:tsx|jsx|ts|js)$/i.test(p) ||
+          (/^(?:src\/)?pages\/.*\.(?:tsx|jsx|ts|js)$/i.test(p) &&
+            !/^(?:src\/)?pages\/(?:_app|_document|api\/)/i.test(p))),
+    )
+    .sort();
+  const nextJsEntries = [...nextJsPriorityEntries, ...nextJsSubPageEntries];
+  const htmlEntries = baseEntries.filter((p) => /\.(?:html|htm)$/i.test(p));
+
+  // For Next.js / React apps, only expose navigable app routes — never raw config/lib files.
+  // For HTML apps, only expose HTML entry documents.
+  const availableEntries =
+    nextJsEntries.length > 0
+      ? nextJsEntries
+      : htmlEntries.length > 0
+        ? htmlEntries
+        : baseEntries;
   const warnings: string[] = [];
 
   if (availableEntries.length === 0) {
@@ -1032,7 +1772,7 @@ export function buildFactoryLivePreview(
   const entryFile = fileMap.get(entryPath)!;
   const lower = entryPath.toLowerCase();
 
-  if (nextJsEntries.includes(entryPath) || /(?:^|\/)app\/.*page\.(?:tsx|jsx)$/.test(lower)) {
+  if (nextJsEntries.length > 0) {
     return {
       mode: 'nextjs-app',
       entryPath,

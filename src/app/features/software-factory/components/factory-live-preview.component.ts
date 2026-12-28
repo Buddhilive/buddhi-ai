@@ -28,6 +28,8 @@ import { LkIcon } from '../../../components/ui/icon/icon';
 import {
   buildFactoryLivePreview,
   FACTORY_PREVIEW_MESSAGE_TYPE,
+  FACTORY_PREVIEW_ROUTE_MESSAGE_TYPE,
+  previewEntryToRouteLabel,
   type FactoryPreviewConsoleMessage,
   type FactoryPreviewMode,
 } from '../../../services/software-factory/factory-live-preview.utils';
@@ -49,7 +51,31 @@ const MAX_PREVIEW_CONSOLE_MESSAGES = 100;
       class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-2.5 py-1.5 text-xs"
     >
       <div class="flex min-w-0 items-center gap-2">
-        @if (preview().availableEntries.length > 1) {
+        @if (preview().mode === 'nextjs-app') {
+          <div
+            class="flex h-7 min-w-0 items-center gap-1 rounded-md border border-input bg-background px-2 font-mono text-[11px]"
+          >
+            <span class="shrink-0 text-muted-foreground select-none">localhost:3000</span>
+            @if (preview().availableEntries.length > 1) {
+              <select
+                aria-label="App route"
+                class="h-full max-w-[160px] truncate bg-transparent font-mono text-[11px] text-foreground outline-none"
+                [value]="preview().entryPath ?? ''"
+                (change)="selectEntry($any($event.target).value)"
+              >
+                @for (entry of preview().availableEntries; track entry) {
+                  <option [value]="entry" [selected]="entry === preview().entryPath">
+                    {{ routeLabel(entry) }}
+                  </option>
+                }
+              </select>
+            } @else {
+              <span class="truncate font-medium text-foreground" [title]="activeRoute()">
+                {{ activeRoute() }}
+              </span>
+            }
+          </div>
+        } @else if (preview().availableEntries.length > 1) {
           <select
             aria-label="Preview entry file"
             class="h-7 max-w-[190px] truncate rounded-md border border-input bg-background px-2 font-mono text-[11px] outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
@@ -264,6 +290,7 @@ export class FactoryLivePreviewComponent {
   ] as const;
 
   protected readonly selectedEntryPath = signal<string | null>(null);
+  protected readonly activeRoute = signal<string>('/');
   protected readonly viewport = signal<FactoryPreviewViewport>('desktop');
   protected readonly showConsole = signal<boolean>(false);
   protected readonly consoleMessages = signal<readonly FactoryPreviewConsoleMessage[]>([]);
@@ -292,12 +319,22 @@ export class FactoryLivePreviewComponent {
 
   constructor() {
     effect(() => {
+      // Reset selected entry and route whenever switching projects
+      this.projectId();
+      this.selectedEntryPath.set(null);
+      this.activeRoute.set('/');
+    });
+
+    effect(() => {
       const result = this.preview();
       const _nonce = this.reloadNonce();
       const iframe = this.previewFrame()?.nativeElement;
       if (!iframe) return;
 
       this.consoleMessages.set([]);
+      if (result.mode === 'nextjs-app' && result.entryPath) {
+        this.activeRoute.set(previewEntryToRouteLabel(result.entryPath));
+      }
       iframe.srcdoc = result.mode === 'empty' ? '' : result.srcdoc;
     });
 
@@ -305,8 +342,21 @@ export class FactoryLivePreviewComponent {
       const onMessage = (event: MessageEvent): void => {
         const iframeWin = this.previewFrame()?.nativeElement.contentWindow;
         if (!iframeWin || event.source !== iframeWin) return;
-        const data = event.data as Partial<FactoryPreviewConsoleMessage> & { type?: string };
-        if (!data || data.type !== FACTORY_PREVIEW_MESSAGE_TYPE) return;
+        const data = event.data as Partial<FactoryPreviewConsoleMessage> & {
+          type?: string;
+          pathname?: string;
+          search?: string;
+        };
+        if (!data) return;
+
+        if (data.type === FACTORY_PREVIEW_ROUTE_MESSAGE_TYPE) {
+          const nextPath = String(data.pathname || '/');
+          const nextSearch = String(data.search || '');
+          this.activeRoute.set(`${nextPath}${nextSearch}`);
+          return;
+        }
+
+        if (data.type !== FACTORY_PREVIEW_MESSAGE_TYPE) return;
 
         const level =
           data.level === 'error' ||
@@ -346,6 +396,10 @@ export class FactoryLivePreviewComponent {
 
   protected selectEntry(path: string): void {
     this.selectedEntryPath.set(path || null);
+  }
+
+  protected routeLabel(entryPath: string): string {
+    return previewEntryToRouteLabel(entryPath);
   }
 
   protected reloadPreview(): void {
