@@ -1,0 +1,187 @@
+export const FACTORY_DB_DATA_DIR = 'idb://buddhi-factory';
+
+/**
+ * Isolated PGlite schema for Software Factory.
+ * Uses dedicated factory_*, ast_*, and cap_* tables inside idb://buddhi-factory
+ * and never touches Chat's mem_* or knowledge base tables.
+ */
+export const FACTORY_SCHEMA_SQL = `
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- 1. Projects & Durable SOP DAG Checkpoints
+CREATE TABLE IF NOT EXISTS factory_projects (
+  id              TEXT PRIMARY KEY,
+  title           TEXT NOT NULL,
+  brief           TEXT NOT NULL,
+  preset          TEXT NOT NULL DEFAULT 'quick',
+  model_id        TEXT NOT NULL,
+  compute_mode    TEXT NOT NULL DEFAULT 'auto',
+  status          TEXT NOT NULL DEFAULT 'idle',
+  current_phase   TEXT NOT NULL DEFAULT 'idle',
+  created_at      BIGINT NOT NULL,
+  updated_at      BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_projects_updated
+  ON factory_projects (updated_at DESC, id ASC);
+
+CREATE TABLE IF NOT EXISTS factory_checkpoints (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  phase           TEXT NOT NULL,
+  node_id         TEXT,
+  state_json      JSONB NOT NULL,
+  created_at      BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_checkpoints_project_created
+  ON factory_checkpoints (project_id, created_at DESC);
+
+-- 2. MetaGPT Typed Artifact Pool & Virtual Filesystem
+CREATE TABLE IF NOT EXISTS factory_artifacts (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  kind            TEXT NOT NULL,
+  version         INTEGER NOT NULL DEFAULT 1,
+  content_json    JSONB NOT NULL,
+  created_at      BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_artifacts_project_kind
+  ON factory_artifacts (project_id, kind, version DESC);
+
+CREATE TABLE IF NOT EXISTS factory_files (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  path            TEXT NOT NULL,
+  language        TEXT NOT NULL,
+  content         TEXT NOT NULL,
+  ast_status      TEXT NOT NULL DEFAULT 'pending',
+  verified        BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at      BIGINT NOT NULL,
+  UNIQUE (project_id, path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_files_project_path
+  ON factory_files (project_id, path ASC);
+
+-- 3. Semantic AST Symbol & Call-Graph Store (Zero-LLM Deterministic Index)
+CREATE TABLE IF NOT EXISTS ast_symbols (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  file_path       TEXT NOT NULL,
+  symbol_name     TEXT NOT NULL,
+  symbol_kind     TEXT NOT NULL,
+  signature       TEXT NOT NULL,
+  start_line      INTEGER NOT NULL,
+  end_line        INTEGER NOT NULL,
+  embedding       vector(768),
+  fts             tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(symbol_name, '') || ' ' || coalesce(signature, ''))
+  ) STORED
+);
+
+CREATE INDEX IF NOT EXISTS idx_ast_symbols_project_file
+  ON ast_symbols (project_id, file_path);
+
+CREATE INDEX IF NOT EXISTS idx_ast_symbols_fts
+  ON ast_symbols USING gin (fts);
+
+CREATE TABLE IF NOT EXISTS ast_edges (
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  source_id       TEXT NOT NULL REFERENCES ast_symbols(id) ON DELETE CASCADE,
+  target_id       TEXT NOT NULL REFERENCES ast_symbols(id) ON DELETE CASCADE,
+  relation        TEXT NOT NULL,
+  PRIMARY KEY (project_id, source_id, target_id, relation)
+);
+
+-- 4. Procedural Capability Graph (Tools, Skills, Rules)
+CREATE TABLE IF NOT EXISTS cap_nodes (
+  id              TEXT PRIMARY KEY,
+  kind            TEXT NOT NULL,
+  name            TEXT NOT NULL,
+  description     TEXT NOT NULL,
+  payload_json    JSONB NOT NULL,
+  preconditions   JSONB NOT NULL DEFAULT '[]'::jsonb,
+  token_cost      INTEGER NOT NULL DEFAULT 100,
+  embedding       vector(768),
+  fts             tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, ''))
+  ) STORED
+);
+
+CREATE INDEX IF NOT EXISTS idx_cap_nodes_fts
+  ON cap_nodes USING gin (fts);
+
+CREATE TABLE IF NOT EXISTS cap_edges (
+  source_id       TEXT NOT NULL REFERENCES cap_nodes(id) ON DELETE CASCADE,
+  target_id       TEXT NOT NULL REFERENCES cap_nodes(id) ON DELETE CASCADE,
+  relation        TEXT NOT NULL,
+  weight          REAL NOT NULL DEFAULT 1.0,
+  PRIMARY KEY (source_id, target_id, relation)
+);
+
+-- 5. Inline Episodic Memory & Per-Turn Telemetry
+CREATE TABLE IF NOT EXISTS factory_episodic_notes (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  kind            TEXT NOT NULL,
+  summary         TEXT NOT NULL,
+  importance      REAL NOT NULL DEFAULT 5.0,
+  created_at      BIGINT NOT NULL,
+  last_used_at    BIGINT NOT NULL,
+  embedding       vector(768)
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_episodic_project_importance
+  ON factory_episodic_notes (project_id, importance DESC, last_used_at DESC);
+
+CREATE TABLE IF NOT EXISTS factory_turn_metrics (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  phase           TEXT NOT NULL,
+  role            TEXT NOT NULL,
+  input_tokens    INTEGER NOT NULL,
+  output_tokens   INTEGER NOT NULL,
+  prefill_ms      INTEGER NOT NULL,
+  decode_ms       INTEGER NOT NULL,
+  rlm_depth       INTEGER NOT NULL DEFAULT 0,
+  created_at      BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_turn_metrics_project_created
+  ON factory_turn_metrics (project_id, created_at DESC);
+`;
+
+export const FACTORY_LIST_PROJECTS_SQL = `
+SELECT
+  id,
+  title,
+  brief,
+  preset,
+  model_id,
+  compute_mode,
+  status,
+  current_phase,
+  created_at,
+  updated_at,
+  COUNT(*) OVER()::int AS total_count
+FROM factory_projects
+WHERE (
+  $1 = ''
+  OR title ILIKE $1 ESCAPE '\\'
+  OR brief ILIKE $1 ESCAPE '\\'
+)
+ORDER BY updated_at DESC, id ASC
+LIMIT $2 OFFSET $3;
+`;
+
+export function escapeFactoryLikePattern(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const escaped = trimmed
+    .replaceAll('\\', '\\\\')
+    .replaceAll('%', '\\%')
+    .replaceAll('_', '\\_');
+  return `%${escaped}%`;
+}

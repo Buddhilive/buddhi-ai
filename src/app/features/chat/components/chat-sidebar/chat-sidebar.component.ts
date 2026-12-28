@@ -9,6 +9,7 @@ import {
   LucideCpu,
   LucideDatabase,
   LucideDownload,
+  LucideFactory,
   LucideHistory,
   LucideMessageCircle,
   LucideMessageSquare,
@@ -183,6 +184,21 @@ import type { ChatThread } from '../../chat.models';
               >
                 <lk-icon [icon]="DatabaseIcon" class="size-4" />
                 <span>Knowledge Base</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem>
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/factory"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #factoryLink="routerLinkActive"
+                [isActive]="factoryLink.isActive"
+                [attr.aria-current]="factoryLink.isActive ? 'page' : null"
+                tooltip="Software Factory"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="FactoryIcon" class="size-4" />
+                <span>Software Factory</span>
               </a>
             </li>
             <li lkSidebarMenuItem>
@@ -420,6 +436,7 @@ export class ChatSidebarComponent {
   protected readonly ChevronsIcon = LucideChevronsUpDown;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;
+  protected readonly FactoryIcon = LucideFactory;
   protected readonly HistoryIcon = LucideHistory;
   protected readonly PencilIcon = LucidePencil;
   protected readonly PlusIcon = LucidePlus;

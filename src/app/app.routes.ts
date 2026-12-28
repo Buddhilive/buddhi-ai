@@ -1,6 +1,7 @@
 import { Routes } from '@angular/router';
 import { ChatShellComponent } from './features/chat/chat-shell.component';
 import { ChatWorkspaceComponent } from './features/chat/chat-workspace.component';
+import { factoryActiveRunGuard } from './features/software-factory/factory-active-run.guard';
 
 export const routes: Routes = [
   {
@@ -46,6 +47,31 @@ export const routes: Routes = [
         loadComponent: () =>
           import('./features/knowledge-base/knowledge-base-page.component').then(
             (m) => m.KnowledgeBasePageComponent,
+          ),
+      },
+      {
+        path: 'factory',
+        title: 'Software Factory | BuddhiAI',
+        loadComponent: () =>
+          import('./features/software-factory/factory-projects-page.component').then(
+            (m) => m.FactoryProjectsPageComponent,
+          ),
+      },
+      {
+        path: 'factory/new',
+        title: 'New Factory Project | BuddhiAI',
+        loadComponent: () =>
+          import('./features/software-factory/factory-new-project-page.component').then(
+            (m) => m.FactoryNewProjectPageComponent,
+          ),
+      },
+      {
+        path: 'factory/project/:id',
+        title: 'Software Factory Workspace | BuddhiAI',
+        canDeactivate: [factoryActiveRunGuard],
+        loadComponent: () =>
+          import('./features/software-factory/factory-workspace-page.component').then(
+            (m) => m.FactoryWorkspacePageComponent,
           ),
       },
       {
