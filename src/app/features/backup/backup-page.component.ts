@@ -44,6 +44,8 @@ import { ReplaceRestoreAlertDialogComponent } from './replace-restore-alert-dial
 const CATEGORY_LABELS: Record<BackupCategory, string> = {
   chats: 'Chats',
   knowledgeBase: 'Knowledge Base',
+  memory: 'MemGPT Memory',
+  lab: 'Agent Laboratory',
   settings: 'Settings & Theme',
   usage: 'Usage Analytics',
 };
@@ -586,6 +588,8 @@ export class BackupPageComponent implements OnInit {
   protected readonly exportCategories = signal<Record<BackupCategory, boolean>>({
     chats: true,
     knowledgeBase: true,
+    memory: true,
+    lab: true,
     settings: true,
     usage: true,
   });
@@ -596,7 +600,9 @@ export class BackupPageComponent implements OnInit {
   protected readonly selectedExportCount = computed(
     () => ALL_BACKUP_CATEGORIES.filter((k) => this.exportCategories()[k]).length,
   );
-  protected readonly allExportSelected = computed(() => this.selectedExportCount() === 4);
+  protected readonly allExportSelected = computed(
+    () => this.selectedExportCount() === ALL_BACKUP_CATEGORIES.length,
+  );
   protected readonly canDownload = computed(
     () => !this.isExporting() && this.selectedExportCount() > 0,
   );
@@ -608,6 +614,8 @@ export class BackupPageComponent implements OnInit {
   protected readonly restoreCategories = signal<Record<BackupCategory, boolean>>({
     chats: false,
     knowledgeBase: false,
+    memory: false,
+    lab: false,
     settings: false,
     usage: false,
   });
@@ -651,6 +659,8 @@ export class BackupPageComponent implements OnInit {
     this.exportCategories.set({
       chats: next,
       knowledgeBase: next,
+      memory: next,
+      lab: next,
       settings: next,
       usage: next,
     });

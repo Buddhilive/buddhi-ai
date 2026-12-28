@@ -7,12 +7,14 @@ import {
   LucideCopy,
   LucideCpu,
   LucideDownload,
+  LucideExternalLink,
   LucideHardDrive,
   LucideKeyRound,
   LucideRefreshCw,
   LucideRotateCcw,
   LucideSparkles,
   LucideTrash2,
+  LucideUpload,
   LucideX,
 } from '@lucide/angular';
 import { LkAlert, LkAlertDescription, LkAlertTitle } from '../../components/ui/alert';
@@ -267,7 +269,7 @@ function formatBytes(bytes: number | null | undefined): string {
             <h2 id="model-catalog-heading" class="text-lg font-medium">Available Models</h2>
             @if (modelService.hasActiveDownloads()) {
               <span lkBadge variant="secondary" data-testid="active-download-indicator">
-                Download in progress — keep this tab open
+                Transfer in progress — keep this tab open
               </span>
             }
           </div>
@@ -528,14 +530,39 @@ function formatBytes(bytes: number | null | undefined): string {
                   }
                 </div>
 
+                @if (model.sourceType === 'cache-api' && model.expectedFilename) {
+                  <p class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" [attr.data-testid]="'expected-filename-' + model.id">
+                    <span>
+                      Expected file:
+                      <code class="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">{{ model.expectedFilename }}</code>
+                    </span>
+                    @if (model.downloadUrl) {
+                      <a
+                        [href]="model.downloadUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 underline-offset-2 hover:text-foreground hover:underline"
+                        [attr.data-testid]="'hf-file-link-' + model.id"
+                      >
+                        <span>Hugging Face</span>
+                        <lk-icon [icon]="ExternalLinkIcon" class="size-3" />
+                      </a>
+                    }
+                  </p>
+                }
+
                 @if (model.downloadState.status === 'downloading' && !model.downloadState.isBackgroundSync) {
                   <div class="space-y-1.5" [attr.data-testid]="'progress-container-' + model.id">
                     <div class="flex items-center justify-between text-xs">
                       <span class="font-medium">
                         {{
-                          model.downloadState.indeterminate
-                            ? 'Downloading…'
-                            : 'Downloading (' + model.downloadState.percentage + '%)'
+                          model.downloadState.mode === 'upload'
+                            ? model.downloadState.indeterminate
+                              ? 'Uploading…'
+                              : 'Uploading (' + model.downloadState.percentage + '%)'
+                            : model.downloadState.indeterminate
+                              ? 'Downloading…'
+                              : 'Downloading (' + model.downloadState.percentage + '%)'
                         }}
                       </span>
                       <span class="text-muted-foreground">
@@ -547,7 +574,7 @@ function formatBytes(bytes: number | null | undefined): string {
                     </div>
                     <lk-progress
                       [value]="model.downloadState.indeterminate ? null : model.downloadState.percentage"
-                      [attr.aria-label]="model.name + ' download progress'"
+                      [attr.aria-label]="model.name + (model.downloadState.mode === 'upload' ? ' upload progress' : ' download progress')"
                     />
                   </div>
                 } @else if (model.downloadState.status === 'downloading' && model.downloadState.isBackgroundSync) {
@@ -620,6 +647,29 @@ function formatBytes(bytes: number | null | undefined): string {
                       }}
                     </span>
                   </button>
+                  @if (model.sourceType === 'cache-api') {
+                    <input
+                      #uploadInput
+                      type="file"
+                      accept=".litertlm"
+                      class="hidden"
+                      [attr.aria-label]="'Upload local file for ' + model.name"
+                      [attr.data-testid]="'upload-input-' + model.id"
+                      (change)="onLocalModelSelected(model, $event)"
+                    />
+                    <button
+                      lkButton
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      [disabled]="!model.isSupported || !model.uploadAbility.allowed"
+                      [attr.data-testid]="'upload-btn-' + model.id"
+                      (click)="uploadInput.click()"
+                    >
+                      <lk-icon [icon]="UploadIcon" class="size-4" />
+                      <span>Upload Local</span>
+                    </button>
+                  }
                 } @else if (model.sourceType === 'cache-api') {
                   <button
                     lkButton
@@ -681,12 +731,14 @@ export class ModelsPageComponent implements OnInit {
   protected readonly CopyIcon = LucideCopy;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DownloadIcon = LucideDownload;
+  protected readonly ExternalLinkIcon = LucideExternalLink;
   protected readonly HardDriveIcon = LucideHardDrive;
   protected readonly KeyIcon = LucideKeyRound;
   protected readonly RefreshIcon = LucideRefreshCw;
   protected readonly ResetIcon = LucideRotateCcw;
   protected readonly SparklesIcon = LucideSparkles;
   protected readonly TrashIcon = LucideTrash2;
+  protected readonly UploadIcon = LucideUpload;
   protected readonly XIcon = LucideX;
 
   protected readonly formatBytes = formatBytes;
@@ -737,9 +789,35 @@ export class ModelsPageComponent implements OnInit {
     }
   }
 
+  protected async onLocalModelSelected(model: ManagedModelView, event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement | null;
+    const file = input?.files?.[0] ?? null;
+    if (input) {
+      input.value = '';
+    }
+    if (!file) {
+      return;
+    }
+
+    this.liveAnnouncement.set(`Starting upload for ${model.name}.`);
+    await this.modelService.uploadLocalModel(model.id, file);
+    const updated = this.modelService.models().find((m) => m.id === model.id);
+    if (updated?.status === 'available') {
+      this.liveAnnouncement.set(`${model.name} is now available in browser cache.`);
+    } else if (updated?.downloadState.status === 'error') {
+      this.liveAnnouncement.set(
+        `Upload failed for ${model.name}: ${updated.downloadState.errorMessage ?? 'Unknown error'}`,
+      );
+    }
+  }
+
   protected cancelDownload(model: ManagedModelView): void {
     this.modelService.cancelDownload(model.id);
-    this.liveAnnouncement.set(`Cancelled download for ${model.name}.`);
+    this.liveAnnouncement.set(
+      model.downloadState.mode === 'upload'
+        ? `Cancelled upload for ${model.name}.`
+        : `Cancelled download for ${model.name}.`,
+    );
   }
 
   protected async deleteModel(model: ManagedModelView): Promise<void> {

@@ -1,7 +1,10 @@
+import type { ChatThreadMode } from './research/research.models';
+
 export interface ChatThreadSummary {
   readonly id: string;
   readonly title: string;
   readonly modelId: string;
+  readonly mode?: ChatThreadMode;
   readonly updatedAtMs: number;
   readonly updatedAt: string;
   readonly messageCount: number;

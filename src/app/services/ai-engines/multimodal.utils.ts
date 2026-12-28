@@ -239,3 +239,74 @@ export async function toLiteRtContentParts(
   }
   return parts;
 }
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+async function resolveUrlToBase64(url: string): Promise<string> {
+  if (url.startsWith('data:')) {
+    const commaIdx = url.indexOf(',');
+    if (commaIdx === -1) {
+      throw new Error('Invalid data URL in multimodal content.');
+    }
+    const header = url.slice(5, commaIdx);
+    const data = url.slice(commaIdx + 1);
+    const mimeType = header.split(';')[0] || 'application/octet-stream';
+    if (DISALLOWED_MIME_TYPES.has(mimeType.toLowerCase())) {
+      throw new Error(`Disallowed multimodal MIME type: ${mimeType}`);
+    }
+    if (header.includes(';base64')) {
+      const cleaned = data.trim();
+      if (!cleaned) {
+        throw new Error('Empty base64 payload in multimodal content.');
+      }
+      return cleaned;
+    }
+    return encodeBytesToBase64(new TextEncoder().encode(decodeURIComponent(data)));
+  }
+
+  const blob = await resolveUrlToBlob(url);
+  return encodeBytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+}
+
+/**
+ * Converts OpenAI chat message content into JSON-serializable LiteRT-LM preface parts.
+ *
+ * `@litert-lm/core`'s `Engine.createConversation` serializes `preface.messages` via
+ * `JSON.stringify` directly (unlike `Conversation.sendMessage`, which extracts `Blob`
+ * `data` fields into binary `blob_index` buffers). Passing `{ type, data: Blob }` in
+ * `preface.messages` serializes to `{ type, data: {} }` and fails in C++ WASM with
+ * "Audio or image item must contain a path or blob." Emitting `{ type, blob: <base64> }`
+ * matches the C++ wire schema expected by `ConversationConfig`.
+ */
+export async function toLiteRtPrefaceContentParts(
+  content: string | readonly OpenAiContentPart[],
+): Promise<ContentPart[]> {
+  if (typeof content === 'string') {
+    return [{ type: 'text', text: content }];
+  }
+
+  const parts: ContentPart[] = [];
+  for (const part of content) {
+    if (part.type === 'text') {
+      parts.push({ type: 'text', text: part.text });
+    } else if (part.type === 'image_url') {
+      const base64 = await resolveUrlToBase64(part.image_url.url);
+      parts.push({ type: 'image', blob: base64 } as unknown as ContentPart);
+    } else if (part.type === 'input_audio') {
+      const base64 = part.input_audio.data.trim();
+      if (!base64) {
+        throw new Error('Empty base64 payload in multimodal content.');
+      }
+      parts.push({ type: 'audio', blob: base64 } as unknown as ContentPart);
+    }
+  }
+  return parts;
+}

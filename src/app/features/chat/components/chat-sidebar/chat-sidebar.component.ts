@@ -3,6 +3,8 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
 import {
   LucideArchive,
   LucideBarChart3,
+  LucideBookOpen,
+  LucideBrain,
   LucideChevronsUpDown,
   LucideCpu,
   LucideDatabase,
@@ -145,12 +147,12 @@ import type { ChatThread } from '../../chat.models';
               <button
                 lkSidebarMenuButton
                 type="button"
-                tooltip="New Chat"
+                tooltip="New"
                 class="bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
                 (click)="newChat.emit()"
               >
                 <lk-icon [icon]="PlusCircleIcon" class="size-4" />
-                <span>New Chat</span>
+                <span>New</span>
               </button>
             </li>
             <li lkSidebarMenuItem>
@@ -222,7 +224,10 @@ import type { ChatThread } from '../../chat.models';
                   [isActive]="activeThreadId() === thread.id"
                   (click)="selectThread.emit(thread.id)"
                 >
-                  <lk-icon [icon]="MessageCircleIcon" class="size-4 opacity-70" />
+                  <lk-icon
+                    [icon]="thread.mode === 'research' ? BookOpenIcon : MessageCircleIcon"
+                    class="size-4 opacity-70"
+                  />
                   <span class="truncate">{{ thread.title }}</span>
                 </button>
                 <button
@@ -351,6 +356,17 @@ import type { ChatThread } from '../../chat.models';
                 </a>
                 <a
                   lkDropdownMenuItem
+                  routerLink="/app/memory"
+                  routerLinkActive="bg-accent text-accent-foreground font-medium"
+                  #memoryLink="routerLinkActive"
+                  [attr.aria-current]="memoryLink.isActive ? 'page' : null"
+                  data-testid="sidebar-memory-link"
+                >
+                  <lk-icon [icon]="BrainIcon" class="size-4 text-muted-foreground" />
+                  <span>Memory</span>
+                </a>
+                <a
+                  lkDropdownMenuItem
                   routerLink="/app/settings"
                   routerLinkActive="bg-accent text-accent-foreground font-medium"
                   #settingsLink="routerLinkActive"
@@ -399,6 +415,8 @@ export class ChatSidebarComponent {
 
   protected readonly ArchiveIcon = LucideArchive;
   protected readonly BarChart3Icon = LucideBarChart3;
+  protected readonly BookOpenIcon = LucideBookOpen;
+  protected readonly BrainIcon = LucideBrain;
   protected readonly ChevronsIcon = LucideChevronsUpDown;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;

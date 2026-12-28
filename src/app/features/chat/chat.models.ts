@@ -3,6 +3,11 @@ import type { AttachmentState } from '../../components/ui/attachment';
 import type { ChatSubmitStatus } from '../../components/ui/prompt-input';
 import type { EngineKind } from '../../services/ai-engines/ai-engine.types';
 import type { EngineModalityCapabilities } from '../../services/model-management.types';
+import type {
+  ChatThreadMode,
+  ResearchCheckpointState,
+  ResearchThreadState,
+} from '../../services/research/research.models';
 
 export interface ChatModelOption {
   readonly id: string;
@@ -19,6 +24,12 @@ export interface ChatSourceLink {
   readonly title: string;
   readonly href: string;
   readonly citationIndex?: number;
+  readonly citationType?: 'kb' | 'openalex';
+  readonly citationKey?: string;
+  readonly authors?: string;
+  readonly year?: number | null;
+  readonly venue?: string | null;
+  readonly citedByCount?: number;
   readonly documentId?: string;
   readonly sectionTitle?: string;
   readonly pageNumber?: number;
@@ -43,7 +54,7 @@ export interface ChatThoughtStep {
   readonly label: string;
   readonly description?: string;
   readonly status: 'pending' | 'active' | 'complete';
-  readonly kind?: 'init' | 'rag' | 'reasoning';
+  readonly kind?: 'init' | 'rag' | 'search' | 'reasoning' | 'rerank' | 'plan';
   readonly searchResults?: readonly string[];
   readonly content?: string;
 }
@@ -60,6 +71,8 @@ export interface ChatResponseBranch {
   readonly sources: readonly ChatSourceLink[];
   readonly content: string;
   readonly isStreaming?: boolean;
+  readonly isResearchReview?: boolean;
+  readonly researchCheckpoint?: ResearchCheckpointState;
 }
 
 export interface ChatMessage {
@@ -77,7 +90,20 @@ export interface ChatMessage {
 
 export type ChatTraceStatus = 'running' | 'success' | 'error' | 'aborted' | 'skipped';
 
-export type ChatTraceSpanKind = 'init' | 'rag' | 'prompt' | 'generation' | 'compaction';
+export type ChatTraceSpanKind =
+  | 'init'
+  | 'rag'
+  | 'search'
+  | 'prompt'
+  | 'generation'
+  | 'compaction'
+  | 'memory_load'
+  | 'memory_tool'
+  | 'memory_evict'
+  | 'heartbeat'
+  | 'research_keywords'
+  | 'research_rerank'
+  | 'research_plan';
 
 export interface ChatTraceSpan {
   readonly id: string;
@@ -99,7 +125,7 @@ export interface ChatTrace {
   readonly threadId: string;
   readonly messageId?: string;
   readonly branchId?: string;
-  readonly kind: 'turn' | 'compaction';
+  readonly kind: 'turn' | 'compaction' | 'memory_maintenance';
   readonly name: string;
   readonly status: Exclude<ChatTraceStatus, 'skipped'>;
   readonly startedAt: string;
@@ -151,6 +177,8 @@ export interface ChatThread {
   readonly title: string;
   readonly updatedAt: string;
   readonly modelId: string;
+  readonly mode?: ChatThreadMode;
+  readonly researchState?: ResearchThreadState;
   readonly messages: readonly ChatMessage[];
   readonly traces?: readonly ChatTrace[];
   readonly compactedSummary?: string;
@@ -172,6 +200,9 @@ export interface ChatResponseRequest {
   readonly branchId: string;
   readonly prompt: string;
   readonly model: ChatModelOption;
+  readonly mode?: ChatThreadMode;
+  readonly researchState?: ResearchThreadState;
+  readonly researchResumeCheckpoint?: boolean;
   readonly reasoningEnabled: boolean;
   readonly ragEnabled?: boolean;
   readonly webSearch?: boolean;
@@ -189,6 +220,7 @@ export interface ChatResponseCallbacks {
   readonly onComplete: () => void;
   readonly onError?: (userMessage: string, detail?: unknown) => void;
   readonly onTraceEvent?: (event: ChatTraceEvent) => void;
+  readonly onUpdateResearchState?: (state: ResearchThreadState) => void;
 }
 
 /**

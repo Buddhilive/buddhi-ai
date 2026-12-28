@@ -170,6 +170,12 @@ export interface MessageCitationSource {
   readonly href: string;
   readonly documentId?: string;
   readonly citationIndex?: number;
+  readonly citationType?: 'kb' | 'openalex';
+  readonly citationKey?: string;
+  readonly authors?: string;
+  readonly year?: number | null;
+  readonly venue?: string | null;
+  readonly citedByCount?: number;
   readonly sectionTitle?: string;
   readonly pageNumber?: number;
   readonly snippet?: string;
@@ -212,6 +218,37 @@ function resolveSourcesByIndices(
   return resolved;
 }
 
+function normalizeCitationKey(key: string): string {
+  return key.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function resolveSourcesByKeys(
+  keys: readonly string[],
+  sources: readonly MessageCitationSource[],
+): MessageCitationSource[] {
+  if (!sources.length || !keys.length) return [];
+  const byKey = new Map<string, MessageCitationSource>();
+  for (const s of sources) {
+    if (s.citationKey?.trim()) {
+      byKey.set(normalizeCitationKey(s.citationKey), s);
+    }
+  }
+  const resolved: MessageCitationSource[] = [];
+  const seen = new Set<string>();
+  for (const rawKey of keys) {
+    const norm = normalizeCitationKey(rawKey);
+    if (!norm || seen.has(norm)) continue;
+    const match = byKey.get(norm);
+    if (match) {
+      seen.add(norm);
+      resolved.push(match);
+    }
+  }
+  return resolved;
+}
+
+const AUTHOR_YEAR_GROUP_RE = /\(([^()]+?(?:\b\d{4}[a-z]?|\bn\.d\.)[^()]*)\)/g;
+
 function injectCitationSlots(
   html: string,
   sources: readonly MessageCitationSource[],
@@ -221,28 +258,38 @@ function injectCitationSlots(
   }
 
   const parsed = new DOMParser().parseFromString(html, 'text/html');
-  const walker = parsed.createTreeWalker(parsed.body, NodeFilter.SHOW_TEXT);
-  const textNodes: Text[] = [];
-  let current = walker.nextNode();
-  while (current) {
-    textNodes.push(current as Text);
-    current = walker.nextNode();
-  }
+  const keySet = new Set(
+    sources
+      .map((s) => (s.citationKey ? normalizeCitationKey(s.citationKey) : ''))
+      .filter(Boolean),
+  );
 
-  for (const textNode of textNodes) {
-    const value = textNode.nodeValue ?? '';
-    if (!value.includes('[')) continue;
-
-    let ancestor: Node | null = textNode.parentElement;
-    let shouldSkip = false;
+  const shouldSkipNode = (node: Text): boolean => {
+    let ancestor: Node | null = node.parentElement;
     while (ancestor && ancestor !== parsed.body) {
       if (ancestor instanceof Element && CITATION_SKIP_ANCESTORS.has(ancestor.tagName)) {
-        shouldSkip = true;
-        break;
+        return true;
       }
       ancestor = ancestor.parentNode;
     }
-    if (shouldSkip) continue;
+    return false;
+  };
+
+  const getTextNodes = (): Text[] => {
+    const walker = parsed.createTreeWalker(parsed.body, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      nodes.push(current as Text);
+      current = walker.nextNode();
+    }
+    return nodes;
+  };
+
+  for (const textNode of getTextNodes()) {
+    const value = textNode.nodeValue ?? '';
+    if (!value.includes('[')) continue;
+    if (shouldSkipNode(textNode)) continue;
 
     CITATION_GROUP_RE.lastIndex = 0;
     let match = CITATION_GROUP_RE.exec(value);
@@ -288,6 +335,53 @@ function injectCitationSlots(
       fragment.appendChild(parsed.createTextNode(value.slice(lastIndex)));
     }
     textNode.replaceWith(fragment);
+  }
+
+  if (keySet.size > 0) {
+    for (const textNode of getTextNodes()) {
+      const value = textNode.nodeValue ?? '';
+      if (!value.includes('(')) continue;
+      if (shouldSkipNode(textNode)) continue;
+
+      AUTHOR_YEAR_GROUP_RE.lastIndex = 0;
+      let match = AUTHOR_YEAR_GROUP_RE.exec(value);
+      if (!match) continue;
+
+      const fragment = parsed.createDocumentFragment();
+      let lastIndex = 0;
+      let replacedAny = false;
+
+      while (match) {
+        const matchStart = match.index;
+        const matchText = match[0];
+        const inner = match[1] ?? '';
+        const parts = inner.split(';').map((p) => p.trim()).filter(Boolean);
+        const matchedKeys = parts.filter((p) => keySet.has(normalizeCitationKey(p)));
+
+        if (matchStart > lastIndex) {
+          fragment.appendChild(parsed.createTextNode(value.slice(lastIndex, matchStart)));
+        }
+
+        if (matchedKeys.length > 0 && matchedKeys.length === parts.length) {
+          replacedAny = true;
+          const slot = parsed.createElement('span');
+          slot.setAttribute('data-lk-citation-keys', matchedKeys.join('|'));
+          slot.className = 'inline align-baseline';
+          fragment.appendChild(slot);
+        } else {
+          fragment.appendChild(parsed.createTextNode(matchText));
+        }
+
+        lastIndex = matchStart + matchText.length;
+        match = AUTHOR_YEAR_GROUP_RE.exec(value);
+      }
+
+      if (!replacedAny) continue;
+      if (lastIndex < value.length) {
+        fragment.appendChild(parsed.createTextNode(value.slice(lastIndex)));
+      }
+      textNode.replaceWith(fragment);
+    }
   }
 
   return parsed.body.innerHTML;
@@ -404,7 +498,10 @@ export class LkMessageInlineCitation {
   readonly sources = input<readonly MessageCitationSource[]>([]);
 
   protected readonly citationLabels = computed(() =>
-    this.sources().map((s) => (s.pageNumber ? `${s.title} (p. ${s.pageNumber})` : s.title)),
+    this.sources().map((s) => {
+      if (s.citationKey) return s.citationKey;
+      return s.pageNumber ? `${s.title} (p. ${s.pageNumber})` : s.title;
+    }),
   );
 
   protected renderSnippetHtml(snippet: string): SafeHtml {
@@ -420,6 +517,12 @@ export class LkMessageInlineCitation {
 
   protected formatCitationMeta(source: MessageCitationSource): string {
     const parts: string[] = [];
+    if (source.authors) parts.push(source.authors);
+    if (source.venue) parts.push(source.venue);
+    if (source.year != null) parts.push(String(source.year));
+    if (source.citedByCount != null && source.citedByCount > 0) {
+      parts.push(`${source.citedByCount} citations`);
+    }
     if (source.sectionTitle) parts.push(source.sectionTitle);
     if (source.pageNumber != null) parts.push(`Page ${source.pageNumber}`);
     return parts.join(' • ');
@@ -501,15 +604,22 @@ export class LkMessageResponse {
 
     if (!sources.length) return;
     const slots = Array.from(
-      root.querySelectorAll<HTMLElement>('[data-lk-citation-indices]'),
+      root.querySelectorAll<HTMLElement>('[data-lk-citation-indices], [data-lk-citation-keys]'),
     );
     for (const slot of slots) {
-      const raw = slot.getAttribute('data-lk-citation-indices') ?? '';
-      const indices = raw
-        .split(',')
-        .map((v) => Number.parseInt(v, 10))
-        .filter((n) => Number.isFinite(n));
-      const matched = resolveSourcesByIndices(indices, sources);
+      let matched: MessageCitationSource[] = [];
+      if (slot.hasAttribute('data-lk-citation-indices')) {
+        const raw = slot.getAttribute('data-lk-citation-indices') ?? '';
+        const indices = raw
+          .split(',')
+          .map((v) => Number.parseInt(v, 10))
+          .filter((n) => Number.isFinite(n));
+        matched = resolveSourcesByIndices(indices, sources);
+      } else {
+        const raw = slot.getAttribute('data-lk-citation-keys') ?? '';
+        const keys = raw.split('|').filter(Boolean);
+        matched = resolveSourcesByKeys(keys, sources);
+      }
       if (!matched.length) continue;
 
       const ref = this.vcr.createComponent(LkMessageInlineCitation, {

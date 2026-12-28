@@ -41,6 +41,8 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set([
   'exportedAt',
   'chats',
   'knowledgeBase',
+  'memory',
+  'lab',
   'settings',
   'usage',
 ]);
@@ -569,6 +571,18 @@ export function parseAndValidateBackupText(rawText: string): ParsedBackupPreview
   const chats = clean['chats'] !== undefined ? validateChats(clean['chats']) : undefined;
   const knowledgeBase =
     clean['knowledgeBase'] !== undefined ? validateKnowledgeBase(clean['knowledgeBase']) : undefined;
+  const memory =
+    clean['memory'] !== undefined &&
+    typeof clean['memory'] === 'object' &&
+    clean['memory'] !== null
+      ? (clean['memory'] as BuddhiBackupV1['memory'])
+      : undefined;
+  const lab =
+    clean['lab'] !== undefined &&
+    typeof clean['lab'] === 'object' &&
+    clean['lab'] !== null
+      ? (clean['lab'] as BuddhiBackupV1['lab'])
+      : undefined;
   const settings =
     clean['settings'] !== undefined ? validateSettings(clean['settings']) : undefined;
   const usage = clean['usage'] !== undefined ? validateUsage(clean['usage']) : undefined;
@@ -578,6 +592,8 @@ export function parseAndValidateBackupText(rawText: string): ParsedBackupPreview
     exportedAt: clean['exportedAt'],
     ...(chats !== undefined ? { chats } : {}),
     ...(knowledgeBase !== undefined ? { knowledgeBase } : {}),
+    ...(memory !== undefined ? { memory } : {}),
+    ...(lab !== undefined ? { lab } : {}),
     ...(settings !== undefined ? { settings } : {}),
     ...(usage !== undefined ? { usage } : {}),
   };
@@ -592,6 +608,8 @@ export function parseAndValidateBackupText(rawText: string): ParsedBackupPreview
     availableCategories: {
       chats: chats !== undefined,
       knowledgeBase: knowledgeBase !== undefined,
+      memory: memory !== undefined,
+      lab: lab !== undefined,
       settings: hasSettings,
       usage: usage !== undefined,
     },
@@ -599,6 +617,10 @@ export function parseAndValidateBackupText(rawText: string): ParsedBackupPreview
       chats: chats?.length ?? 0,
       knowledgeDocuments: knowledgeBase?.documents.length ?? 0,
       knowledgeChunks: knowledgeBase?.chunks.length ?? 0,
+      memoryCoreBlocks: memory?.coreBlocks?.length ?? 0,
+      memoryArchivalEntries: memory?.archivalEntries?.length ?? 0,
+      memoryRecallMessages: memory?.recallMessages?.length ?? 0,
+      labProjects: lab?.projects?.length ?? 0,
       hasSettings,
       usageEvents: usage?.length ?? 0,
     },

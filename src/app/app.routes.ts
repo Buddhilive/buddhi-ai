@@ -49,6 +49,26 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'lab',
+        redirectTo: 'chat',
+        pathMatch: 'full',
+      },
+      {
+        path: 'lab/new',
+        redirectTo: 'chat',
+        pathMatch: 'full',
+      },
+      {
+        path: 'lab/project/:id',
+        redirectTo: 'chat',
+      },
+      {
+        path: 'memory',
+        title: 'Memory | BuddhiAI',
+        loadComponent: () =>
+          import('./features/memory/memory-page.component').then((m) => m.MemoryPageComponent),
+      },
+      {
         path: 'customizations',
         title: 'Customizations | BuddhiAI',
         loadComponent: () =>

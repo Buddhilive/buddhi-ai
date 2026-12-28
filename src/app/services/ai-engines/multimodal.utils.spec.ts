@@ -6,6 +6,7 @@ import {
   isSafeAttachmentUrl,
   resolveUrlToBlob,
   toLiteRtContentParts,
+  toLiteRtPrefaceContentParts,
   validateAttachmentMagicBytes,
 } from './multimodal.utils';
 
@@ -114,5 +115,42 @@ describe('multimodal.utils', () => {
     expect((parts[1] as { data: Blob }).data.type).toBe('image/png');
     expect(parts[2].type).toBe('audio');
     expect((parts[2] as { data: Blob }).data.type).toBe('audio/mpeg');
+  });
+
+  it('converts multimodal history parts into JSON-serializable LiteRT preface parts with base64 blob fields', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200 }));
+
+    try {
+      const parts = await toLiteRtPrefaceContentParts([
+        { type: 'text', text: 'Follow up on these' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+        { type: 'image_url', image_url: { url: 'blob:http://localhost/image-1' } },
+        { type: 'input_audio', input_audio: { data: 'UklGRg==', format: 'wav' } },
+      ]);
+
+      const serialized = JSON.parse(JSON.stringify(parts));
+      expect(serialized).toEqual([
+        { type: 'text', text: 'Follow up on these' },
+        { type: 'image', blob: 'iVBORw0KGgo=' },
+        { type: 'image', blob: 'iVBORw==' },
+        { type: 'audio', blob: 'UklGRg==' },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    await expect(
+      toLiteRtPrefaceContentParts([
+        { type: 'image_url', image_url: { url: 'data:image/svg+xml;base64,PHN2Zz4=' } },
+      ]),
+    ).rejects.toThrow(/disallowed/i);
+
+    await expect(
+      toLiteRtPrefaceContentParts([
+        { type: 'image_url', image_url: { url: 'https://example.com/pic.png' } },
+      ]),
+    ).rejects.toThrow(/not permitted/i);
   });
 });

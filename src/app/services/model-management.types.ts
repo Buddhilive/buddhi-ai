@@ -97,8 +97,11 @@ export interface ManagedModelDefinition {
   readonly modalityCapabilities?: EngineModalityCapabilities;
 }
 
+export type ModelTransferMode = 'download' | 'upload';
+
 export interface ModelDownloadState {
   readonly modelId: string;
+  readonly mode?: ModelTransferMode;
   readonly status: 'idle' | 'downloading' | 'completed' | 'cancelled' | 'error';
   readonly loadedBytes: number;
   readonly totalBytes: number;
@@ -118,6 +121,8 @@ export interface ManagedModelView extends ManagedModelDefinition {
   readonly status: ModelAvailabilityStatus;
   readonly isSupported: boolean;
   readonly downloadAbility: DownloadAbilityResult;
+  readonly uploadAbility: DownloadAbilityResult;
+  readonly expectedFilename?: string;
   readonly downloadState: ModelDownloadState;
   readonly isRecommended: boolean;
   readonly cachedBytes?: number;

@@ -167,4 +167,61 @@ describe('ChatTracePanelComponent', () => {
     expect(writeText.mock.calls[0][0]).toContain('"id": "trace-2"');
     expect(copyBtn.textContent).toContain('Copied');
   });
+
+  it('marks tool call spans (memory_tool and tool-mode search) with a wrench icon', () => {
+    const toolTrace: ChatTrace = {
+      id: 'trace-tools',
+      threadId: 'thread-1',
+      kind: 'turn',
+      name: 'Tool calls turn',
+      status: 'success',
+      startedAt: '2026-12-11T02:02:00.000Z',
+      endedAt: '2026-12-11T02:02:01.000Z',
+      durationMs: 1000,
+      spans: [
+        {
+          id: 'span-search-forced',
+          kind: 'search',
+          name: 'OpenAlex Search (Forced)',
+          status: 'success',
+          startedAt: '2026-12-11T02:02:00.000Z',
+          durationMs: 200,
+          input: { query: 'RAG', mode: 'forced' },
+        },
+        {
+          id: 'span-search-tool',
+          kind: 'search',
+          name: 'OpenAlex Search (Tool)',
+          status: 'success',
+          startedAt: '2026-12-11T02:02:00.200Z',
+          durationMs: 250,
+          input: { query: 'RAG', mode: 'tool' },
+        },
+        {
+          id: 'span-mem-tool',
+          kind: 'memory_tool',
+          name: 'Tool: archival_memory_insert',
+          status: 'success',
+          startedAt: '2026-12-11T02:02:00.450Z',
+          durationMs: 50,
+          input: { content: 'Prefers TypeScript' },
+        },
+      ],
+    };
+
+    const fixture = TestBed.createComponent(ChatTracePanelComponent);
+    fixture.componentRef.setInput('traces', [toolTrace]);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    expect(
+      compiled.querySelector('[data-node-id="span-search-forced"] [data-testid="span-tool-icon"]'),
+    ).toBeNull();
+    expect(
+      compiled.querySelector('[data-node-id="span-search-tool"] [data-testid="span-tool-icon"]'),
+    ).toBeTruthy();
+    expect(
+      compiled.querySelector('[data-node-id="span-mem-tool"] [data-testid="span-tool-icon"]'),
+    ).toBeTruthy();
+  });
 });

@@ -79,7 +79,7 @@ const PAGE_SIZE = 20;
           </div>
           <a lkButton routerLink="/app/chat" class="gap-1.5">
             <lk-icon [icon]="PlusIcon" class="size-4" />
-            <span>New Chat</span>
+            <span>New</span>
           </a>
         </div>
 
@@ -129,7 +129,14 @@ const PAGE_SIZE = 20;
                 >
                   <lk-icon [icon]="MessageCircleIcon" class="size-4 shrink-0 text-muted-foreground" />
                   <div class="min-w-0 flex-1">
-                    <p class="truncate text-sm font-medium text-foreground">{{ item.title }}</p>
+                    <div class="flex items-center gap-2">
+                      <p class="truncate text-sm font-medium text-foreground">{{ item.title }}</p>
+                      @if (item.mode === 'research') {
+                        <span class="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                          Research
+                        </span>
+                      }
+                    </div>
                     <p class="text-xs text-muted-foreground">
                       {{ item.messageCount }} {{ item.messageCount === 1 ? 'message' : 'messages' }} ·
                       {{ item.updatedAt }}

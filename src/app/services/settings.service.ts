@@ -9,16 +9,24 @@ import {
   type EngineOverridesConfig,
   type HumanizerConfig,
 } from './ai-persona';
+import { DEFAULT_MEMGPT_CONFIG, type MemGptConfig } from './memory/memory.types';
 
 const SETTINGS_DB_NAME = 'buddhi-ai-settings';
 const SETTINGS_DB_VERSION = 1;
 const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
 const HF_MIRROR_URL_KEY = 'hf_mirror_url';
+const OPENALEX_API_KEY_KEY = 'openalex_api_key';
+const PYODIDE_MIRROR_URL_KEY = 'pyodide_mirror_url';
+const LOCAL_COMPUTE_BRIDGE_URL_KEY = 'local_compute_bridge_url';
+const KB_SIMILARITY_THRESHOLD_KEY = 'kb_similarity_threshold';
 const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
+
+export const DEFAULT_KB_SIMILARITY_THRESHOLD = 0.45;
 const PERSONA_CONFIG_KEY = 'persona_config';
 const HUMANIZER_CONFIG_KEY = 'humanizer_config';
 const ENGINE_OVERRIDES_KEY = 'engine_overrides';
+const MEMGPT_CONFIG_KEY = 'memgpt_config';
 
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -68,10 +76,16 @@ export class SettingsService {
   readonly hasHfToken = computed(() => this.hfToken().trim().length > 0);
   readonly hfMirrorUrl = signal<string>('');
   readonly hasHfMirrorUrl = computed(() => this.hfMirrorUrl().trim().length > 0);
+  readonly openAlexApiKey = signal<string>('');
+  readonly hasOpenAlexApiKey = computed(() => this.openAlexApiKey().trim().length > 0);
+  readonly pyodideMirrorUrl = signal<string>('');
+  readonly localComputeBridgeUrl = signal<string>('');
+  readonly kbSimilarityThreshold = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   readonly experimentalGemma4BuiltIn = signal<boolean>(false);
   readonly persona = signal<AgentPersona>(DEFAULT_AGENT_PERSONA);
   readonly humanizer = signal<HumanizerConfig>(DEFAULT_HUMANIZER_CONFIG);
   readonly engineOverrides = signal<EngineOverridesConfig>(DEFAULT_ENGINE_OVERRIDES);
+  readonly memGpt = signal<MemGptConfig>(DEFAULT_MEMGPT_CONFIG);
   readonly aiSettingsVersion = signal<number>(0);
   readonly isLoaded = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
@@ -88,21 +102,42 @@ export class SettingsService {
     }
 
     try {
-      const [tokenValue, mirrorUrlValue, gemma4Value, personaValue, humanizerValue, overridesValue] =
-        await Promise.all([
-          this.readFromStore<string>(HF_TOKEN_KEY),
-          this.readFromStore<string>(HF_MIRROR_URL_KEY),
-          this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
-          this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
-          this.readFromStore<Partial<HumanizerConfig>>(HUMANIZER_CONFIG_KEY),
-          this.readFromStore<Partial<EngineOverridesConfig>>(ENGINE_OVERRIDES_KEY),
-        ]);
+      const [
+        tokenValue,
+        mirrorUrlValue,
+        openAlexKeyValue,
+        pyodideMirrorValue,
+        localBridgeValue,
+        kbThresholdValue,
+        gemma4Value,
+        personaValue,
+        humanizerValue,
+        overridesValue,
+        memGptValue,
+      ] = await Promise.all([
+        this.readFromStore<string>(HF_TOKEN_KEY),
+        this.readFromStore<string>(HF_MIRROR_URL_KEY),
+        this.readFromStore<string>(OPENALEX_API_KEY_KEY),
+        this.readFromStore<string>(PYODIDE_MIRROR_URL_KEY),
+        this.readFromStore<string>(LOCAL_COMPUTE_BRIDGE_URL_KEY),
+        this.readFromStore<number>(KB_SIMILARITY_THRESHOLD_KEY),
+        this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
+        this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
+        this.readFromStore<Partial<HumanizerConfig>>(HUMANIZER_CONFIG_KEY),
+        this.readFromStore<Partial<EngineOverridesConfig>>(ENGINE_OVERRIDES_KEY),
+        this.readFromStore<Partial<MemGptConfig>>(MEMGPT_CONFIG_KEY),
+      ]);
       this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
       this.hfMirrorUrl.set(typeof mirrorUrlValue === 'string' ? mirrorUrlValue : '');
+      this.openAlexApiKey.set(typeof openAlexKeyValue === 'string' ? openAlexKeyValue : '');
+      this.pyodideMirrorUrl.set(typeof pyodideMirrorValue === 'string' ? pyodideMirrorValue : '');
+      this.localComputeBridgeUrl.set(typeof localBridgeValue === 'string' ? localBridgeValue : '');
+      this.kbSimilarityThreshold.set(this.normalizeKbThreshold(kbThresholdValue));
       this.experimentalGemma4BuiltIn.set(gemma4Value === true);
       this.persona.set(this.mergePersona(personaValue));
       this.humanizer.set(this.mergeHumanizer(humanizerValue));
       this.engineOverrides.set(this.mergeEngineOverrides(overridesValue));
+      this.memGpt.set(this.mergeMemGpt(memGptValue));
       this.error.set(null);
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to load settings from IndexedDB.');
@@ -167,6 +202,104 @@ export class SettingsService {
     await this.saveHfMirrorUrl('');
   }
 
+  async saveOpenAlexApiKey(key: string): Promise<void> {
+    const normalized = key.trim();
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(OPENALEX_API_KEY_KEY, normalized);
+        } else {
+          await this.deleteFromStore(OPENALEX_API_KEY_KEY);
+        }
+      }
+      this.openAlexApiKey.set(normalized);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to save OpenAlex API key to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async clearOpenAlexApiKey(): Promise<void> {
+    await this.saveOpenAlexApiKey('');
+  }
+
+  async savePyodideMirrorUrl(url: string): Promise<void> {
+    const normalized = normalizeHfMirrorUrl(url);
+    this.isSaving.set(true);
+    this.error.set(null);
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(PYODIDE_MIRROR_URL_KEY, normalized);
+        } else {
+          await this.deleteFromStore(PYODIDE_MIRROR_URL_KEY);
+        }
+      }
+      this.pyodideMirrorUrl.set(normalized);
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async saveLocalComputeBridgeUrl(url: string): Promise<void> {
+    const trimmed = url.trim();
+    let normalized = '';
+    if (trimmed) {
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new Error('Enter a valid loopback URL (for example, http://127.0.0.1:8765).');
+      }
+      if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+        throw new Error('Local Compute Bridge URL must point to 127.0.0.1 or localhost.');
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Local Compute Bridge URL must use HTTP or HTTPS.');
+      }
+      normalized = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    }
+
+    this.isSaving.set(true);
+    this.error.set(null);
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(LOCAL_COMPUTE_BRIDGE_URL_KEY, normalized);
+        } else {
+          await this.deleteFromStore(LOCAL_COMPUTE_BRIDGE_URL_KEY);
+        }
+      }
+      this.localComputeBridgeUrl.set(normalized);
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async saveKbSimilarityThreshold(threshold: number): Promise<void> {
+    const normalized = this.normalizeKbThreshold(threshold);
+    await this.persistSetting(
+      KB_SIMILARITY_THRESHOLD_KEY,
+      normalized,
+      'Failed to save Knowledge Base similarity threshold.',
+    );
+    this.kbSimilarityThreshold.set(normalized);
+  }
+
+  private normalizeKbThreshold(raw: unknown): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return DEFAULT_KB_SIMILARITY_THRESHOLD;
+    }
+    return Math.round(Math.min(0.95, Math.max(0.05, raw)) * 100) / 100;
+  }
+
   async setExperimentalGemma4BuiltIn(enabled: boolean): Promise<void> {
     this.isSaving.set(true);
     this.error.set(null);
@@ -217,6 +350,12 @@ export class SettingsService {
     await this.saveEngineOverrides(DEFAULT_ENGINE_OVERRIDES);
   }
 
+  async saveMemGpt(next: MemGptConfig): Promise<void> {
+    const normalized = this.mergeMemGpt(next);
+    await this.persistSetting(MEMGPT_CONFIG_KEY, normalized, 'Failed to save MemGPT settings.');
+    this.memGpt.set(normalized);
+  }
+
   async resetAllCustomizations(): Promise<void> {
     this.isSaving.set(true);
     this.error.set(null);
@@ -264,9 +403,11 @@ export class SettingsService {
     }
     return {
       experimentalGemma4BuiltIn: this.experimentalGemma4BuiltIn(),
+      kbSimilarityThreshold: this.kbSimilarityThreshold(),
       persona: this.persona(),
       humanizer: this.humanizer(),
       engineOverrides: this.engineOverrides(),
+      memGpt: this.memGpt(),
     };
   }
 
@@ -284,6 +425,13 @@ export class SettingsService {
         : mode === 'replace'
           ? false
           : this.experimentalGemma4BuiltIn();
+
+    const nextKbThreshold =
+      backup?.kbSimilarityThreshold !== undefined
+        ? this.normalizeKbThreshold(backup.kbSimilarityThreshold)
+        : mode === 'replace'
+          ? DEFAULT_KB_SIMILARITY_THRESHOLD
+          : this.kbSimilarityThreshold();
 
     const nextPersona =
       backup?.persona !== undefined
@@ -306,6 +454,13 @@ export class SettingsService {
           ? DEFAULT_ENGINE_OVERRIDES
           : this.engineOverrides();
 
+    const nextMemGpt =
+      backup?.memGpt !== undefined
+        ? this.mergeMemGpt(backup.memGpt)
+        : mode === 'replace'
+          ? DEFAULT_MEMGPT_CONFIG
+          : this.memGpt();
+
     this.isSaving.set(true);
     this.error.set(null);
 
@@ -313,16 +468,20 @@ export class SettingsService {
       if (this.isBrowser && this.hasIndexedDb()) {
         await this.writeEntriesToStore([
           [EXPERIMENTAL_GEMMA4_KEY, nextExperimental],
+          [KB_SIMILARITY_THRESHOLD_KEY, nextKbThreshold],
           [PERSONA_CONFIG_KEY, nextPersona],
           [HUMANIZER_CONFIG_KEY, nextHumanizer],
           [ENGINE_OVERRIDES_KEY, nextEngineOverrides],
+          [MEMGPT_CONFIG_KEY, nextMemGpt],
         ]);
       }
 
       this.experimentalGemma4BuiltIn.set(nextExperimental);
+      this.kbSimilarityThreshold.set(nextKbThreshold);
       this.persona.set(nextPersona);
       this.humanizer.set(nextHumanizer);
       this.engineOverrides.set(nextEngineOverrides);
+      this.memGpt.set(nextMemGpt);
       this.aiSettingsVersion.update((v) => v + 1);
     } catch (err) {
       const message =
@@ -352,6 +511,51 @@ export class SettingsService {
       bannedPhrases: Array.isArray(raw.bannedPhrases)
         ? raw.bannedPhrases
         : DEFAULT_HUMANIZER_CONFIG.bannedPhrases,
+    };
+  }
+
+  private mergeMemGpt(raw?: Partial<MemGptConfig>): MemGptConfig {
+    if (!raw || typeof raw !== 'object') return DEFAULT_MEMGPT_CONFIG;
+    const validModes = ['off', 'memgpt', 'mem0', 'hybrid'] as const;
+    const mode =
+      raw.mode && validModes.includes(raw.mode)
+        ? raw.mode
+        : raw.enabled === true
+          ? 'memgpt'
+          : 'off';
+    return {
+      mode,
+      enabled: mode !== 'off',
+      warnRatio:
+        typeof raw.warnRatio === 'number' && raw.warnRatio > 0.2 && raw.warnRatio < 1
+          ? raw.warnRatio
+          : DEFAULT_MEMGPT_CONFIG.warnRatio,
+      evictRatio:
+        typeof raw.evictRatio === 'number' && raw.evictRatio > 0.4 && raw.evictRatio <= 1
+          ? raw.evictRatio
+          : DEFAULT_MEMGPT_CONFIG.evictRatio,
+      maxHeartbeats:
+        typeof raw.maxHeartbeats === 'number' && raw.maxHeartbeats >= 1 && raw.maxHeartbeats <= 10
+          ? Math.round(raw.maxHeartbeats)
+          : DEFAULT_MEMGPT_CONFIG.maxHeartbeats,
+      maxContextTokens:
+        typeof raw.maxContextTokens === 'number' && raw.maxContextTokens >= 2048
+          ? Math.round(raw.maxContextTokens)
+          : DEFAULT_MEMGPT_CONFIG.maxContextTokens,
+      autoExtract: raw.autoExtract !== false,
+      mem0BatchTurnInterval:
+        typeof raw.mem0BatchTurnInterval === 'number' &&
+        raw.mem0BatchTurnInterval >= 1 &&
+        raw.mem0BatchTurnInterval <= 50
+          ? Math.round(raw.mem0BatchTurnInterval)
+          : DEFAULT_MEMGPT_CONFIG.mem0BatchTurnInterval,
+      mem0PreferBuiltInAi: raw.mem0PreferBuiltInAi !== false,
+      mem0MaxGraphHops:
+        typeof raw.mem0MaxGraphHops === 'number' &&
+        raw.mem0MaxGraphHops >= 1 &&
+        raw.mem0MaxGraphHops <= 3
+          ? Math.round(raw.mem0MaxGraphHops)
+          : DEFAULT_MEMGPT_CONFIG.mem0MaxGraphHops,
     };
   }
 
@@ -431,7 +635,7 @@ export class SettingsService {
         const tx = db.transaction(SETTINGS_STORE_NAME, 'readwrite');
         const store = tx.objectStore(SETTINGS_STORE_NAME);
         for (const [key, value] of entries) {
-          if (key === HF_TOKEN_KEY) continue;
+          if (key === HF_TOKEN_KEY || key === OPENALEX_API_KEY_KEY) continue;
           store.put(value, key);
         }
         tx.oncomplete = () => resolve();

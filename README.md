@@ -11,7 +11,16 @@
 [![Angular](https://img.shields.io/badge/Angular-22-DD0031?logo=angular&logoColor=white)](https://angular.dev/)
 [![PGlite](https://img.shields.io/badge/RAG-PGlite%20%2B%20pgvector-336791?logo=postgresql&logoColor=white)](https://pglite.dev/)
 
-`buddhi-ai` is the Angular frontend for BuddhiAI. It provides a privacy-first AI chat workspace, local model management, in-browser RAG (`PGlite` + `pgvector`), source-traced citations, and prose humanization running entirely on your device.
+`buddhi-ai` is the Angular frontend for BuddhiAI. It provides a privacy-first AI chat workspace, **LitLLM-inspired literature review (`Research` mode)** backed by OpenAlex, local model management, in-browser Hybrid RAG (`PGlite` + `pgvector`), tiered long-term memory (`MemGPT` / `Mem0`), source-traced citations, and prose humanization running entirely on your device.
+
+## Key Features
+
+- **LitLLM Literature Review (`Research` mode):** Toggle any new conversation between **Chat** and **Research** to run a 4-stage in-browser pipeline — query extraction, multi-query OpenAlex retrieval (with optional year range & arXiv-only filters), hybrid `EmbeddingGemma` + LLM re-ranking, and plan-based synthesis — in **Auto** or **Guided** (editable outline & paper-selection checkpoint) mode with **Copy BibTeX** and **Export Markdown**.
+- **OpenAlex Research Search:** Built-in academic search with optional API key configuration in Settings, `search_openalex` tool calling, abstract reconstruction, and disambiguated author-year citation keys.
+- **In-Browser Hybrid RAG:** Structure-aware document ingestion (`edgeparse-wasm`) stored in `PGlite` + `pgvector` with source-traced inline citations.
+- **Long-Term Memory (`MemGPT` / `Mem0`):** Selectable memory modes (`Off | MemGPT | Mem0 | Hybrid`) providing tiered Core/Recall/Archival memory and a bi-temporal knowledge graph inside the local database.
+- **On-Device AI Engines:** Runs locally via Chrome Built-in AI (`Gemini Nano`) and `@litert-lm/core` (WebAssembly & WebGPU), with optional local Hugging Face mirror support.
+- **Observability & Portability:** Full execution trace panel for chat, memory, RAG, and research pipeline spans, plus local Backup & Restore.
 
 ## Tech Stack
 
@@ -52,6 +61,8 @@ View related documentation and guides at [`https://www.buddhilive.com/docs/`](ht
 
 ## Community & License
 
+- [Acknowledgements](./ACKNOWLEDGEMENTS.md)
+- [Changelog](./CHANGELOG.md)
 - [Contributing Guide](./CONTRIBUTING.md)
 - [Code of Conduct](./CODE_OF_CONDUCT.md)
 - [Security Policy](./SECURITY.md)

@@ -85,6 +85,7 @@ vector_matches AS (
     document_id,
     page_number,
     chunk_content,
+    distance,
     ROW_NUMBER() OVER (ORDER BY distance ASC, id ASC) AS rank
   FROM vector_top
 ),
@@ -115,6 +116,7 @@ fused_chunks AS (
     COALESCE(v.document_id, k.document_id) AS document_id,
     COALESCE(v.page_number, k.page_number) AS page_number,
     COALESCE(v.chunk_content, k.chunk_content) AS chunk_content,
+    COALESCE(GREATEST(0.0, LEAST(1.0, 1.0 - v.distance)), 0.0)::double precision AS cosine_similarity,
     (COALESCE(1.0 / (60 + v.rank), 0.0) + COALESCE(1.0 / (60 + k.rank), 0.0))::double precision AS rrf_score
   FROM vector_matches v
   FULL OUTER JOIN keyword_matches k ON v.id = k.id
@@ -125,6 +127,7 @@ deduped_parents AS (
     fc.document_id,
     fc.page_number,
     fc.chunk_content AS matched_excerpt,
+    fc.cosine_similarity,
     fc.rrf_score,
     ROW_NUMBER() OVER (
       PARTITION BY fc.parent_id
@@ -143,6 +146,7 @@ SELECT
   dp.page_number,
   ps.content AS parent_content,
   dp.matched_excerpt,
+  dp.cosine_similarity,
   dp.rrf_score
 FROM deduped_parents dp
 JOIN parent_sections ps ON ps.id = dp.parent_id

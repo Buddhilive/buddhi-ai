@@ -319,4 +319,86 @@ describe('ModelsPageComponent', () => {
 
     expect(el.querySelector('[data-testid="hf-token-missing-alert"]')).toBeFalsy();
   });
+
+  it('shows Upload Local button with .litertlm accept only on LiteRT cards and handles valid/invalid selection', async () => {
+    const store = new Map<string, Response>();
+    const originalCaches = (globalThis as Record<string, unknown>)['caches'];
+    (globalThis as Record<string, unknown>)['caches'] = {
+      open: vi.fn(async () => ({
+        match: vi.fn(async (url: string) => store.get(url)),
+        put: vi.fn(async (url: string, res: Response) => {
+          store.set(url, res);
+        }),
+        delete: vi.fn(async (url: string) => store.delete(url)),
+        keys: vi.fn(async () => Array.from(store.keys()).map((url) => ({ url }) as Request)),
+      })),
+    };
+    Object.defineProperty(navigator, 'storage', {
+      value: { estimate: vi.fn(async () => ({ quota: 10_000_000_000, usage: 0 })) },
+      configurable: true,
+    });
+
+    try {
+      await TestBed.configureTestingModule({
+        imports: [ModelsPageComponent],
+        providers: [LkSidebarService, provideRouter(routes)],
+      }).compileComponents();
+
+      const modelService = TestBed.inject(ModelManagementService);
+      const fixture = TestBed.createComponent(ModelsPageComponent);
+      fixture.detectChanges();
+      await modelService.refreshStatus();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+      // Built-in card should NOT have Upload Local button
+      expect(el.querySelector('[data-testid="upload-btn-gemini-nano-prompt"]')).toBeFalsy();
+
+      // Switch to Embeddings tab and verify Upload Local button + input
+      (el.querySelector('[data-testid="tab-embeddings"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      const uploadBtn = el.querySelector(
+        '[data-testid="upload-btn-litert-embeddinggemma-2-740m"]',
+      ) as HTMLButtonElement;
+      const uploadInput = el.querySelector(
+        '[data-testid="upload-input-litert-embeddinggemma-2-740m"]',
+      ) as HTMLInputElement;
+      expect(uploadBtn).toBeTruthy();
+      expect(uploadInput).toBeTruthy();
+      expect(uploadInput.getAttribute('accept')).toBe('.litertlm');
+
+      // Mismatched filename shows inline error alert
+      const badFile = new File([new Uint8Array([1, 2, 3])], 'wrong-name.litertlm');
+      Object.defineProperty(uploadInput, 'files', { value: [badFile], configurable: true });
+      uploadInput.dispatchEvent(new Event('change'));
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(el.textContent).toContain('Invalid filename. Expected "embeddinggemma-2-740m.litertlm"');
+
+      // Valid matching filename transitions card to Available + Delete from Cache
+      const goodFile = new File(
+        [new Uint8Array([0x4c, 0x49, 0x54, 0x45])],
+        'embeddinggemma-2-740m.litertlm',
+      );
+      Object.defineProperty(uploadInput, 'files', { value: [goodFile], configurable: true });
+      uploadInput.dispatchEvent(new Event('change'));
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(
+        el.querySelector('[data-testid="status-badge-litert-embeddinggemma-2-740m"]')?.textContent,
+      ).toContain('Available');
+      expect(
+        el.querySelector('[data-testid="delete-btn-litert-embeddinggemma-2-740m"]'),
+      ).toBeTruthy();
+    } finally {
+      if (originalCaches === undefined) {
+        delete (globalThis as Record<string, unknown>)['caches'];
+      } else {
+        (globalThis as Record<string, unknown>)['caches'] = originalCaches;
+      }
+    }
+  });
 });
