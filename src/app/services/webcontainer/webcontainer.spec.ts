@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { createNodeRuntime } from './node-stdlib-shims';
+import { InMemoryFallbackKernel } from './webcontainer-wasm-bridge';
+
+describe('WebContainer Node stdlib shims', () => {
+  it('executes CommonJS modules with fs, path, process, and assert', () => {
+    const kernel = new InMemoryFallbackKernel();
+    const enc = new TextEncoder();
+    kernel.writeFile(
+      '/workspace/lib/math.js',
+      enc.encode('exports.add = (a, b) => a + b;\n'),
+    );
+    kernel.writeFile(
+      '/workspace/index.js',
+      enc.encode(`
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const assert = require('node:assert');
+        const { add } = require('./lib/math');
+        assert.strictEqual(add(2, 3), 5);
+        fs.writeFileSync(path.join(process.cwd(), 'out.txt'), 'hello-wasm');
+        console.log('sum=' + add(10, 20));
+      `),
+    );
+
+    let stdout = '';
+    let stderr = '';
+    const runtime = createNodeRuntime({
+      vfs: kernel,
+      cwd: '/workspace',
+      env: { NODE_ENV: 'test' },
+      argv: ['/workspace/index.js'],
+      onStdout: (c) => (stdout += c),
+      onStderr: (c) => (stderr += c),
+    });
+
+    const exitCode = runtime.runFile('/workspace/index.js');
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout.trim()).toBe('sum=30');
+    expect(new TextDecoder().decode(kernel.readFile('/workspace/out.txt'))).toBe('hello-wasm');
+  });
+
+  it('resolves packages from node_modules', () => {
+    const kernel = new InMemoryFallbackKernel();
+    const enc = new TextEncoder();
+    kernel.writeFile(
+      '/workspace/node_modules/tiny-pkg/package.json',
+      enc.encode(JSON.stringify({ name: 'tiny-pkg', main: 'dist/index.js' })),
+    );
+    kernel.writeFile(
+      '/workspace/node_modules/tiny-pkg/dist/index.js',
+      enc.encode('module.exports = { version: "1.2.3" };'),
+    );
+
+    let stdout = '';
+    const runtime = createNodeRuntime({
+      vfs: kernel,
+      cwd: '/workspace',
+      env: {},
+      argv: [],
+      onStdout: (c) => (stdout += c),
+      onStderr: () => undefined,
+    });
+
+    const code = runtime.runCode('const pkg = require("tiny-pkg"); console.log(pkg.version);');
+    expect(code).toBe(0);
+    expect(stdout.trim()).toBe('1.2.3');
+  });
+});

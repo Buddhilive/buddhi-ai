@@ -337,6 +337,7 @@ export interface FactoryCapabilityNodeInput {
   readonly token_cost: number;
   readonly rrf_score: number;
   readonly preconditions: readonly FactoryCapabilityPredicate[];
+  readonly enabled?: boolean;
 }
 
 export interface FactoryCapabilityEdgeInput {
@@ -497,6 +498,49 @@ export interface FactoryCapabilityHydrationResult {
   readonly durationMs: number;
 }
 
+export type FactoryCapabilitySource = 'builtin' | 'user';
+
+export interface FactoryCapabilityNodeRecord {
+  readonly id: string;
+  readonly kind: FactoryCapabilityKind;
+  readonly name: string;
+  readonly description: string;
+  readonly payload: Record<string, unknown>;
+  readonly preconditions: readonly FactoryCapabilityPredicate[];
+  readonly tokenCost: number;
+  readonly enabled: boolean;
+  readonly tags: readonly string[];
+  readonly source: FactoryCapabilitySource;
+  readonly isCustomized: boolean;
+  readonly updatedAt: number;
+}
+
+export interface FactoryCapabilityEdgeRecord {
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly relation: FactoryCapabilityRelation;
+  readonly weight: number;
+}
+
+export interface FactoryCapabilityGraphSnapshot {
+  readonly nodes: readonly FactoryCapabilityNodeRecord[];
+  readonly edges: readonly FactoryCapabilityEdgeRecord[];
+}
+
+export interface FactoryCapabilityNodeUpsertInput {
+  readonly id: string;
+  readonly kind: FactoryCapabilityKind;
+  readonly name: string;
+  readonly description: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly preconditions: readonly FactoryCapabilityPredicate[];
+  readonly tokenCost?: number;
+  readonly enabled?: boolean;
+  readonly tags?: readonly string[];
+  readonly source?: FactoryCapabilitySource;
+  readonly isCustomized?: boolean;
+}
+
 export interface FactoryCapabilitySeedNode {
   readonly id: string;
   readonly kind: FactoryCapabilityKind;
@@ -504,6 +548,8 @@ export interface FactoryCapabilitySeedNode {
   readonly description: string;
   readonly payload: Readonly<Record<string, unknown>>;
   readonly preconditions: readonly FactoryCapabilityPredicate[];
+  readonly tags?: readonly string[];
+  readonly enabled?: boolean;
   readonly fallbackTokenCost?: number;
 }
 
@@ -645,7 +691,7 @@ export interface SandboxCrawlResult {
   readonly error?: string;
 }
 
-export type FactoryComputeTier = 'tier1_ast' | 'tier1_pyodide' | 'tier2_sandbox';
+export type FactoryComputeTier = 'tier1_ast' | 'tier1_pyodide' | 'tier2_sandbox' | 'webcontainer';
 
 export type FactoryVerificationStatus = 'verified' | 'ast_only' | 'failed' | 'error';
 
@@ -812,6 +858,44 @@ export type FactoryWorkerRequest =
         readonly nodes?: readonly FactoryCapabilitySeedNode[];
         readonly edges?: readonly FactoryCapabilitySeedEdge[];
       };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryListCapabilities';
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertCapabilityNode';
+      readonly payload: { readonly node: FactoryCapabilityNodeUpsertInput };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryDeleteCapabilityNode';
+      readonly payload: { readonly id: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryToggleCapabilityNode';
+      readonly payload: { readonly id: string; readonly enabled: boolean };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertCapabilityEdge';
+      readonly payload: { readonly edge: FactoryCapabilityEdgeRecord };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryDeleteCapabilityEdge';
+      readonly payload: {
+        readonly sourceId: string;
+        readonly targetId: string;
+        readonly relation: FactoryCapabilityRelation;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryResetBuiltinCapabilities';
+      readonly payload?: { readonly nodeId?: string };
     }
   | {
       readonly id: number;

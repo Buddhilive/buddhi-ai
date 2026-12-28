@@ -26,6 +26,7 @@ import {
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
   FACTORY_MAX_QA_RETRIES,
+  extractVerifyChecksFromCapabilities,
   formatAstSignaturesForPrompt,
   formatCapabilitiesForPrompt,
   formatEpisodicNotesForPrompt,
@@ -58,7 +59,6 @@ import type {
   FactoryTurnTelemetry,
   SandboxCommandChunk,
 } from './factory.types';
-import { SandboxBridgeService } from './sandbox-bridge.service';
 
 export interface FactoryLlmAdapter {
   ensureModelReady(modelId: string, signal?: AbortSignal): Promise<void>;
@@ -129,7 +129,6 @@ export class FactoryOrchestratorService {
   private readonly persistence = inject(FactoryPersistenceService);
   private readonly harness = inject(FactoryHarnessService);
   private readonly computeRouter = inject(FactoryComputeRouter);
-  private readonly sandboxBridge = inject(SandboxBridgeService);
   private readonly liteRt = inject(LiteRtLmEngineService);
   private readonly customLlm = inject(FACTORY_LLM_ADAPTER, { optional: true });
   private readonly embeddingAdapter = inject(FACTORY_EMBEDDING_ADAPTER, { optional: true });
@@ -996,11 +995,30 @@ export class FactoryOrchestratorService {
         `Running verification (attempt ${attempt + 1})...`,
       );
 
+      let extraVerifyChecks: readonly string[] = [];
+      try {
+        const capRes = await this.harness.hydrateCapabilities({
+          query: `nextjs verify ${blueprint.verificationCommand}`,
+          context: {
+            phase: 'verification',
+            role: 'qa_engineer',
+            language: 'typescript',
+            compute_mode: 'webcontainer',
+            flags: [],
+          },
+          tokenBudget: 1200,
+        });
+        extraVerifyChecks = extractVerifyChecksFromCapabilities(capRes.nodes);
+      } catch {
+        extraVerifyChecks = [];
+      }
+
       const verifyRes = await this.computeRouter.verifyProject({
         projectId: project.id,
         files,
         command: blueprint.verificationCommand,
         computeMode: project.computeMode,
+        extraVerifyChecks,
         signal,
         onChunk: (chunk) => this.appendConsoleChunk(chunk),
       });
@@ -1586,20 +1604,16 @@ export class FactoryOrchestratorService {
     readonly computeMode: FactoryProject['computeMode'];
   }): Promise<string> {
     try {
-      const flags: string[] = [];
-      if (this.sandboxBridge.health()?.opensandboxReady) {
-        flags.push('sandbox_connected');
-      }
       const res = await this.harness.hydrateCapabilities({
         query: params.query,
         context: {
           phase: params.phase,
           role: params.role,
           language: params.language ?? null,
-          compute_mode: params.computeMode,
-          flags,
+          compute_mode: 'webcontainer',
+          flags: [],
         },
-        tokenBudget: 800,
+        tokenBudget: 1200,
       });
       return formatCapabilitiesForPrompt(res.nodes);
     } catch {

@@ -7,24 +7,27 @@ import type {
 } from './factory.types';
 
 /**
- * Built-in Software Factory procedural capability graph:
- * - 5 core tools (write_file, patch_file, inspect_ast, run_sandbox_cmd, search_docs)
- * - 6 SKILL.md-style playbooks
- * - 13 scoped language/phase rules attached via APPLIES_TO / REQUIRES
+ * Built-in Software Factory procedural capability graph (Next.js 16.x Browser WebContainer):
+ * - 4 core tools (write_file, patch_file, inspect_ast, run_sandbox_cmd)
+ * - 2 SOP planning skills (prd-contract-writer, blueprint-dag-architect)
+ * - 7 hierarchical Next.js 16.x App Router capability skills with executable metadata
+ *   (`playbook`, `starter_snippet`, `verify_check`)
+ * - Scoped rules attached via APPLIES_TO / REQUIRES / DEPENDS_ON
  */
 export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNode[] = [
-  // ---- Core Tools (5) ----
+  // ---- Core Tools (4) ----
   {
     id: 'tool:write_file',
     kind: 'tool',
     name: 'write_file',
     description: 'Create or replace a file in the Software Factory virtual filesystem.',
+    tags: ['core', 'vfs'],
     payload: {
       schema: {
         type: 'object',
         properties: {
           path: { type: 'string', description: 'Relative file path from Blueprint DAG.' },
-          language: { type: 'string', description: 'Language identifier (typescript, python, etc.).' },
+          language: { type: 'string', description: 'Language identifier (typescript, tsx, css, json).' },
           content: { type: 'string', description: 'Complete file source contents.' },
         },
         required: ['path', 'language', 'content'],
@@ -39,6 +42,7 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     kind: 'tool',
     name: 'patch_file',
     description: 'Apply a targeted search-and-replace patch to an existing file via FuzzyReplaceEngine.',
+    tags: ['core', 'vfs'],
     payload: {
       schema: {
         type: 'object',
@@ -58,6 +62,7 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     name: 'inspect_ast',
     description:
       'Execute a depth-1 read-only AST symbol lookup, call-graph edge query, or bounded line slice.',
+    tags: ['core', 'ast'],
     payload: {
       schema: {
         type: 'object',
@@ -82,7 +87,8 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     kind: 'tool',
     name: 'run_sandbox_cmd',
     description:
-      'Execute a build, typecheck, or test command inside the local OpenSandbox container.',
+      'Execute a Node.js, npm, TypeScript, Vitest, or Next.js command inside the browser Rust WASM WebContainer.',
+    tags: ['core', 'webcontainer', 'verification'],
     payload: {
       schema: {
         type: 'object',
@@ -93,45 +99,20 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
         required: ['command'],
       },
     },
-    preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
-      { key: 'compute_mode', op: 'neq', value: 'offline' },
-      { key: 'flags', op: 'has', value: 'sandbox_connected' },
-    ],
-  },
-  {
-    id: 'tool:search_docs',
-    kind: 'tool',
-    name: 'search_docs',
-    description:
-      'Query SearXNG and Crawl4AI via buddhi-ai-sandbox to fetch external library documentation.',
-    payload: {
-      schema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: 'Focused documentation search query.' },
-          maxResults: { type: 'integer', description: 'Maximum docs pages to ingest (1-3).' },
-        },
-        required: ['query'],
-      },
-    },
-    preconditions: [
-      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
-      { key: 'compute_mode', op: 'neq', value: 'offline' },
-      { key: 'flags', op: 'has', value: 'sandbox_connected' },
-    ],
+    preconditions: [{ key: 'phase', op: 'in', value: ['coding', 'verification'] }],
   },
 
-  // ---- Core Skills (6) ----
+  // ---- SOP Planning Skills (2) ----
   {
     id: 'skill:prd-contract-writer',
     kind: 'skill',
     name: 'prd-contract-writer',
-    description: 'Author a concise, testable JSON PRD with goals, user stories, and acceptance criteria.',
+    description: 'Author a concise, testable JSON PRD scoped for a Next.js 16.x App Router web app.',
+    tags: ['sop', 'prd', 'nextjs'],
     payload: {
       playbook: [
         '1. Distill the user brief into 3-6 concrete goals and measurable acceptance criteria.',
-        '2. Keep scope bounded to the selected preset (quick: 3-6 files, standard: 8-15 files).',
+        '2. Target Next.js 16.x App Router with React 19, TypeScript, Tailwind CSS, and optional in-browser PGlite.',
         '3. Emit strictly valid JSON with keys: goals, userStories, acceptanceCriteria, constraints.',
       ].join('\n'),
     },
@@ -144,12 +125,13 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     id: 'skill:blueprint-dag-architect',
     kind: 'skill',
     name: 'blueprint-dag-architect',
-    description: 'Design a topological ReWOO File DAG Blueprint with interfaces and verification command.',
+    description: 'Design a topological Next.js 16.x App Router File DAG Blueprint with interfaces and verification command.',
+    tags: ['sop', 'architecture', 'nextjs'],
     payload: {
       playbook: [
-        '1. Order files[] topologically: leaf types/utils first, entrypoints and tests last.',
-        '2. Declare shared interfaces[] and exact exports per file so sibling turns stay consistent.',
-        '3. Specify one deterministic verificationCommand (e.g. vitest run, tsc --noEmit, pytest).',
+        '1. Order files[] topologically: shared types/lib/db first, components and API routes next, app/page.tsx and Vitest tests last.',
+        '2. Follow Next.js App Router conventions (src/app/layout.tsx, src/app/page.tsx, src/app/api/**/route.ts).',
+        '3. Specify deterministic verificationCommand (e.g. npx tsc --noEmit && npx vitest run).',
       ].join('\n'),
     },
     preconditions: [
@@ -157,17 +139,66 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
       { key: 'role', op: 'eq', value: 'architect' },
     ],
   },
+
+  // ---- 7 Hierarchical Next.js 16.x App Router Capability Skills ----
   {
-    id: 'skill:ts-strict-module',
+    id: 'skill:nextjs-app-router',
     kind: 'skill',
-    name: 'ts-strict-module',
-    description: 'Write strict, well-typed TypeScript modules with clean exports and zero implicit any.',
+    name: 'nextjs-app-router',
+    description: 'Core Next.js 16.x App Router architecture: layouts, pages, metadata, loading and error boundaries.',
+    tags: ['nextjs', 'app-router', 'routing'],
     payload: {
       playbook: [
-        '1. Honor exported signatures from the Blueprint DAG and imported AST symbols.',
-        '2. Prefer pure functions, readonly data structures, and explicit error handling.',
-        '3. Avoid circular imports and unused variables.',
+        '1. Place routes under src/app/ with layout.tsx, page.tsx, loading.tsx, and error.tsx.',
+        '2. Export static Metadata or generateMetadata() from Server Components only.',
+        '3. Await async params and searchParams in Next.js 16 page/layout/route handlers.',
       ].join('\n'),
+      starter_snippet: `import type { Metadata } from 'next';
+
+export const metadata: Metadata = {
+  title: 'App',
+  description: 'Built with Next.js 16 App Router',
+};
+
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  return <main className="mx-auto max-w-5xl p-6">{JSON.stringify(params)}</main>;
+}`,
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-rsc-vs-client',
+    kind: 'skill',
+    name: 'nextjs-rsc-vs-client',
+    description: 'Enforce React 19 Server vs Client Component boundaries and serializable props.',
+    tags: ['nextjs', 'rsc', 'react19'],
+    payload: {
+      playbook: [
+        '1. Default components to Server Components; add "use client" at line 1 only when using hooks, event handlers, or browser APIs.',
+        '2. Keep Client Components small leaf islands; pass only JSON-serializable props across the RSC boundary.',
+        '3. Never import server-only DB/fs modules inside "use client" files.',
+      ].join('\n'),
+      starter_snippet: `'use client';
+
+import { useState } from 'react';
+
+export function CounterIsland({ initialCount }: { initialCount: number }) {
+  const [count, setCount] = useState(initialCount);
+  return (
+    <button type="button" onClick={() => setCount((c) => c + 1)}>
+      Count: {count}
+    </button>
+  );
+}`,
+      verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
       { key: 'phase', op: 'in', value: ['coding', 'verification'] },
@@ -175,85 +206,184 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     ],
   },
   {
-    id: 'skill:canvas-game-loop',
+    id: 'skill:nextjs-route-handlers',
     kind: 'skill',
-    name: 'canvas-game-loop',
-    description: 'Build 60 FPS 2D HTML5 Canvas loops with fixed-timestep physics and clean state separation.',
+    name: 'nextjs-route-handlers',
+    description: 'Build typed REST API endpoints in src/app/api/**/route.ts with NextRequest/NextResponse and validation.',
+    tags: ['nextjs', 'api', 'route-handlers'],
     payload: {
       playbook: [
-        '1. Separate pure simulation step(state, dt, input) from Canvas2D render(ctx, state).',
-        '2. Clamp delta time (dt <= 0.05s) and support pause/reset cleanly.',
-        '3. Avoid WebGL contexts to prevent WebGPU contention.',
+        '1. Export named HTTP handlers (GET, POST, PATCH, DELETE) from src/app/api/<resource>/route.ts.',
+        '2. Validate JSON request payloads and return explicit HTTP status codes (200, 201, 400, 404, 500).',
+        '3. Keep business logic in pure helper functions under src/lib/ so Vitest can test them directly.',
       ].join('\n'),
+      starter_snippet: `import { NextRequest, NextResponse } from 'next/server';
+
+export async function GET() {
+  return NextResponse.json({ ok: true });
+}
+
+export async function POST(req: NextRequest) {
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+  return NextResponse.json({ created: body }, { status: 201 });
+}`,
+      verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
-      { key: 'language', op: 'in', value: ['typescript', 'javascript', 'html'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
     ],
   },
   {
-    id: 'skill:vitest-unit-author',
+    id: 'skill:nextjs-server-actions',
     kind: 'skill',
-    name: 'vitest-unit-author',
-    description: 'Write fast, deterministic Vitest unit tests covering happy paths and edge cases.',
+    name: 'nextjs-server-actions',
+    description: 'Implement Next.js "use server" mutations, form actions, and revalidatePath cache invalidation.',
+    tags: ['nextjs', 'server-actions', 'mutations'],
     payload: {
       playbook: [
-        '1. Import only public exports from the target module.',
-        '2. Structure tests with clear Arrange-Act-Assert blocks and zero network/clock flakiness.',
-        '3. Assert exact outputs, boundary inputs, and error conditions.',
+        '1. Place server mutations in dedicated src/app/actions/*.ts modules starting with "use server".',
+        '2. Validate FormData or typed arguments, return structured { ok, data, error } objects, and call revalidatePath().',
+        '3. Pair with React 19 useActionState / useTransition in Client Components for pending UI states.',
       ].join('\n'),
+      starter_snippet: `'use server';
+
+import { revalidatePath } from 'next/cache';
+
+export async function createItemAction(formData: FormData) {
+  const title = String(formData.get('title') ?? '').trim();
+  if (!title) return { ok: false as const, error: 'Title is required' };
+  revalidatePath('/');
+  return { ok: true as const, title };
+}`,
+      verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
       { key: 'phase', op: 'in', value: ['coding', 'verification'] },
-      { key: 'language', op: 'in', value: ['typescript', 'tsx', 'javascript'] },
     ],
   },
   {
-    id: 'skill:python-data-script',
+    id: 'skill:nextjs-tailwind-ui',
     kind: 'skill',
-    name: 'python-data-script',
-    description: 'Write clean, typed Python modules compatible with Pyodide and pytest.',
+    name: 'nextjs-tailwind-ui',
+    description: 'Craft responsive, accessible React 19 UI components with Tailwind CSS utility classes.',
+    tags: ['nextjs', 'tailwind', 'ui', 'a11y'],
     payload: {
       playbook: [
-        '1. Use standard type hints and dataclasses for structured records.',
-        '2. Keep core transforms in pure functions and guard CLI entrypoints with __main__.',
-        '3. Prefer stdlib modules unless extra packages are declared in the Blueprint.',
+        '1. Use semantic HTML landmarks (<header>, <main>, <section>, <nav>), labels, and keyboard-accessible controls.',
+        '2. Compose responsive Tailwind layouts with clean spacing, dark/light contrast, and focus-visible rings.',
+        '3. Extract reusable UI primitives under src/components/ui/.',
       ].join('\n'),
+      starter_snippet: `export function Card({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <h2 className="mb-3 text-base font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}`,
+      verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
       { key: 'phase', op: 'in', value: ['coding', 'verification'] },
-      { key: 'language', op: 'eq', value: 'python' },
+    ],
+  },
+  {
+    id: 'skill:nextjs-pglite-data',
+    kind: 'skill',
+    name: 'nextjs-pglite-data',
+    description: 'In-browser PostgreSQL persistence using @electric-sql/pglite with parameterized SQL queries.',
+    tags: ['nextjs', 'pglite', 'database', 'sql'],
+    payload: {
+      playbook: [
+        '1. Lazily initialize a singleton PGlite instance in src/lib/db.ts with idempotent CREATE TABLE IF NOT EXISTS migrations.',
+        '2. Always use parameterized queries ($1, $2) — never interpolate user input into SQL strings.',
+        '3. Expose typed repository functions testable with in-memory PGlite inside Vitest.',
+      ].join('\n'),
+      starter_snippet: `import { PGlite } from '@electric-sql/pglite';
+
+let dbPromise: Promise<PGlite> | null = null;
+
+export function getDb(): Promise<PGlite> {
+  if (!dbPromise) {
+    dbPromise = (async () => {
+      const db = new PGlite();
+      await db.exec(\`CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, title TEXT NOT NULL);\`);
+      return db;
+    })();
+  }
+  return dbPromise;
+}`,
+      verify_check: 'npx vitest run',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-testing-verify',
+    kind: 'skill',
+    name: 'nextjs-testing-verify',
+    description: 'Write deterministic Vitest unit/component tests and verify with tsc and Next.js build checks.',
+    tags: ['nextjs', 'vitest', 'testing', 'verification'],
+    payload: {
+      playbook: [
+        '1. Author colocated *.test.ts(x) suites covering core business logic, route handlers, and edge cases.',
+        '2. Keep tests deterministic with zero external network calls or real wall-clock waits.',
+        '3. Run npx tsc --noEmit and npx vitest run inside the browser WebContainer before completing.',
+      ].join('\n'),
+      starter_snippet: `import { describe, expect, it } from 'vitest';
+
+describe('domain logic', () => {
+  it('validates input cleanly', () => {
+    expect(true).toBe(true);
+  });
+});`,
+      verify_check: 'npx tsc --noEmit && npx vitest run',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
     ],
   },
 
-  // ---- Scoped Rules (13) ----
+  // ---- Scoped Rules (7) ----
   {
     id: 'rule:ts-strict-types',
     kind: 'rule',
     name: 'ts-strict-types',
-    description: 'Enforce strict TypeScript types, explicit exported return types, and null safety.',
+    description: 'Enforce strict TypeScript typing with zero implicit any or unsafe casts.',
+    tags: ['typescript', 'rule'],
     payload: {
-      rule: 'Never use `any`. Annotate exported function parameters and return types explicitly.',
+      rule: 'All function parameters, return types, and exported interfaces must be explicitly typed.',
     },
-    preconditions: [{ key: 'language', op: 'in', value: ['typescript', 'tsx'] }],
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
+    ],
   },
   {
-    id: 'rule:esm-relative-imports',
+    id: 'rule:nextjs-webpack-wasm-compat',
     kind: 'rule',
-    name: 'esm-relative-imports',
-    description: 'Restrict imports to approved Blueprint files and declared dependencies.',
+    name: 'nextjs-webpack-wasm-compat',
+    description: 'Keep next.config and dependencies compatible with browser WebContainer (webpack + @next/swc-wasm-nodejs).',
+    tags: ['nextjs', 'webcontainer', 'rule'],
     payload: {
-      rule: 'Use relative ESM imports matching Blueprint paths. Never invent undeclared npm packages.',
+      rule: 'Never depend on native C++/Rust OS binaries (sharp, better-sqlite3, canvas). Use pure JS/WASM packages such as @electric-sql/pglite and next/image unoptimized: true.',
     },
-    preconditions: [{ key: 'language', op: 'in', value: ['typescript', 'tsx', 'javascript'] }],
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
   },
   {
     id: 'rule:minimal-diff-patch',
     kind: 'rule',
     name: 'minimal-diff-patch',
-    description: 'Keep patch_file edits tightly scoped with unique surrounding context.',
+    description: 'Prefer surgical patch_file edits over full-file rewrites during QA fixes.',
+    tags: ['core', 'qa', 'rule'],
     payload: {
-      rule: 'Include 2-3 unique context lines around edits in patch_file; never rewrite untouched functions.',
+      rule: 'Include 2-3 surrounding context lines in search blocks so FuzzyReplaceEngine matches uniquely.',
     },
     preconditions: [{ key: 'phase', op: 'in', value: ['coding', 'verification'] }],
   },
@@ -261,82 +391,32 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     id: 'rule:rlm-depth-1-budget',
     kind: 'rule',
     name: 'rlm-depth-1-budget',
-    description: 'Cap RLM AST inspection to one concise query per file turn.',
+    description: 'Keep AST inspections bounded to depth 1 and focused symbol queries.',
+    tags: ['core', 'ast', 'rule'],
     payload: {
-      rule: 'Emit at most 1 inspect_ast query per turn; check signatures before requesting line slices.',
+      rule: 'Use inspect_ast only to verify exact exported signatures before writing dependent files.',
     },
     preconditions: [{ key: 'phase', op: 'in', value: ['coding', 'verification'] }],
-  },
-  {
-    id: 'rule:sandbox-deterministic-cmd',
-    kind: 'rule',
-    name: 'sandbox-deterministic-cmd',
-    description: 'Run only non-interactive, bounded commands inside OpenSandbox.',
-    payload: {
-      rule: 'Pass non-interactive flags (e.g. --run, --watch=false, CI=1); never launch watch servers.',
-    },
-    preconditions: [{ key: 'compute_mode', op: 'neq', value: 'offline' }],
-  },
-  {
-    id: 'rule:python-pyodide-safe',
-    kind: 'rule',
-    name: 'python-pyodide-safe',
-    description: 'Keep Python scripts free of blocking interactive stdin or OS-specific calls.',
-    payload: {
-      rule: 'Avoid input() and OS-specific subprocess calls so scripts run identically in Pyodide and Linux.',
-    },
-    preconditions: [{ key: 'language', op: 'eq', value: 'python' }],
-  },
-  {
-    id: 'rule:html-semantic-a11y',
-    kind: 'rule',
-    name: 'html-semantic-a11y',
-    description: 'Use semantic HTML landmarks, accessible labels, and responsive viewport meta.',
-    payload: {
-      rule: 'Include <!DOCTYPE html>, lang attribute, viewport meta, semantic landmarks, and aria-labels.',
-    },
-    preconditions: [{ key: 'language', op: 'in', value: ['html', 'tsx'] }],
-  },
-  {
-    id: 'rule:css-scoped-tokens',
-    kind: 'rule',
-    name: 'css-scoped-tokens',
-    description: 'Use CSS custom properties and modern layout primitives cleanly.',
-    payload: {
-      rule: 'Define :root color/spacing tokens and use flex/grid; avoid !important overrides.',
-    },
-    preconditions: [{ key: 'language', op: 'eq', value: 'css' }],
-  },
-  {
-    id: 'rule:json-strict-syntax',
-    kind: 'rule',
-    name: 'json-strict-syntax',
-    description: 'Emit strictly valid RFC 8259 JSON without comments or trailing commas.',
-    payload: {
-      rule: 'Output strict JSON only: double-quoted keys, no trailing commas, no JS comments.',
-    },
-    preconditions: [{ key: 'language', op: 'eq', value: 'json' }],
   },
   {
     id: 'rule:qa-root-cause-fix',
     kind: 'rule',
     name: 'qa-root-cause-fix',
-    description: 'Resolve failing verification errors at the root cause without weakening tests.',
+    description: 'Fix the root cause of test/typecheck failures rather than weakening assertions.',
+    tags: ['qa', 'verification', 'rule'],
     payload: {
-      rule: 'Fix the underlying bug causing the test or compiler error; never delete or weaken assertions.',
+      rule: 'Never delete or loosen failing tests to make verification pass; patch the underlying implementation.',
     },
-    preconditions: [
-      { key: 'phase', op: 'eq', value: 'verification' },
-      { key: 'role', op: 'eq', value: 'qa_engineer' },
-    ],
+    preconditions: [{ key: 'phase', op: 'eq', value: 'verification' }],
   },
   {
     id: 'rule:prd-json-only',
     kind: 'rule',
     name: 'prd-json-only',
-    description: 'Return raw JSON PRD payload without markdown chatter.',
+    description: 'Emit strictly valid JSON for the PRD artifact.',
+    tags: ['sop', 'prd', 'rule'],
     payload: {
-      rule: 'Return strictly valid JSON matching the PRD contract with no prose outside JSON.',
+      rule: 'Return pure JSON with goals, userStories, acceptanceCriteria, and constraints.',
     },
     preconditions: [{ key: 'phase', op: 'eq', value: 'requirements' }],
   },
@@ -344,50 +424,45 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     id: 'rule:dag-acyclic-order',
     kind: 'rule',
     name: 'dag-acyclic-order',
-    description: 'Ensure Blueprint file dependencies form an acyclic topological ordering.',
+    description: 'Ensure Blueprint file dependencies form a strict acyclic DAG.',
+    tags: ['sop', 'architecture', 'rule'],
     payload: {
-      rule: 'Every dependency listed in files[i].dependencies must appear at an earlier index j < i.',
+      rule: 'Every dependency listed on a file node must appear earlier in Blueprint.files[].',
     },
     preconditions: [{ key: 'phase', op: 'eq', value: 'architecture' }],
-  },
-  {
-    id: 'rule:readme-grounded-manifest',
-    kind: 'rule',
-    name: 'readme-grounded-manifest',
-    description: 'Ground README documentation strictly in verified files and real commands.',
-    payload: {
-      rule: 'Reference only files present in the verified manifest and the exact verificationCommand.',
-    },
-    preconditions: [{ key: 'phase', op: 'eq', value: 'documentation' }],
   },
 ];
 
 export const FACTORY_BUILTIN_CAPABILITY_EDGES: readonly FactoryCapabilitySeedEdge[] = [
-  // Skill -> Tool REQUIRES edges
-  { sourceId: 'skill:ts-strict-module', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
-  { sourceId: 'skill:canvas-game-loop', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
-  { sourceId: 'skill:vitest-unit-author', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
-  { sourceId: 'skill:python-data-script', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  // Hierarchical Next.js Skill dependencies (DEPENDS_ON)
+  { sourceId: 'skill:nextjs-rsc-vs-client', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 1.0 },
+  { sourceId: 'skill:nextjs-route-handlers', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 1.0 },
+  { sourceId: 'skill:nextjs-server-actions', targetId: 'skill:nextjs-rsc-vs-client', relation: 'DEPENDS_ON', weight: 1.0 },
+  { sourceId: 'skill:nextjs-tailwind-ui', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.9 },
+  { sourceId: 'skill:nextjs-pglite-data', targetId: 'skill:nextjs-route-handlers', relation: 'DEPENDS_ON', weight: 0.9 },
+  { sourceId: 'skill:nextjs-testing-verify', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.9 },
 
-  // Rule -> Tool / Skill APPLIES_TO soft-attachment edges
+  // Skill -> Tool REQUIRES edges
+  { sourceId: 'skill:nextjs-app-router', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-rsc-vs-client', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-route-handlers', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-server-actions', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-tailwind-ui', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-pglite-data', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-testing-verify', targetId: 'tool:run_sandbox_cmd', relation: 'REQUIRES', weight: 1.0 },
+
+  // Rule -> Skill / Tool APPLIES_TO edges
   { sourceId: 'rule:ts-strict-types', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:ts-strict-types', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
-  { sourceId: 'rule:ts-strict-types', targetId: 'skill:ts-strict-module', relation: 'APPLIES_TO', weight: 1.0 },
-  { sourceId: 'rule:esm-relative-imports', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 0.9 },
-  { sourceId: 'rule:esm-relative-imports', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 0.9 },
+  { sourceId: 'rule:ts-strict-types', targetId: 'skill:nextjs-app-router', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-webpack-wasm-compat', targetId: 'skill:nextjs-app-router', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-webpack-wasm-compat', targetId: 'skill:nextjs-pglite-data', relation: 'APPLIES_TO', weight: 0.95 },
   { sourceId: 'rule:minimal-diff-patch', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:rlm-depth-1-budget', targetId: 'tool:inspect_ast', relation: 'APPLIES_TO', weight: 1.0 },
-  { sourceId: 'rule:sandbox-deterministic-cmd', targetId: 'tool:run_sandbox_cmd', relation: 'APPLIES_TO', weight: 1.0 },
-  { sourceId: 'rule:python-pyodide-safe', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
-  { sourceId: 'rule:python-pyodide-safe', targetId: 'skill:python-data-script', relation: 'APPLIES_TO', weight: 1.0 },
-  { sourceId: 'rule:html-semantic-a11y', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 0.85 },
-  { sourceId: 'rule:css-scoped-tokens', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 0.85 },
-  { sourceId: 'rule:json-strict-syntax', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 0.85 },
   { sourceId: 'rule:qa-root-cause-fix', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:qa-root-cause-fix', targetId: 'tool:run_sandbox_cmd', relation: 'APPLIES_TO', weight: 0.95 },
   { sourceId: 'rule:prd-json-only', targetId: 'skill:prd-contract-writer', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:dag-acyclic-order', targetId: 'skill:blueprint-dag-architect', relation: 'APPLIES_TO', weight: 1.0 },
-  { sourceId: 'rule:readme-grounded-manifest', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 0.95 },
 ];
 
 export function serializeCapabilityForTokenCount(node: FactoryCapabilitySeedNode): string {
@@ -409,7 +484,10 @@ export function computeCapabilityTokenCost(
 }
 
 /**
- * Idempotently seeds `cap_nodes` and `cap_edges` in PGlite with WASM-computed `token_cost`.
+ * Non-destructive capability seeder:
+ * - Inserts missing built-in nodes and auto-updates untouched built-ins (`source = 'builtin' AND is_customized = FALSE`).
+ * - Preserves user-created nodes (`source = 'user'`) and user-edited built-ins (`is_customized = TRUE`) unless `force: true`.
+ * - Removes retired built-in nodes (e.g. `tool:search_docs`) only if untouched.
  */
 export async function seedFactoryCapabilities(
   db: PGlite,
@@ -423,13 +501,15 @@ export async function seedFactoryCapabilities(
   const nodes = options?.nodes ?? FACTORY_BUILTIN_CAPABILITY_NODES;
   const edges = options?.edges ?? FACTORY_BUILTIN_CAPABILITY_EDGES;
   const force = options?.force ?? false;
+  const now = Date.now();
 
   if (!force && !options?.nodes) {
-    const countRes = await db.query<{ cnt: number }>(
-      `SELECT COUNT(*)::int AS cnt FROM cap_nodes`,
+    const activeIds = nodes.map((n) => n.id);
+    const existingRes = await db.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt FROM cap_nodes WHERE id = ANY($1::text[])`,
+      [activeIds],
     );
-    const existingCount = Number(countRes.rows[0]?.cnt ?? 0);
-    if (existingCount >= nodes.length) {
+    if (Number(existingRes.rows[0]?.cnt ?? 0) === nodes.length) {
       return {
         seededNodes: 0,
         seededEdges: 0,
@@ -442,21 +522,50 @@ export async function seedFactoryCapabilities(
   let seededEdges = 0;
 
   await db.transaction(async (tx) => {
+    // Clean up retired untouched built-ins when seeding default built-in set
+    if (!options?.nodes) {
+      const activeBuiltinIds = nodes.map((n) => n.id);
+      await tx.query(
+        `DELETE FROM cap_nodes
+         WHERE source = 'builtin'
+           AND is_customized = FALSE
+           AND NOT (id = ANY($1::text[]))`,
+        [activeBuiltinIds],
+      );
+    }
+
     for (const node of nodes) {
       const tokenCost = computeCapabilityTokenCost(node, wasm);
+      const tags = node.tags ?? [];
+      const enabled = node.enabled ?? true;
+
       const sql = force
-        ? `INSERT INTO cap_nodes (id, kind, name, description, payload_json, preconditions, token_cost)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)
+        ? `INSERT INTO cap_nodes (id, kind, name, description, payload_json, preconditions, token_cost, enabled, tags, source, is_customized, updated_at)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9::jsonb, 'builtin', FALSE, $10)
            ON CONFLICT (id) DO UPDATE SET
              kind = EXCLUDED.kind,
              name = EXCLUDED.name,
              description = EXCLUDED.description,
              payload_json = EXCLUDED.payload_json,
              preconditions = EXCLUDED.preconditions,
-             token_cost = EXCLUDED.token_cost`
-        : `INSERT INTO cap_nodes (id, kind, name, description, payload_json, preconditions, token_cost)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7)
-           ON CONFLICT (id) DO NOTHING`;
+             token_cost = EXCLUDED.token_cost,
+             enabled = EXCLUDED.enabled,
+             tags = EXCLUDED.tags,
+             source = 'builtin',
+             is_customized = FALSE,
+             updated_at = EXCLUDED.updated_at`
+        : `INSERT INTO cap_nodes (id, kind, name, description, payload_json, preconditions, token_cost, enabled, tags, source, is_customized, updated_at)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9::jsonb, 'builtin', FALSE, $10)
+           ON CONFLICT (id) DO UPDATE SET
+             kind = EXCLUDED.kind,
+             name = EXCLUDED.name,
+             description = EXCLUDED.description,
+             payload_json = EXCLUDED.payload_json,
+             preconditions = EXCLUDED.preconditions,
+             token_cost = EXCLUDED.token_cost,
+             tags = EXCLUDED.tags,
+             updated_at = EXCLUDED.updated_at
+           WHERE cap_nodes.source = 'builtin' AND cap_nodes.is_customized = FALSE`;
 
       await tx.query(sql, [
         node.id,
@@ -466,22 +575,22 @@ export async function seedFactoryCapabilities(
         JSON.stringify(node.payload),
         JSON.stringify(node.preconditions),
         tokenCost,
+        enabled,
+        JSON.stringify(tags),
+        now,
       ]);
       seededNodes++;
     }
 
     for (const edge of edges) {
       const weight = edge.weight ?? 1.0;
-      const sql = force
-        ? `INSERT INTO cap_edges (source_id, target_id, relation, weight)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (source_id, target_id, relation) DO UPDATE SET
-             weight = EXCLUDED.weight`
-        : `INSERT INTO cap_edges (source_id, target_id, relation, weight)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (source_id, target_id, relation) DO NOTHING`;
-
-      await tx.query(sql, [edge.sourceId, edge.targetId, edge.relation, weight]);
+      await tx.query(
+        `INSERT INTO cap_edges (source_id, target_id, relation, weight)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (source_id, target_id, relation) DO UPDATE SET
+           weight = EXCLUDED.weight`,
+        [edge.sourceId, edge.targetId, edge.relation, weight],
+      );
       seededEdges++;
     }
   });
@@ -491,4 +600,30 @@ export async function seedFactoryCapabilities(
     seededEdges,
     alreadySeeded: false,
   };
+}
+
+/**
+ * Resets a single built-in capability node (or all built-in nodes when `nodeId` is omitted)
+ * back to its factory-default definition and re-attaches its built-in edges.
+ */
+export async function resetBuiltinCapabilities(
+  db: PGlite,
+  wasm?: FactoryWasmKernel | null,
+  nodeId?: string,
+): Promise<FactoryCapabilitySeedResult> {
+  if (!nodeId) {
+    return seedFactoryCapabilities(db, wasm, { force: true });
+  }
+  const target = FACTORY_BUILTIN_CAPABILITY_NODES.find((n) => n.id === nodeId);
+  if (!target) {
+    return { seededNodes: 0, seededEdges: 0, alreadySeeded: true };
+  }
+  const relatedEdges = FACTORY_BUILTIN_CAPABILITY_EDGES.filter(
+    (e) => e.sourceId === nodeId || e.targetId === nodeId,
+  );
+  return seedFactoryCapabilities(db, wasm, {
+    force: true,
+    nodes: [target],
+    edges: relatedEdges,
+  });
 }

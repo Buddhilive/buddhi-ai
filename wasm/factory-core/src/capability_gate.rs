@@ -28,6 +28,10 @@ pub enum CapabilityRelation {
     ConflictsWith,
 }
 
+fn default_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilityNodeInput {
     pub id: String,
@@ -38,6 +42,8 @@ pub struct CapabilityNodeInput {
     pub rrf_score: f64,
     #[serde(default)]
     pub preconditions: Vec<CapabilityPredicate>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,17 +135,18 @@ pub fn gate_capabilities(req: CapabilityGateRequest) -> CapabilityGateResult {
     let budget = req
         .token_budget
         .unwrap_or(MAX_CAPABILITY_TOKEN_BUDGET)
-        .min(MAX_CAPABILITY_TOKEN_BUDGET);
+        .max(1);
 
     let mut node_map: HashMap<String, CapabilityNodeInput> = HashMap::with_capacity(req.nodes.len());
     let mut eligible_ids: HashSet<String> = HashSet::new();
     let mut pruned_by_precondition = Vec::new();
 
     for node in req.nodes {
-        let ok = node
-            .preconditions
-            .iter()
-            .all(|pred| evaluate_predicate(&req.context, pred));
+        let ok = node.enabled
+            && node
+                .preconditions
+                .iter()
+                .all(|pred| evaluate_predicate(&req.context, pred));
         if ok {
             eligible_ids.insert(node.id.clone());
         } else {
@@ -400,6 +407,7 @@ mod tests {
                         op: PredicateOp::In,
                         value: json!(["coding", "verification"]),
                     }],
+                    enabled: true,
                 },
                 CapabilityNodeInput {
                     id: "rule_ts_strict".into(),
@@ -412,6 +420,7 @@ mod tests {
                         op: PredicateOp::Eq,
                         value: json!("typescript"),
                     }],
+                    enabled: true,
                 },
                 CapabilityNodeInput {
                     id: "tool_rewrite_all".into(),
@@ -420,6 +429,7 @@ mod tests {
                     token_cost: 150,
                     rrf_score: 0.5,
                     preconditions: vec![],
+                    enabled: true,
                 },
                 CapabilityNodeInput {
                     id: "tool_prd_only".into(),
@@ -432,6 +442,7 @@ mod tests {
                         op: PredicateOp::Eq,
                         value: json!("requirements"),
                     }],
+                    enabled: true,
                 },
             ],
             edges: vec![
@@ -479,6 +490,7 @@ mod tests {
                     token_cost: 150,
                     rrf_score: 0.95,
                     preconditions: vec![],
+                    enabled: true,
                 },
                 CapabilityNodeInput {
                     id: "rule_ts_strict".into(),
@@ -491,6 +503,7 @@ mod tests {
                         op: PredicateOp::Eq,
                         value: json!("typescript"),
                     }],
+                    enabled: true,
                 },
                 CapabilityNodeInput {
                     id: "rule_python_typing".into(),
@@ -503,6 +516,7 @@ mod tests {
                         op: PredicateOp::Eq,
                         value: json!("python"),
                     }],
+                    enabled: true,
                 },
                 CapabilityNodeInput {
                     id: "rule_ts_oversized".into(),
@@ -515,6 +529,7 @@ mod tests {
                         op: PredicateOp::Eq,
                         value: json!("typescript"),
                     }],
+                    enabled: true,
                 },
             ],
             edges: vec![

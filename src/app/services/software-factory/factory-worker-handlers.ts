@@ -15,12 +15,17 @@ import type {
   FactoryBenchmarkRunRecord,
   FactoryBenchmarkRunStatus,
   FactoryCapabilityEdgeInput,
+  FactoryCapabilityEdgeRecord,
+  FactoryCapabilityGraphSnapshot,
   FactoryCapabilityHydratedNode,
   FactoryCapabilityHydrationResult,
   FactoryCapabilityKind,
   FactoryCapabilityNodeInput,
+  FactoryCapabilityNodeRecord,
+  FactoryCapabilityNodeUpsertInput,
   FactoryCapabilityPredicate,
   FactoryCapabilityRelation,
+  FactoryCapabilitySource,
   FactoryCheckpointRecord,
   FactoryComputeMode,
   FactoryDepthGateRequest,
@@ -576,7 +581,7 @@ export async function handleFactoryHydrateCapabilities(
   const trimmed = params.query.trim();
 
   const allNodesRes = await db.query<Record<string, unknown>>(
-    `SELECT id, kind, name, description, payload_json, preconditions, token_cost FROM cap_nodes`,
+    `SELECT id, kind, name, description, payload_json, preconditions, token_cost, enabled FROM cap_nodes`,
   );
   if (allNodesRes.rows.length === 0) {
     return {
@@ -658,6 +663,7 @@ export async function handleFactoryHydrateCapabilities(
       token_cost: toNumber(row['token_cost'], 100),
       rrf_score: scoreMap.get(id) ?? 0.001,
       preconditions: parsePreconditions(row['preconditions']),
+      enabled: row['enabled'] !== false,
     });
   }
 
@@ -1357,4 +1363,188 @@ export async function handleFactoryListBenchmarkResults(
   return res.rows.map(
     (row) => parseJsonObject(row['result_json']) as unknown as FactoryBenchmarkResultRecord,
   );
+}
+
+function parseTags(raw: unknown): readonly string[] {
+  let arr: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return arr.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+}
+
+function mapCapabilityNodeRow(row: Record<string, unknown>): FactoryCapabilityNodeRecord {
+  return {
+    id: String(row['id'] ?? ''),
+    kind: String(row['kind'] ?? 'skill') as FactoryCapabilityKind,
+    name: String(row['name'] ?? ''),
+    description: String(row['description'] ?? ''),
+    payload: parseJsonObject(row['payload_json']),
+    preconditions: parsePreconditions(row['preconditions']),
+    tokenCost: toNumber(row['token_cost'], 100),
+    enabled: row['enabled'] !== false,
+    tags: parseTags(row['tags']),
+    source: (String(row['source'] ?? 'builtin') === 'user' ? 'user' : 'builtin') as FactoryCapabilitySource,
+    isCustomized: Boolean(row['is_customized']),
+    updatedAt: toNumber(row['updated_at'], 0),
+  };
+}
+
+export async function handleFactoryListCapabilities(
+  db: PGlite,
+): Promise<FactoryCapabilityGraphSnapshot> {
+  const [nodesRes, edgesRes] = await Promise.all([
+    db.query<Record<string, unknown>>(
+      `SELECT id, kind, name, description, payload_json, preconditions, token_cost,
+              enabled, tags, source, is_customized, updated_at
+       FROM cap_nodes
+       ORDER BY kind ASC, name ASC, id ASC`,
+    ),
+    db.query<Record<string, unknown>>(
+      `SELECT source_id, target_id, relation, weight
+       FROM cap_edges
+       ORDER BY source_id ASC, target_id ASC, relation ASC`,
+    ),
+  ]);
+
+  return {
+    nodes: nodesRes.rows.map(mapCapabilityNodeRow),
+    edges: edgesRes.rows.map((row) => ({
+      sourceId: String(row['source_id'] ?? ''),
+      targetId: String(row['target_id'] ?? ''),
+      relation: String(row['relation'] ?? 'REQUIRES') as FactoryCapabilityRelation,
+      weight: toNumber(row['weight'], 1),
+    })),
+  };
+}
+
+export async function handleFactoryUpsertCapabilityNode(
+  db: PGlite,
+  wasm: FactoryWasmKernel | null,
+  input: FactoryCapabilityNodeUpsertInput,
+): Promise<FactoryCapabilityNodeRecord> {
+  const now = Date.now();
+  const serialized = `[${input.kind.toUpperCase()}] ${input.name}: ${input.description}\n${JSON.stringify(input.payload)}`;
+  const computedCost =
+    typeof input.tokenCost === 'number' && input.tokenCost > 0
+      ? Math.floor(input.tokenCost)
+      : wasm
+        ? Math.max(1, wasm.countTokens(serialized))
+        : Math.max(1, Math.ceil(serialized.length / 4));
+
+  const existingRes = await db.query<{ source: string }>(
+    `SELECT source FROM cap_nodes WHERE id = $1`,
+    [input.id],
+  );
+  const existingSource = existingRes.rows[0]?.source;
+  const source: FactoryCapabilitySource =
+    input.source ?? (existingSource === 'builtin' ? 'builtin' : 'user');
+  const isCustomized = input.isCustomized ?? (source === 'builtin' && existingRes.rows.length > 0);
+  const enabled = input.enabled ?? true;
+  const tags = input.tags ?? [];
+
+  await db.query(
+    `INSERT INTO cap_nodes (
+      id, kind, name, description, payload_json, preconditions, token_cost,
+      enabled, tags, source, is_customized, updated_at
+    ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9::jsonb, $10, $11, $12)
+    ON CONFLICT (id) DO UPDATE SET
+      kind = EXCLUDED.kind,
+      name = EXCLUDED.name,
+      description = EXCLUDED.description,
+      payload_json = EXCLUDED.payload_json,
+      preconditions = EXCLUDED.preconditions,
+      token_cost = EXCLUDED.token_cost,
+      enabled = EXCLUDED.enabled,
+      tags = EXCLUDED.tags,
+      source = EXCLUDED.source,
+      is_customized = EXCLUDED.is_customized,
+      updated_at = EXCLUDED.updated_at`,
+    [
+      input.id,
+      input.kind,
+      input.name,
+      input.description,
+      JSON.stringify(input.payload),
+      JSON.stringify(input.preconditions),
+      computedCost,
+      enabled,
+      JSON.stringify(tags),
+      source,
+      isCustomized,
+      now,
+    ],
+  );
+
+  const res = await db.query<Record<string, unknown>>(
+    `SELECT id, kind, name, description, payload_json, preconditions, token_cost,
+            enabled, tags, source, is_customized, updated_at
+     FROM cap_nodes WHERE id = $1`,
+    [input.id],
+  );
+  return mapCapabilityNodeRow(res.rows[0]);
+}
+
+export async function handleFactoryDeleteCapabilityNode(
+  db: PGlite,
+  id: string,
+): Promise<boolean> {
+  const res = await db.query<{ id: string }>(
+    `DELETE FROM cap_nodes WHERE id = $1 RETURNING id`,
+    [id],
+  );
+  return res.rows.length > 0;
+}
+
+export async function handleFactoryToggleCapabilityNode(
+  db: PGlite,
+  id: string,
+  enabled: boolean,
+): Promise<FactoryCapabilityNodeRecord | null> {
+  const now = Date.now();
+  const res = await db.query<Record<string, unknown>>(
+    `UPDATE cap_nodes
+     SET enabled = $2,
+         is_customized = CASE WHEN source = 'builtin' THEN TRUE ELSE is_customized END,
+         updated_at = $3
+     WHERE id = $1
+     RETURNING id, kind, name, description, payload_json, preconditions, token_cost,
+               enabled, tags, source, is_customized, updated_at`,
+    [id, enabled, now],
+  );
+  return res.rows[0] ? mapCapabilityNodeRow(res.rows[0]) : null;
+}
+
+export async function handleFactoryUpsertCapabilityEdge(
+  db: PGlite,
+  edge: FactoryCapabilityEdgeRecord,
+): Promise<FactoryCapabilityEdgeRecord> {
+  await db.query(
+    `INSERT INTO cap_edges (source_id, target_id, relation, weight)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (source_id, target_id, relation) DO UPDATE SET
+       weight = EXCLUDED.weight`,
+    [edge.sourceId, edge.targetId, edge.relation, edge.weight],
+  );
+  return edge;
+}
+
+export async function handleFactoryDeleteCapabilityEdge(
+  db: PGlite,
+  sourceId: string,
+  targetId: string,
+  relation: FactoryCapabilityRelation,
+): Promise<boolean> {
+  const res = await db.query<{ source_id: string }>(
+    `DELETE FROM cap_edges
+     WHERE source_id = $1 AND target_id = $2 AND relation = $3
+     RETURNING source_id`,
+    [sourceId, targetId, relation],
+  );
+  return res.rows.length > 0;
 }

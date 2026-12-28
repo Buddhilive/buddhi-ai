@@ -3,7 +3,12 @@ import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID } from '@an
 import type {
   FactoryAstIndexResult,
   FactoryAstSearchHit,
+  FactoryCapabilityEdgeRecord,
+  FactoryCapabilityGraphSnapshot,
   FactoryCapabilityHydrationResult,
+  FactoryCapabilityNodeRecord,
+  FactoryCapabilityNodeUpsertInput,
+  FactoryCapabilityRelation,
   FactoryCapabilitySeedEdge,
   FactoryCapabilitySeedNode,
   FactoryCapabilitySeedResult,
@@ -180,6 +185,72 @@ export class FactoryHarnessService {
       id: 0,
       type: 'factorySeedCapabilities',
       payload: options,
+    });
+  }
+
+  async listCapabilities(): Promise<FactoryCapabilityGraphSnapshot> {
+    return this.executeWorkerRpc<FactoryCapabilityGraphSnapshot>({
+      id: 0,
+      type: 'factoryListCapabilities',
+    });
+  }
+
+  async upsertCapabilityNode(
+    node: FactoryCapabilityNodeUpsertInput,
+  ): Promise<FactoryCapabilityNodeRecord> {
+    return this.executeWorkerRpc<FactoryCapabilityNodeRecord>({
+      id: 0,
+      type: 'factoryUpsertCapabilityNode',
+      payload: { node },
+    });
+  }
+
+  async deleteCapabilityNode(id: string): Promise<boolean> {
+    return this.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryDeleteCapabilityNode',
+      payload: { id },
+    });
+  }
+
+  async toggleCapabilityNode(
+    id: string,
+    enabled: boolean,
+  ): Promise<FactoryCapabilityNodeRecord | null> {
+    return this.executeWorkerRpc<FactoryCapabilityNodeRecord | null>({
+      id: 0,
+      type: 'factoryToggleCapabilityNode',
+      payload: { id, enabled },
+    });
+  }
+
+  async upsertCapabilityEdge(
+    edge: FactoryCapabilityEdgeRecord,
+  ): Promise<FactoryCapabilityEdgeRecord> {
+    return this.executeWorkerRpc<FactoryCapabilityEdgeRecord>({
+      id: 0,
+      type: 'factoryUpsertCapabilityEdge',
+      payload: { edge },
+    });
+  }
+
+  async deleteCapabilityEdge(
+    sourceId: string,
+    targetId: string,
+    relation: FactoryCapabilityRelation,
+  ): Promise<boolean> {
+    return this.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryDeleteCapabilityEdge',
+      payload: { sourceId, targetId, relation },
+    });
+  }
+
+  async resetBuiltinCapabilities(nodeId?: string): Promise<FactoryCapabilitySeedResult> {
+    return this.executeWorkerRpc<FactoryCapabilitySeedResult>({
+      id: 0,
+      type: 'factoryResetBuiltinCapabilities',
+      payload: nodeId ? { nodeId } : undefined,
     });
   }
 

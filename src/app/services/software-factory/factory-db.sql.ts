@@ -104,11 +104,22 @@ CREATE TABLE IF NOT EXISTS cap_nodes (
   payload_json    JSONB NOT NULL,
   preconditions   JSONB NOT NULL DEFAULT '[]'::jsonb,
   token_cost      INTEGER NOT NULL DEFAULT 100,
+  enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+  tags            JSONB NOT NULL DEFAULT '[]'::jsonb,
+  source          TEXT NOT NULL DEFAULT 'builtin',
+  is_customized   BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at      BIGINT NOT NULL DEFAULT 0,
   embedding       vector(768),
   fts             tsvector GENERATED ALWAYS AS (
     to_tsvector('english', coalesce(name, '') || ' ' || coalesce(description, ''))
   ) STORED
 );
+
+ALTER TABLE cap_nodes ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE cap_nodes ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE cap_nodes ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'builtin';
+ALTER TABLE cap_nodes ADD COLUMN IF NOT EXISTS is_customized BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE cap_nodes ADD COLUMN IF NOT EXISTS updated_at BIGINT NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_cap_nodes_fts
   ON cap_nodes USING gin (fts);

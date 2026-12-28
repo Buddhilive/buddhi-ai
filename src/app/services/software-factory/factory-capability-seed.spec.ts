@@ -64,28 +64,26 @@ describe('Phase 2: Procedural Capability Graph Seeding & Hydration', () => {
     expect(Number(rowCheck.rows[0].min_cost)).toBeGreaterThan(0);
   });
 
-  it('soft-attaches eligible APPLIES_TO rules for TypeScript coding while pruning Python/offline/other-phase nodes', async () => {
+  it('soft-attaches eligible APPLIES_TO rules for Next.js TypeScript coding and prunes disabled/other-phase nodes', async () => {
     await seedFactoryCapabilities(db, wasm);
 
     const hydrated = await handleFactoryHydrateCapabilities(db, wasm, {
-      query: 'write typescript strict module file',
+      query: 'write_file nextjs app router typescript strict',
       context: {
         phase: 'coding',
         role: 'engineer',
         language: 'typescript',
-        compute_mode: 'offline',
+        compute_mode: 'webcontainer',
         flags: [],
       },
-      tokenBudget: 800,
+      tokenBudget: 1200,
     });
 
     const selectedIds = hydrated.nodes.map((n) => n.id);
     expect(selectedIds).toContain('tool:write_file');
     expect(selectedIds).toContain('rule:ts-strict-types');
-    expect(selectedIds).not.toContain('rule:python-pyodide-safe');
-    expect(selectedIds).not.toContain('tool:run_sandbox_cmd');
     expect(selectedIds).not.toContain('skill:prd-contract-writer');
-    expect(hydrated.totalTokens).toBeLessThanOrEqual(800);
+    expect(hydrated.totalTokens).toBeLessThanOrEqual(1200);
   });
 
   it('stays strictly <= 800 tokens across 55+ seeded tools, skills, and rules', async () => {

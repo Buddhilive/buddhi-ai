@@ -540,15 +540,36 @@ export function formatCapabilitiesForPrompt(
   if (nodes.length === 0) return '';
   return nodes
     .map((node) => {
-      const payloadText =
-        typeof node.payload['playbook'] === 'string'
-          ? node.payload['playbook']
-          : typeof node.payload['rule'] === 'string'
-            ? node.payload['rule']
-            : JSON.stringify(node.payload);
-      return `[${node.kind.toUpperCase()}:${node.name}] ${node.description}\n${payloadText}`;
+      const parts: string[] = [];
+      if (typeof node.payload['playbook'] === 'string') {
+        parts.push(node.payload['playbook']);
+      } else if (typeof node.payload['rule'] === 'string') {
+        parts.push(node.payload['rule']);
+      } else {
+        parts.push(JSON.stringify(node.payload));
+      }
+      if (typeof node.payload['starter_snippet'] === 'string' && node.payload['starter_snippet'].trim()) {
+        parts.push(`Starter snippet:\n${node.payload['starter_snippet'].trim()}`);
+      }
+      if (typeof node.payload['verify_check'] === 'string' && node.payload['verify_check'].trim()) {
+        parts.push(`Verification check: ${node.payload['verify_check'].trim()}`);
+      }
+      return `[${node.kind.toUpperCase()}:${node.name}] ${node.description}\n${parts.join('\n')}`;
     })
     .join('\n\n');
+}
+
+export function extractVerifyChecksFromCapabilities(
+  nodes: readonly FactoryCapabilityHydratedNode[],
+): readonly string[] {
+  const checks = new Set<string>();
+  for (const node of nodes) {
+    const raw = node.payload['verify_check'];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      checks.add(raw.trim());
+    }
+  }
+  return [...checks];
 }
 
 export function formatEpisodicNotesForPrompt(notes: readonly FactoryEpisodicNote[]): string {

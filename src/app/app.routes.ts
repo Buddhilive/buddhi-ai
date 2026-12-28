@@ -84,6 +84,14 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'factory/capabilities',
+        title: 'Capability Graph | BuddhiAI',
+        loadComponent: () =>
+          import('./features/software-factory/capabilities/factory-capabilities-page.component').then(
+            (m) => m.FactoryCapabilitiesPageComponent,
+          ),
+      },
+      {
         path: 'lab',
         redirectTo: 'chat',
         pathMatch: 'full',

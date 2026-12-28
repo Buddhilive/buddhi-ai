@@ -44,8 +44,9 @@ import {
   type FactoryQaReportArtifact,
   type FactoryRole,
   type FactoryTurnTelemetry,
+  type SandboxHealthSummary,
 } from '../../services/software-factory/factory.types';
-import { SandboxBridgeService } from '../../services/software-factory/sandbox-bridge.service';
+import { WebContainerService } from '../../services/webcontainer/webcontainer.service';
 import { LkToastService } from '../../services/toast.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
 import type { FactoryStationId } from './components/factory-pixel-art';
@@ -192,7 +193,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
             [files]="files()"
             [packResult]="isThisActiveProject() ? orchestrator.lastPackResult() : null"
             [telemetry]="effectiveTelemetry()"
-            [sandboxHealth]="sandboxBridge.health()"
+            [sandboxHealth]="webcontainerHealth()"
             [isCheckingSandbox]="isCheckingSandbox()"
             (refreshSandbox)="refreshSandboxHealth(true)"
           />
@@ -204,7 +205,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [activeRole]="isThisActiveProject() ? orchestrator.activeRole() : null"
               [isRunning]="isActiveProjectRunning()"
               [currentFilePath]="isThisActiveProject() ? orchestrator.currentFilePath() : null"
-              [sandboxReady]="sandboxBridge.isSandboxReady()"
+              [sandboxReady]="true"
               [pauseReason]="effectivePauseReason()"
               [selectedRole]="selectedRole()"
               (agentSelected)="onAgentSelected($event)"
@@ -281,7 +282,19 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   private readonly persistence = inject(FactoryPersistenceService);
   private readonly toast = inject(LkToastService);
   protected readonly orchestrator = inject(FactoryOrchestratorService);
-  protected readonly sandboxBridge = inject(SandboxBridgeService);
+  protected readonly webcontainer = inject(WebContainerService);
+
+  protected readonly webcontainerHealth = computed<SandboxHealthSummary>(() => ({
+    status: this.webcontainer.status() === 'error' ? 'disconnected' : 'ready',
+    bridgeUrl: 'browser://rust-wasm-webcontainer',
+    dockerConnected: false,
+    services: [],
+    opensandboxReady: this.webcontainer.status() !== 'error',
+    crawl4aiReady: false,
+    searxngReady: false,
+    checkedAt: Date.now(),
+    error: this.webcontainer.lastError() ?? undefined,
+  }));
 
   protected readonly ArrowLeftIcon = LucideArrowLeft;
   protected readonly PanelCloseIcon = LucidePanelRightClose;
@@ -548,10 +561,12 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     }
   }
 
-  protected async refreshSandboxHealth(force: boolean): Promise<void> {
+  protected async refreshSandboxHealth(_force: boolean): Promise<void> {
+    const proj = this.project();
+    if (!proj) return;
     this.isCheckingSandbox.set(true);
     try {
-      await this.sandboxBridge.checkHealth({ force });
+      await this.webcontainer.boot(proj.id);
     } finally {
       this.isCheckingSandbox.set(false);
     }

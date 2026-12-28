@@ -4,6 +4,7 @@ import {
   LucideArrowRight,
   LucideFactory,
   LucideFlaskConical,
+  LucideNetwork,
   LucidePlus,
   LucideSearch,
   LucideTrash2,
@@ -93,12 +94,16 @@ const PAGE_SIZE = 9;
               <span>Software Factory</span>
             </h1>
             <p class="text-sm text-muted-foreground">
-              Isolated multi-agent software builds powered by local WebGPU inference, dedicated
-              PGlite storage, and optional OpenSandbox verification.
+              Browser-only Next.js 16.x multi-agent builds powered by local WebGPU inference,
+              dedicated PGlite storage, and the Rust WASM WebContainer.
             </p>
           </div>
 
           <div class="flex shrink-0 items-center gap-2">
+            <a lkButton variant="outline" routerLink="/app/factory/capabilities" class="gap-2">
+              <lk-icon [icon]="CapabilitiesIcon" size="sm" />
+              <span>Capabilities</span>
+            </a>
             <a lkButton variant="outline" routerLink="/app/factory/benchmark" class="gap-2">
               <lk-icon [icon]="BenchmarkIcon" size="sm" />
               <span>Benchmarks</span>
@@ -295,6 +300,7 @@ export class FactoryProjectsPageComponent implements OnInit {
   protected readonly deleteTarget = signal<FactoryProject | null>(null);
 
   protected readonly FactoryIcon = LucideFactory;
+  protected readonly CapabilitiesIcon = LucideNetwork;
   protected readonly BenchmarkIcon = LucideFlaskConical;
   protected readonly PlusIcon = LucidePlus;
   protected readonly SearchIcon = LucideSearch;

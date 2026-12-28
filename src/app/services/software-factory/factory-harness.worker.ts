@@ -3,12 +3,14 @@
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { indexProjectFilesAst } from './factory-ast-indexer';
-import { seedFactoryCapabilities } from './factory-capability-seed';
+import { resetBuiltinCapabilities, seedFactoryCapabilities } from './factory-capability-seed';
 import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
   handleFactoryDeleteBenchmarkRun,
+  handleFactoryDeleteCapabilityEdge,
+  handleFactoryDeleteCapabilityNode,
   handleFactoryDeleteDocs,
   handleFactoryDeleteFile,
   handleFactoryDeleteProject,
@@ -20,6 +22,7 @@ import {
   handleFactoryListArtifacts,
   handleFactoryListBenchmarkResults,
   handleFactoryListBenchmarkRuns,
+  handleFactoryListCapabilities,
   handleFactoryListCheckpoints,
   handleFactoryListDocs,
   handleFactoryListEpisodicNotes,
@@ -31,11 +34,14 @@ import {
   handleFactorySearchAstHybrid,
   handleFactorySearchDocsHybrid,
   handleFactorySearchEpisodicNotes,
+  handleFactoryToggleCapabilityNode,
   handleFactoryTouchEpisodicNotes,
   handleFactoryUpsertArtifact,
   handleFactoryUpsertBenchmarkResult,
   handleFactoryUpsertBenchmarkRun,
+  handleFactoryUpsertCapabilityEdge,
   handleFactoryUpsertCapabilityEmbeddings,
+  handleFactoryUpsertCapabilityNode,
   handleFactoryUpsertDocs,
   handleFactoryUpsertEpisodicNote,
   handleFactoryUpsertFile,
@@ -132,6 +138,29 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
     case 'factorySeedCapabilities': {
       const wasm = await ensureFactoryWasm();
       return seedFactoryCapabilities(db, wasm, req.payload);
+    }
+    case 'factoryListCapabilities':
+      return handleFactoryListCapabilities(db);
+    case 'factoryUpsertCapabilityNode': {
+      const wasm = await ensureFactoryWasm().catch(() => null);
+      return handleFactoryUpsertCapabilityNode(db, wasm, req.payload.node);
+    }
+    case 'factoryDeleteCapabilityNode':
+      return handleFactoryDeleteCapabilityNode(db, req.payload.id);
+    case 'factoryToggleCapabilityNode':
+      return handleFactoryToggleCapabilityNode(db, req.payload.id, req.payload.enabled);
+    case 'factoryUpsertCapabilityEdge':
+      return handleFactoryUpsertCapabilityEdge(db, req.payload.edge);
+    case 'factoryDeleteCapabilityEdge':
+      return handleFactoryDeleteCapabilityEdge(
+        db,
+        req.payload.sourceId,
+        req.payload.targetId,
+        req.payload.relation,
+      );
+    case 'factoryResetBuiltinCapabilities': {
+      const wasm = await ensureFactoryWasm().catch(() => null);
+      return resetBuiltinCapabilities(db, wasm, req.payload?.nodeId);
     }
     case 'factoryUpsertCapabilityEmbeddings':
       return handleFactoryUpsertCapabilityEmbeddings(db, req.payload.embeddings);

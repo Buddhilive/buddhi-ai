@@ -14,6 +14,7 @@ import {
 import { LkIcon } from '../../components/ui/icon/icon';
 import { LkInput } from '../../components/ui/input';
 import { LkLabel } from '../../components/ui/label';
+import { createStarterFileRecords } from '../../services/software-factory/factory-nextjs-starter';
 import { FactoryPersistenceService } from '../../services/software-factory/factory-persistence.service';
 import {
   FACTORY_DEFAULT_MODEL_ID,
@@ -148,17 +149,10 @@ const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
               </div>
 
               <div class="space-y-1.5">
-                <label lkLabel for="factory-compute-select">Compute Mode</label>
-                <select
-                  id="factory-compute-select"
-                  class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                  [value]="computeMode()"
-                  (change)="computeMode.set($any($event.target).value)"
-                >
-                  <option value="auto">Auto (Sandbox if reachable, else Offline)</option>
-                  <option value="offline">Offline Browser Only</option>
-                  <option value="sandbox">Local Sandbox (buddhi-ai-sandbox)</option>
-                </select>
+                <span lkLabel>Runtime Stack</span>
+                <div class="flex h-9 items-center rounded-md border border-input bg-muted/40 px-3 text-xs font-medium text-muted-foreground">
+                  Next.js 16.x App Router · Browser Rust WASM WebContainer
+                </div>
               </div>
             </div>
 
@@ -238,7 +232,11 @@ export class FactoryNewProjectPageComponent {
 
     try {
       await this.persistence.upsertProject(project);
-      this.toast.success(`Created "${project.title}".`);
+      const starterFiles = createStarterFileRecords(project.id, project.title, now);
+      for (const file of starterFiles) {
+        await this.persistence.upsertFile(file);
+      }
+      this.toast.success(`Created "${project.title}" with Next.js 16.x starter.`);
       await this.router.navigate(['/app/factory/project', project.id], {
         queryParams: autoStart ? { autostart: '1' } : undefined,
       });
