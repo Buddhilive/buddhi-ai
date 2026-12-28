@@ -1,6 +1,6 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
-import { LucideArrowLeft, LucideFactory } from '@lucide/angular';
+import { LucideAlertTriangle, LucideArrowLeft, LucideFactory, LucidePlay } from '@lucide/angular';
 import { nanoid } from 'nanoid';
 import { LkButton } from '../../components/ui/button';
 import {
@@ -23,6 +23,8 @@ import {
 } from '../../services/software-factory/factory.types';
 import { LkToastService } from '../../services/toast.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
+
+const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
 
 @Component({
   selector: 'app-factory-new-project-page',
@@ -55,15 +57,15 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
           </a>
         </div>
 
-        <form lkCard (submit)="onSubmit($event)">
+        <form lkCard (submit)="onSubmit($event, true)">
           <div lkCardHeader>
             <div class="flex items-center gap-2">
               <lk-icon [icon]="FactoryIcon" class="size-5 text-primary" />
               <h1 lkCardTitle class="text-xl">Create Software Factory Project</h1>
             </div>
             <p lkCardDescription>
-              Saved in an isolated PGlite database (<code>idb://buddhi-factory</code>). Default
-              target model is <code>{{ defaultModelId }}</code>.
+              Saved in an isolated PGlite database (<code>idb://buddhi-factory</code>). Runs with a
+              strict 8K WebGPU context ceiling (<code>≤ 5,600</code> active input tokens).
             </p>
           </div>
 
@@ -92,6 +94,43 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
                 (input)="brief.set($any($event.target).value)"
                 required
               ></textarea>
+            </div>
+
+            <div class="space-y-1.5">
+              <label lkLabel for="factory-model-select">Target Local Model (LiteRT-LM WebGPU)</label>
+              <select
+                id="factory-model-select"
+                class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                [value]="modelId()"
+                (change)="modelId.set($any($event.target).value)"
+              >
+                <option
+                  value="litert-gemma-4-e4b-it"
+                  [selected]="modelId() === defaultModelId"
+                >
+                  Gemma 4 E4B Instruct (Recommended — Quick &amp; Standard)
+                </option>
+                <option
+                  value="litert-gemma-4-e2b-it"
+                  [selected]="modelId() === e2bModelId"
+                >
+                  Gemma 4 E2B Instruct (Lighter 2B — Quick / helper tasks)
+                </option>
+              </select>
+
+              @if (isE2bSelected()) {
+                <div
+                  role="note"
+                  class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                >
+                  <lk-icon [icon]="AlertIcon" size="xs" class="mt-0.5 shrink-0" />
+                  <span>
+                    Gemma 4 E2B is recommended only for <strong>Quick (3–6 file)</strong> builds or
+                    low-VRAM devices. Use <strong>Gemma 4 E4B</strong> for multi-file Standard DAGs
+                    and Depth-1 RLM inspection.
+                  </span>
+                </div>
+              }
             </div>
 
             <div class="grid gap-4 sm:grid-cols-2">
@@ -128,10 +167,20 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
             }
           </div>
 
-          <div lkCardFooter class="flex items-center justify-end gap-2">
-            <a lkButton routerLink="/app/factory" variant="outline">Cancel</a>
-            <button lkButton type="submit" [disabled]="isSaving()">
-              {{ isSaving() ? 'Creating…' : 'Create Project' }}
+          <div lkCardFooter class="flex flex-wrap items-center justify-end gap-2">
+            <a lkButton routerLink="/app/factory" variant="ghost">Cancel</a>
+            <button
+              lkButton
+              type="button"
+              variant="outline"
+              [disabled]="isSaving()"
+              (click)="onSubmit($event, false)"
+            >
+              Create Only
+            </button>
+            <button lkButton type="submit" class="gap-1.5" [disabled]="isSaving()">
+              <lk-icon [icon]="PlayIcon" size="xs" />
+              <span>{{ isSaving() ? 'Creating…' : 'Create & Start Build' }}</span>
             </button>
           </div>
         </form>
@@ -144,18 +193,24 @@ export class FactoryNewProjectPageComponent {
   private readonly router = inject(Router);
   private readonly toast = inject(LkToastService);
 
+  protected readonly AlertIcon = LucideAlertTriangle;
   protected readonly FactoryIcon = LucideFactory;
   protected readonly ArrowLeftIcon = LucideArrowLeft;
+  protected readonly PlayIcon = LucidePlay;
   protected readonly defaultModelId = FACTORY_DEFAULT_MODEL_ID;
+  protected readonly e2bModelId = FACTORY_E2B_MODEL_ID;
 
   protected readonly title = signal('');
   protected readonly brief = signal('');
+  protected readonly modelId = signal<string>(FACTORY_DEFAULT_MODEL_ID);
   protected readonly preset = signal<FactoryPreset>('quick');
   protected readonly computeMode = signal<FactoryComputeMode>('auto');
   protected readonly isSaving = signal(false);
   protected readonly error = signal<string | null>(null);
 
-  protected async onSubmit(event: Event): Promise<void> {
+  protected readonly isE2bSelected = computed(() => this.modelId() === FACTORY_E2B_MODEL_ID);
+
+  protected async onSubmit(event: Event, autoStart: boolean): Promise<void> {
     event.preventDefault();
     const cleanTitle = this.title().trim();
     const cleanBrief = this.brief().trim();
@@ -173,7 +228,7 @@ export class FactoryNewProjectPageComponent {
       title: cleanTitle,
       brief: cleanBrief,
       preset: this.preset(),
-      modelId: FACTORY_DEFAULT_MODEL_ID,
+      modelId: this.modelId(),
       computeMode: this.computeMode(),
       status: 'idle',
       currentPhase: 'idle',
@@ -184,7 +239,9 @@ export class FactoryNewProjectPageComponent {
     try {
       await this.persistence.upsertProject(project);
       this.toast.success(`Created "${project.title}".`);
-      await this.router.navigate(['/app/factory/project', project.id]);
+      await this.router.navigate(['/app/factory/project', project.id], {
+        queryParams: autoStart ? { autostart: '1' } : undefined,
+      });
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to create project.');
     } finally {

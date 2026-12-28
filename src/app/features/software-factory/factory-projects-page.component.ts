@@ -36,6 +36,7 @@ import {
   LkPaginationNext,
   LkPaginationPrevious,
 } from '../../components/ui/pagination';
+import { FactoryOrchestratorService } from '../../services/software-factory/factory-orchestrator.service';
 import { FactoryPersistenceService } from '../../services/software-factory/factory-persistence.service';
 import {
   FACTORY_PHASE_LABELS,
@@ -158,9 +159,17 @@ const PAGE_SIZE = 9;
               >
                 <div lkCardHeader class="gap-2">
                   <div class="flex items-center justify-between gap-2">
-                    <span lkBadge [variant]="statusVariant(project.status)" class="text-[11px]">
-                      {{ statusLabel(project.status) }}
-                    </span>
+                    <div class="flex items-center gap-1.5">
+                      <span lkBadge [variant]="statusVariant(project.status)" class="gap-1.5 text-[11px]">
+                        @if (isProjectRunning(project.id)) {
+                          <span class="size-1.5 animate-pulse rounded-full bg-emerald-400"></span>
+                        }
+                        <span>{{ statusLabel(project.status) }}</span>
+                      </span>
+                      <span lkBadge variant="outline" class="text-[10px]">
+                        {{ shortModelLabel(project.modelId) }}
+                      </span>
+                    </div>
                     <button
                       lkButton
                       type="button"
@@ -184,7 +193,9 @@ const PAGE_SIZE = 9;
                 <div lkCardContent class="space-y-3">
                   <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span class="min-w-0 truncate">Phase: {{ phaseLabel(project.currentPhase) }}</span>
-                    <span class="shrink-0 capitalize">{{ project.preset }}</span>
+                    <span class="shrink-0 capitalize">
+                      {{ project.preset }} · {{ project.computeMode }}
+                    </span>
                   </div>
                   <div class="flex items-center justify-between gap-2 border-t border-border pt-3">
                     <span class="min-w-0 truncate text-[11px] text-muted-foreground">
@@ -264,6 +275,7 @@ const PAGE_SIZE = 9;
 })
 export class FactoryProjectsPageComponent implements OnInit {
   private readonly persistence = inject(FactoryPersistenceService);
+  private readonly orchestrator = inject(FactoryOrchestratorService);
   private readonly router = inject(Router);
   private readonly toast = inject(LkToastService);
 
@@ -329,6 +341,16 @@ export class FactoryProjectsPageComponent implements OnInit {
 
   protected phaseLabel(phase: FactoryProject['currentPhase']): string {
     return FACTORY_PHASE_LABELS[phase] ?? phase;
+  }
+
+  protected isProjectRunning(projectId: string): boolean {
+    return this.orchestrator.isRunning() && this.orchestrator.activeProject()?.id === projectId;
+  }
+
+  protected shortModelLabel(modelId: string): string {
+    if (modelId.includes('e4b')) return 'Gemma 4 E4B';
+    if (modelId.includes('e2b')) return 'Gemma 4 E2B';
+    return modelId;
   }
 
   protected statusLabel(status: FactoryProjectStatus): string {
