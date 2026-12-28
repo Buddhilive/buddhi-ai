@@ -1,7 +1,7 @@
 import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID, signal } from '@angular/core';
 import { Subject } from 'rxjs';
-import type { Engine, JsonValue, Schema, ToolWithImplementation } from '@litert-lm/core';
+import type { Conversation, Engine, JsonValue, Schema, ToolWithImplementation } from '@litert-lm/core';
 import { MODEL_CACHE_NAME, MODEL_CATALOG } from '../model-catalog';
 import { buildLiteRtAdapterConfig, trimConversationHistory } from '../ai-persona';
 import type { ManagedModelDefinition } from '../model-management.types';
@@ -11,16 +11,18 @@ import type {
   EngineErrorEvent,
   EngineLifecycleStatus,
   EngineStreamOptions,
+  EngineTurnTelemetry,
   ModelInferenceEngine,
   OpenAiChatCompletionChunk,
   OpenAiChatCompletionRequest,
   OpenAiChatCompletionResponse,
   OpenAiChatMessage,
 } from './ai-engine.types';
-import type {
-  LiteRtWorkerInitPayload,
-  LiteRtWorkerRequest,
-  LiteRtWorkerResponse,
+import {
+  LITERT_DEFAULT_MAX_NUM_TOKENS,
+  type LiteRtWorkerInitPayload,
+  type LiteRtWorkerRequest,
+  type LiteRtWorkerResponse,
 } from './litert-lm.worker';
 import {
   extractTextFromContent,
@@ -74,6 +76,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   private readonly pendingRpcs = new Map<number, PendingRpc>();
 
   private mainThreadEngine: Engine | null = null;
+  private mainThreadPrefixKey: string | null = null;
+  private mainThreadPrefixConversation: Conversation | null = null;
 
   readonly chat = {
     completion: (
@@ -92,7 +96,11 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     });
   }
 
-  async initialize(modelId: string, signal?: AbortSignal): Promise<void> {
+  async initialize(
+    modelId: string,
+    signal?: AbortSignal,
+    options?: { readonly maxNumTokens?: number },
+  ): Promise<void> {
     if (!this.isBrowser) {
       throw this.reportError(
         modelId,
@@ -120,6 +128,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
       await this.releaseResources();
 
+      const maxNumTokens = options?.maxNumTokens ?? LITERT_DEFAULT_MAX_NUM_TOKENS;
       const worker = this.createWorker();
       if (worker) {
         this.worker = worker;
@@ -133,11 +142,12 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
           huggingfaceRepo: definition.huggingfaceRepo,
           enableVision: modalities.includes('image'),
           enableAudio: modalities.includes('audio'),
+          maxNumTokens,
         };
         await this.sendWorkerRpc({ id: 0, type: 'init', payload: initPayload }, signal);
       } else {
         this.usingWorker.set(false);
-        await this.initializeMainThread(definition, signal);
+        await this.initializeMainThread(definition, signal, maxNumTokens);
       }
 
       this.activeModelId.set(modelId);
@@ -159,6 +169,14 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     }
   }
 
+  async flushConversation(signal?: AbortSignal): Promise<void> {
+    if (this.worker) {
+      await this.sendWorkerRpc({ id: 0, type: 'flushConversation' }, signal);
+      return;
+    }
+    await this.clearMainThreadPrefixCache();
+  }
+
   async destroy(): Promise<void> {
     await this.releaseResources();
     this.activeModelId.set(null);
@@ -174,7 +192,17 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         ...request,
         reasoning: request.reasoning ?? { enabled: false },
         litertConfig: {
+          ...(request.litertConfig?.systemInstruction
+            ? { systemInstruction: request.litertConfig.systemInstruction }
+            : {}),
+          ...(request.litertConfig?.fewShotTurns
+            ? { fewShotTurns: request.litertConfig.fewShotTurns }
+            : {}),
+          ...(request.litertConfig?.prefixCacheKey
+            ? { prefixCacheKey: request.litertConfig.prefixCacheKey }
+            : {}),
           samplerParams: {
+            ...(request.litertConfig?.samplerParams ?? {}),
             ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
             ...(request.top_p !== undefined ? { p: request.top_p } : {}),
           },
@@ -184,7 +212,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
     const currentVersion = this.settings.aiSettingsVersion();
     if (this.appliedSettingsVersion !== currentVersion && this.worker) {
-      await this.sendWorkerRpc({ id: 0, type: 'resetConversation' }, signal).catch(() => {});
+      await this.sendWorkerRpc({ id: 0, type: 'flushConversation' }, signal).catch(() => {});
       this.appliedSettingsVersion = currentVersion;
     }
 
@@ -370,6 +398,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       filterChannelContentFromKvCache: true,
     };
 
+    const prefixCacheKey = request.litertConfig?.prefixCacheKey?.trim();
+    let prefixCacheHit = false;
     const conversation = hasTools
       ? await (async () => {
           const { AutoToolChat } = await import('@litert-lm/core');
@@ -387,7 +417,33 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
             recurringToolCallLimit: request.maxToolCalls ?? 2,
           });
         })()
-      : await this.mainThreadEngine.createConversation(baseConfig);
+      : await (async () => {
+          if (!prefixCacheKey) {
+            return this.mainThreadEngine!.createConversation(baseConfig);
+          }
+          if (this.mainThreadPrefixKey === prefixCacheKey && this.mainThreadPrefixConversation) {
+            try {
+              const cloned = await this.mainThreadPrefixConversation.clone();
+              prefixCacheHit = true;
+              return cloned;
+            } catch {
+              await this.clearMainThreadPrefixCache();
+            }
+          }
+          await this.clearMainThreadPrefixCache();
+          const baseConv = await this.mainThreadEngine!.createConversation({
+            ...baseConfig,
+            prefillPrefaceOnInit: true,
+          });
+          try {
+            const cloned = await baseConv.clone();
+            this.mainThreadPrefixKey = prefixCacheKey;
+            this.mainThreadPrefixConversation = baseConv;
+            return cloned;
+          } catch {
+            return baseConv;
+          }
+        })();
 
     const lastMessage = nonSystem[nonSystem.length - 1];
     const contentParts = lastMessage
@@ -397,6 +453,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
     try {
       if (typeof conversation.sendMessageStreaming === 'function' && options?.onChunk) {
+        const wallStartMs = performance.now();
+        let firstTokenMs: number | null = null;
         const stream = conversation.sendMessageStreaming({
           role: 'user',
           content: contentParts,
@@ -427,6 +485,10 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
                 : '';
             const contentDelta = typeof chunk.content === 'string' ? chunk.content : '';
 
+            if ((reasoningDelta || contentDelta) && firstTokenMs === null) {
+              firstTokenMs = performance.now();
+            }
+
             if (reasoningDelta) fullReasoning += reasoningDelta;
             if (contentDelta) fullContent += contentDelta;
 
@@ -455,9 +517,15 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
           options.signal?.removeEventListener('abort', onAbort);
         }
 
-        if (completionTokens === 0) {
-          completionTokens = await conversation.getTokenCount().catch(() => 0);
-        }
+        const wallEndMs = performance.now();
+        const telemetry = await this.collectMainThreadTelemetry(
+          conversation,
+          completionTokens,
+          wallStartMs,
+          firstTokenMs,
+          wallEndMs,
+          prefixCacheHit,
+        );
 
         return {
           id: completionId,
@@ -475,26 +543,40 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
               finish_reason: 'stop',
             },
           ],
-          ...(completionTokens > 0
-            ? {
-                usage: {
-                  prompt_tokens: 0,
-                  completion_tokens: completionTokens,
-                  total_tokens: completionTokens,
-                },
-              }
-            : {}),
+          usage: {
+            prompt_tokens: telemetry.inputTokens,
+            completion_tokens: telemetry.outputTokens,
+            total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+          },
+          telemetry,
         };
       }
 
+      const wallStartMs = performance.now();
       const reply = await conversation.sendMessage({
         role: 'user',
         content: contentParts,
       });
+      const wallEndMs = performance.now();
       const reasoning =
         enableThinking && typeof reply.channels?.['thought'] === 'string'
           ? reply.channels['thought']
           : '';
+      const metrics = reply.executor_stats?.metrics;
+      const fallbackOutputTokens =
+        metrics?.['decode_tokens'] ??
+        metrics?.['completion_tokens'] ??
+        metrics?.['plain_steps'] ??
+        metrics?.['total_tokens'] ??
+        0;
+      const telemetry = await this.collectMainThreadTelemetry(
+        conversation,
+        fallbackOutputTokens,
+        wallStartMs,
+        null,
+        wallEndMs,
+        prefixCacheHit,
+      );
       return {
         id: completionId,
         object: 'chat.completion',
@@ -511,6 +593,12 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
             finish_reason: 'stop',
           },
         ],
+        usage: {
+          prompt_tokens: telemetry.inputTokens,
+          completion_tokens: telemetry.outputTokens,
+          total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+        },
+        telemetry,
       };
     } finally {
       await conversation.delete().catch(() => {});
@@ -641,6 +729,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   private async initializeMainThread(
     definition: ManagedModelDefinition,
     signal?: AbortSignal,
+    maxNumTokens = LITERT_DEFAULT_MAX_NUM_TOKENS,
   ): Promise<void> {
     const { Backend, Engine } = await import('@litert-lm/core');
     if (signal?.aborted) {
@@ -663,7 +752,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         model: modelInput,
         ...(enableVision ? { visionBackend: Backend.GPU } : {}),
         ...(enableAudio ? { audioBackend: Backend.CPU } : {}),
-        mainExecutorSettings: { maxNumTokens: 8192 },
+        mainExecutorSettings: { maxNumTokens },
+        benchmarkEnabled: true,
       });
     } catch (multimodalErr) {
       if (!enableVision && !enableAudio) {
@@ -675,12 +765,95 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       );
       this.mainThreadEngine = await Engine.create({
         model: modelInput,
-        mainExecutorSettings: { maxNumTokens: 8192 },
+        mainExecutorSettings: { maxNumTokens },
+        benchmarkEnabled: true,
       });
     }
   }
 
+  private async clearMainThreadPrefixCache(): Promise<void> {
+    const prev = this.mainThreadPrefixConversation;
+    this.mainThreadPrefixKey = null;
+    this.mainThreadPrefixConversation = null;
+    if (prev) {
+      await prev.delete().catch(() => {});
+    }
+  }
+
+  private async collectMainThreadTelemetry(
+    conversation: Partial<Conversation>,
+    fallbackOutputTokens: number,
+    wallStartMs: number,
+    firstTokenMs: number | null,
+    wallEndMs: number,
+    prefixCacheHit: boolean,
+  ): Promise<EngineTurnTelemetry> {
+    const bench =
+      typeof conversation.getBenchmarkInfo === 'function'
+        ? await conversation.getBenchmarkInfo().catch(() => null)
+        : null;
+    const totalTokens =
+      typeof conversation.getTokenCount === 'function'
+        ? await conversation.getTokenCount().catch(() => 0)
+        : 0;
+
+    let outputTokens =
+      (bench && bench.lastDecodeTokenCount > 0 ? bench.lastDecodeTokenCount : 0) ||
+      fallbackOutputTokens;
+    const inputTokens =
+      bench && bench.lastPrefillTokenCount > 0
+        ? bench.lastPrefillTokenCount
+        : Math.max(0, totalTokens - outputTokens);
+    if (outputTokens === 0 && totalTokens > 0 && inputTokens === 0) {
+      outputTokens = totalTokens;
+    }
+
+    let prefillMs = 0;
+    if (bench && bench.lastPrefillTokenCount > 0 && bench.lastPrefillTokensPerSecond > 0) {
+      prefillMs = Math.round(
+        (bench.lastPrefillTokenCount / bench.lastPrefillTokensPerSecond) * 1000,
+      );
+    } else if (bench && bench.timeToFirstTokenInSecond > 0) {
+      prefillMs = Math.round(bench.timeToFirstTokenInSecond * 1000);
+    } else if (firstTokenMs !== null) {
+      prefillMs = Math.max(0, Math.round(firstTokenMs - wallStartMs));
+    }
+
+    let decodeMs = 0;
+    if (bench && bench.lastDecodeTokenCount > 0 && bench.lastDecodeTokensPerSecond > 0) {
+      decodeMs = Math.round((bench.lastDecodeTokenCount / bench.lastDecodeTokensPerSecond) * 1000);
+    } else if (firstTokenMs !== null) {
+      decodeMs = Math.max(0, Math.round(wallEndMs - firstTokenMs));
+    } else {
+      decodeMs = Math.max(0, Math.round(wallEndMs - wallStartMs - prefillMs));
+    }
+
+    const prefillTokPerSec =
+      bench && bench.lastPrefillTokensPerSecond > 0
+        ? Math.round(bench.lastPrefillTokensPerSecond * 100) / 100
+        : prefillMs > 0 && inputTokens > 0
+          ? Math.round((inputTokens / (prefillMs / 1000)) * 100) / 100
+          : 0;
+    const decodeTokPerSec =
+      bench && bench.lastDecodeTokensPerSecond > 0
+        ? Math.round(bench.lastDecodeTokensPerSecond * 100) / 100
+        : decodeMs > 0 && outputTokens > 0
+          ? Math.round((outputTokens / (decodeMs / 1000)) * 100) / 100
+          : 0;
+
+    return {
+      inputTokens,
+      outputTokens,
+      prefillMs,
+      decodeMs,
+      prefillTokPerSec,
+      decodeTokPerSec,
+      prefixCacheHit,
+    };
+  }
+
   private async releaseResources(): Promise<void> {
+    await this.clearMainThreadPrefixCache();
     for (const pending of this.pendingRpcs.values()) {
       pending.reject(new DOMException('LiteRT-LM engine destroyed.', 'AbortError'));
     }

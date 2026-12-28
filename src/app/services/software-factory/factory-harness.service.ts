@@ -4,6 +4,9 @@ import type {
   FactoryAstIndexResult,
   FactoryAstSearchHit,
   FactoryCapabilityHydrationResult,
+  FactoryCapabilitySeedEdge,
+  FactoryCapabilitySeedNode,
+  FactoryCapabilitySeedResult,
   FactoryDepthGateRequest,
   FactoryFileRecord,
   FactoryGateContext,
@@ -159,6 +162,28 @@ export class FactoryHarnessService {
       id: 0,
       type: 'factoryHydrateCapabilities',
       payload: params,
+    });
+  }
+
+  async seedCapabilities(options?: {
+    readonly force?: boolean;
+    readonly nodes?: readonly FactoryCapabilitySeedNode[];
+    readonly edges?: readonly FactoryCapabilitySeedEdge[];
+  }): Promise<FactoryCapabilitySeedResult> {
+    return this.executeWorkerRpc<FactoryCapabilitySeedResult>({
+      id: 0,
+      type: 'factorySeedCapabilities',
+      payload: options,
+    });
+  }
+
+  async upsertCapabilityEmbeddings(
+    embeddings: Readonly<Record<string, readonly number[]>>,
+  ): Promise<{ readonly updatedCount: number }> {
+    return this.executeWorkerRpc<{ readonly updatedCount: number }>({
+      id: 0,
+      type: 'factoryUpsertCapabilityEmbeddings',
+      payload: { embeddings },
     });
   }
 

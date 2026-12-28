@@ -148,8 +148,10 @@ pub fn gate_capabilities(req: CapabilityGateRequest) -> CapabilityGateResult {
         node_map.insert(node.id.clone(), node);
     }
 
-    // Build adjacency for 1-hop dependencies (REQUIRES / DEPENDS_ON) and symmetric conflicts
+    // Build adjacency for 1-hop dependencies (REQUIRES / DEPENDS_ON),
+    // incoming soft attachments (rule --APPLIES_TO--> target), and symmetric conflicts.
     let mut deps_map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut applies_to_map: HashMap<String, Vec<(String, f64)>> = HashMap::new();
     let mut conflicts_map: HashMap<String, HashSet<String>> = HashMap::new();
 
     for edge in req.edges {
@@ -170,7 +172,12 @@ pub fn gate_capabilities(req: CapabilityGateRequest) -> CapabilityGateResult {
                     .or_default()
                     .insert(edge.source_id);
             }
-            CapabilityRelation::AppliesTo => {}
+            CapabilityRelation::AppliesTo => {
+                applies_to_map
+                    .entry(edge.target_id)
+                    .or_default()
+                    .push((edge.source_id, edge.weight));
+            }
         }
     }
 
@@ -272,10 +279,57 @@ pub fn gate_capabilities(req: CapabilityGateRequest) -> CapabilityGateResult {
         selected_set.insert(cand.id.clone());
         selected_ids.push(cand.id.clone());
 
+        let mut newly_added_targets: Vec<String> = Vec::with_capacity(1 + needed_deps.len());
+        newly_added_targets.push(cand.id.clone());
+
         for dep_id in needed_deps {
             selected_set.insert(dep_id.clone());
             selected_ids.push(dep_id.clone());
-            hydrated_dependency_ids.push(dep_id);
+            hydrated_dependency_ids.push(dep_id.clone());
+            newly_added_targets.push(dep_id);
+        }
+
+        // Soft-attach incoming APPLIES_TO rules (rule -> tool/skill) without blocking parent
+        let mut soft_rules: Vec<(String, f64, f64)> = Vec::new();
+        for target_id in &newly_added_targets {
+            if let Some(incoming) = applies_to_map.get(target_id) {
+                for (rule_id, weight) in incoming {
+                    if let Some(rule_node) = node_map.get(rule_id) {
+                        soft_rules.push((rule_id.clone(), *weight, rule_node.rrf_score));
+                    }
+                }
+            }
+        }
+        soft_rules.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let mut seen_soft: HashSet<String> = HashSet::new();
+        for (rule_id, _, _) in soft_rules {
+            if !seen_soft.insert(rule_id.clone()) || selected_set.contains(&rule_id) {
+                continue;
+            }
+            if !eligible_ids.contains(&rule_id) {
+                continue;
+            }
+            if has_conflict(&rule_id, &selected_set, &conflicts_map) {
+                pruned_by_conflict.push(rule_id);
+                continue;
+            }
+            let Some(rule_node) = node_map.get(&rule_id) else {
+                continue;
+            };
+            if total_tokens + rule_node.token_cost > budget {
+                pruned_by_budget.push(rule_id);
+                continue;
+            }
+            total_tokens += rule_node.token_cost;
+            selected_set.insert(rule_id.clone());
+            selected_ids.push(rule_id.clone());
+            hydrated_dependency_ids.push(rule_id);
         }
     }
 
@@ -401,5 +455,94 @@ mod tests {
         assert_eq!(res.pruned_by_precondition, vec!["tool_prd_only"]);
         assert_eq!(res.pruned_by_conflict, vec!["tool_rewrite_all"]);
         assert_eq!(res.total_tokens, 300);
+    }
+
+    #[test]
+    fn soft_attaches_eligible_applies_to_rules_without_blocking_parent() {
+        let ctx = GateContext {
+            phase: "coding".into(),
+            role: "engineer".into(),
+            language: Some("typescript".into()),
+            compute_mode: "auto".into(),
+            flags: vec![],
+            extra: HashMap::new(),
+        };
+
+        let res = gate_capabilities(CapabilityGateRequest {
+            context: ctx,
+            token_budget: Some(320),
+            nodes: vec![
+                CapabilityNodeInput {
+                    id: "tool_write_file".into(),
+                    kind: "tool".into(),
+                    name: "write_file".into(),
+                    token_cost: 150,
+                    rrf_score: 0.95,
+                    preconditions: vec![],
+                },
+                CapabilityNodeInput {
+                    id: "rule_ts_strict".into(),
+                    kind: "rule".into(),
+                    name: "ts-strict".into(),
+                    token_cost: 120,
+                    rrf_score: 0.01,
+                    preconditions: vec![CapabilityPredicate {
+                        key: "language".into(),
+                        op: PredicateOp::Eq,
+                        value: json!("typescript"),
+                    }],
+                },
+                CapabilityNodeInput {
+                    id: "rule_python_typing".into(),
+                    kind: "rule".into(),
+                    name: "python-typing".into(),
+                    token_cost: 90,
+                    rrf_score: 0.01,
+                    preconditions: vec![CapabilityPredicate {
+                        key: "language".into(),
+                        op: PredicateOp::Eq,
+                        value: json!("python"),
+                    }],
+                },
+                CapabilityNodeInput {
+                    id: "rule_ts_oversized".into(),
+                    kind: "rule".into(),
+                    name: "ts-oversized".into(),
+                    token_cost: 200,
+                    rrf_score: 0.01,
+                    preconditions: vec![CapabilityPredicate {
+                        key: "language".into(),
+                        op: PredicateOp::Eq,
+                        value: json!("typescript"),
+                    }],
+                },
+            ],
+            edges: vec![
+                CapabilityEdgeInput {
+                    source_id: "rule_ts_strict".into(),
+                    target_id: "tool_write_file".into(),
+                    relation: CapabilityRelation::AppliesTo,
+                    weight: 1.0,
+                },
+                CapabilityEdgeInput {
+                    source_id: "rule_python_typing".into(),
+                    target_id: "tool_write_file".into(),
+                    relation: CapabilityRelation::AppliesTo,
+                    weight: 1.0,
+                },
+                CapabilityEdgeInput {
+                    source_id: "rule_ts_oversized".into(),
+                    target_id: "tool_write_file".into(),
+                    relation: CapabilityRelation::AppliesTo,
+                    weight: 0.5,
+                },
+            ],
+        });
+
+        assert_eq!(res.selected_ids, vec!["tool_write_file", "rule_ts_strict"]);
+        assert_eq!(res.hydrated_dependency_ids, vec!["rule_ts_strict"]);
+        assert_eq!(res.pruned_by_precondition, vec!["rule_python_typing"]);
+        assert_eq!(res.pruned_by_budget, vec!["rule_ts_oversized"]);
+        assert_eq!(res.total_tokens, 270);
     }
 }

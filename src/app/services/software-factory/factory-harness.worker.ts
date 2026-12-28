@@ -3,6 +3,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { indexProjectFilesAst } from './factory-ast-indexer';
+import { seedFactoryCapabilities } from './factory-capability-seed';
 import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
@@ -22,6 +23,7 @@ import {
   handleFactorySaveCheckpoint,
   handleFactorySearchAstHybrid,
   handleFactoryUpsertArtifact,
+  handleFactoryUpsertCapabilityEmbeddings,
   handleFactoryUpsertFile,
   handleFactoryUpsertProject,
 } from './factory-worker-handlers';
@@ -35,6 +37,8 @@ async function ensureDb(): Promise<PGlite> {
         extensions: { vector },
       });
       await db.exec(FACTORY_SCHEMA_SQL);
+      const wasm = await ensureFactoryWasm().catch(() => null);
+      await seedFactoryCapabilities(db, wasm);
       return db;
     })();
   }
@@ -111,6 +115,12 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
       const wasm = await ensureFactoryWasm();
       return handleFactoryHydrateCapabilities(db, wasm, req.payload);
     }
+    case 'factorySeedCapabilities': {
+      const wasm = await ensureFactoryWasm();
+      return seedFactoryCapabilities(db, wasm, req.payload);
+    }
+    case 'factoryUpsertCapabilityEmbeddings':
+      return handleFactoryUpsertCapabilityEmbeddings(db, req.payload.embeddings);
     case 'factoryExecuteRlmQuery': {
       const wasm = await ensureFactoryWasm();
       return handleFactoryExecuteRlmQuery(db, wasm, req.payload);

@@ -47,6 +47,8 @@ export interface LiteRtRequestConfig {
     readonly k?: number;
     readonly p?: number;
   };
+  /** Optional prefix cache key to reuse a prefilled [Role + Blueprint] KV prefix via Conversation.clone(). */
+  readonly prefixCacheKey?: string;
 }
 
 export interface EngineToolDefinition {
@@ -99,6 +101,16 @@ export interface OpenAiUsage {
   readonly total_tokens: number;
 }
 
+export interface EngineTurnTelemetry {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly prefillMs: number;
+  readonly decodeMs: number;
+  readonly prefillTokPerSec: number;
+  readonly decodeTokPerSec: number;
+  readonly prefixCacheHit?: boolean;
+}
+
 export interface OpenAiChatCompletionResponse {
   readonly id: string;
   readonly object: 'chat.completion';
@@ -106,6 +118,7 @@ export interface OpenAiChatCompletionResponse {
   readonly model: string;
   readonly choices: readonly OpenAiChatCompletionChoice[];
   readonly usage?: OpenAiUsage;
+  readonly telemetry?: EngineTurnTelemetry;
 }
 
 export interface OpenAiChatCompletionChunk {

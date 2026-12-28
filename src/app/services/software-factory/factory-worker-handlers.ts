@@ -765,3 +765,33 @@ export async function handleFactoryExecuteRlmQuery(
     reason: null,
   };
 }
+
+/**
+ * Lazily backfills 768-dim pgvector embeddings onto existing `cap_nodes` rows.
+ */
+export async function handleFactoryUpsertCapabilityEmbeddings(
+  db: PGlite,
+  embeddings: Readonly<Record<string, readonly number[]>>,
+): Promise<{ readonly updatedCount: number }> {
+  const entries = Object.entries(embeddings).filter(
+    ([, vec]) => Array.isArray(vec) && vec.length > 0,
+  );
+  if (entries.length === 0) {
+    return { updatedCount: 0 };
+  }
+
+  let updatedCount = 0;
+  await db.transaction(async (tx) => {
+    for (const [id, vec] of entries) {
+      const vecLiteral = `[${vec.join(',')}]`;
+      const res = await tx.query<{ id: string }>(
+        `UPDATE cap_nodes SET embedding = $2::vector WHERE id = $1 RETURNING id`,
+        [id, vecLiteral],
+      );
+      if (res.rows.length > 0) {
+        updatedCount++;
+      }
+    }
+  });
+  return { updatedCount };
+}

@@ -53,6 +53,16 @@ class MockLiteRtWorker implements LiteRtWorkerLike {
                 finish_reason: 'stop',
               },
             ],
+            usage: { prompt_tokens: 420, completion_tokens: 35, total_tokens: 455 },
+            telemetry: {
+              inputTokens: 420,
+              outputTokens: 35,
+              prefillMs: 120,
+              decodeMs: 410,
+              prefillTokPerSec: 3500,
+              decodeTokPerSec: 85.37,
+              prefixCacheHit: Boolean(message.payload.litertConfig?.prefixCacheKey),
+            },
           },
         });
         return;
@@ -252,7 +262,7 @@ describe('LiteRtLmEngineService', () => {
     expect(response.choices[0].message.reasoning).toBeNull();
   });
 
-  it('passes multimodal backend flags in worker init for multimodal models', async () => {
+  it('passes multimodal backend flags and maxNumTokens: 8192 in worker init for multimodal models', async () => {
     const mockWorker = new MockLiteRtWorker();
     const service = setupWithWorker(mockWorker);
 
@@ -262,6 +272,41 @@ describe('LiteRtLmEngineService', () => {
     if (initMsg?.type === 'init') {
       expect(initMsg.payload.enableVision).toBe(true);
       expect(initMsg.payload.enableAudio).toBe(true);
+      expect(initMsg.payload.maxNumTokens).toBe(8192);
     }
+  });
+
+  it('preserves prefixCacheKey in rawMode, returns structured telemetry, and dispatches flushConversation()', async () => {
+    const mockWorker = new MockLiteRtWorker();
+    const service = setupWithWorker(mockWorker);
+    await service.initialize('litert-gemma-4-e2b-it');
+
+    const response = await service.chat.completion({
+      model: 'litert-gemma-4-e2b-it',
+      rawMode: true,
+      messages: [
+        { role: 'system', content: 'You are a TypeScript engineer.' },
+        { role: 'user', content: 'Write src/store.ts' },
+      ],
+      litertConfig: {
+        prefixCacheKey: 'factory:proj-1:engineer:v1',
+        samplerParams: { temperature: 0.2 },
+      },
+    });
+
+    const completeMsg = mockWorker.postedMessages.find((m) => m.type === 'complete');
+    expect(completeMsg?.type).toBe('complete');
+    if (completeMsg?.type === 'complete') {
+      expect(completeMsg.payload.litertConfig?.prefixCacheKey).toBe('factory:proj-1:engineer:v1');
+    }
+    expect(response.telemetry?.inputTokens).toBe(420);
+    expect(response.telemetry?.outputTokens).toBe(35);
+    expect(response.telemetry?.prefillMs).toBe(120);
+    expect(response.telemetry?.decodeMs).toBe(410);
+    expect(response.telemetry?.prefixCacheHit).toBe(true);
+    expect(response.usage?.prompt_tokens).toBe(420);
+
+    await service.flushConversation();
+    expect(mockWorker.postedMessages.some((m) => m.type === 'flushConversation')).toBe(true);
   });
 });

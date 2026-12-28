@@ -401,6 +401,29 @@ export interface FactoryCapabilityHydrationResult {
   readonly durationMs: number;
 }
 
+export interface FactoryCapabilitySeedNode {
+  readonly id: string;
+  readonly kind: FactoryCapabilityKind;
+  readonly name: string;
+  readonly description: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly preconditions: readonly FactoryCapabilityPredicate[];
+  readonly fallbackTokenCost?: number;
+}
+
+export interface FactoryCapabilitySeedEdge {
+  readonly sourceId: string;
+  readonly targetId: string;
+  readonly relation: FactoryCapabilityRelation;
+  readonly weight?: number;
+}
+
+export interface FactoryCapabilitySeedResult {
+  readonly seededNodes: number;
+  readonly seededEdges: number;
+  readonly alreadySeeded: boolean;
+}
+
 export type FactoryWorkerRequest =
   | { readonly id: number; readonly type: 'factoryPing' }
   | {
@@ -529,6 +552,22 @@ export type FactoryWorkerRequest =
         readonly queryEmbedding?: readonly number[];
         readonly context: FactoryGateContext;
         readonly tokenBudget?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factorySeedCapabilities';
+      readonly payload?: {
+        readonly force?: boolean;
+        readonly nodes?: readonly FactoryCapabilitySeedNode[];
+        readonly edges?: readonly FactoryCapabilitySeedEdge[];
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertCapabilityEmbeddings';
+      readonly payload: {
+        readonly embeddings: Readonly<Record<string, readonly number[]>>;
       };
     }
   | {
