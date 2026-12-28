@@ -22,6 +22,7 @@ import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service'
 import { MemGptOrchestratorService } from '../../services/memory/memgpt-orchestrator.service';
 import { Mem0ConsolidatorService } from '../../services/memory/mem0-consolidator.service';
 import { SettingsService } from '../../services/settings.service';
+import { LitLlmPipelineService } from '../../services/research/litllm-pipeline.service';
 import type { RetrievedContext } from '../../services/rag/knowledge-base.types';
 import type {
   ChatAttachmentItem,
@@ -223,8 +224,14 @@ export class ChatEngineProvider implements ChatResponseProvider {
   private readonly memGpt = inject(MemGptOrchestratorService);
   private readonly mem0Consolidator = inject(Mem0ConsolidatorService);
   private readonly settings = inject(SettingsService);
+  private readonly litLlmPipeline = inject(LitLlmPipelineService);
 
   streamResponse(request: ChatResponseRequest, callbacks: ChatResponseCallbacks): () => void {
+    if (request.mode === 'research') {
+      this.mem0Consolidator.abortIfRunning();
+      return this.litLlmPipeline.runTurn(request, callbacks);
+    }
+
     const controller = new AbortController();
 
     void this.executeStream(request, callbacks, controller.signal);

@@ -1,7 +1,6 @@
 import { Routes } from '@angular/router';
 import { ChatShellComponent } from './features/chat/chat-shell.component';
 import { ChatWorkspaceComponent } from './features/chat/chat-workspace.component';
-import { labActiveRunGuard } from './features/lab/lab-active-run.guard';
 
 export const routes: Routes = [
   {
@@ -51,29 +50,17 @@ export const routes: Routes = [
       },
       {
         path: 'lab',
-        title: 'Agent Laboratory | BuddhiAI',
-        loadComponent: () =>
-          import('./features/lab/lab-projects-page.component').then(
-            (m) => m.LabProjectsPageComponent,
-          ),
+        redirectTo: 'chat',
+        pathMatch: 'full',
       },
       {
         path: 'lab/new',
-        title: 'New Research | Agent Laboratory | BuddhiAI',
-        canDeactivate: [labActiveRunGuard],
-        loadComponent: () =>
-          import('./features/lab/lab-workspace-page.component').then(
-            (m) => m.LabWorkspacePageComponent,
-          ),
+        redirectTo: 'chat',
+        pathMatch: 'full',
       },
       {
         path: 'lab/project/:id',
-        title: 'Research Lab | BuddhiAI',
-        canDeactivate: [labActiveRunGuard],
-        loadComponent: () =>
-          import('./features/lab/lab-workspace-page.component').then(
-            (m) => m.LabWorkspacePageComponent,
-          ),
+        redirectTo: 'chat',
       },
       {
         path: 'memory',

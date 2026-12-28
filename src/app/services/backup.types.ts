@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatTrace } from '../features/chat/chat.models';
+import type { ChatThreadMode, ResearchThreadState } from './research/research.models';
 import type {
   AgentPersona,
   EngineOverridesConfig,
@@ -34,6 +35,8 @@ export interface ChatBackupRecord {
   readonly id: string;
   readonly title: string;
   readonly modelId: string;
+  readonly mode?: ChatThreadMode;
+  readonly researchState?: ResearchThreadState | null;
   readonly messages: readonly ChatMessage[];
   readonly traces: readonly ChatTrace[];
   readonly compactedSummary: string | null;

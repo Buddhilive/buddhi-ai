@@ -13,6 +13,13 @@ import { ChatDbService } from '../../services/chat-db.service';
 import { SettingsService } from '../../services/settings.service';
 import { UsageAnalyticsService } from '../../services/usage-analytics.service';
 import type { ChatThreadSummary } from '../../services/chat-db.types';
+import {
+  DEFAULT_RESEARCH_OPTIONS,
+  type ChatThreadMode,
+  type ResearchExecutionMode,
+  type ResearchOptions,
+  type ResearchThreadState,
+} from '../../services/research/research.models';
 import { ModelManagementService } from '../../services/model-management.service';
 import { KnowledgeBaseService } from '../../services/rag/knowledge-base.service';
 import { MemoryService } from '../../services/memory/memory.service';
@@ -85,6 +92,7 @@ function summaryToThreadStub(summary: ChatThreadSummary): ChatThread {
     title: summary.title,
     updatedAt: summary.updatedAt,
     modelId: summary.modelId,
+    mode: summary.mode,
     messages: [],
   };
 }
@@ -143,6 +151,9 @@ export class ChatStore implements OnDestroy {
   readonly reasoningEnabled = signal<boolean>(true);
   readonly ragEnabled = signal<boolean>(true);
   readonly searchEnabled = signal<boolean>(true);
+  readonly draftMode = signal<ChatThreadMode>('chat');
+  readonly researchExecutionMode = signal<ResearchExecutionMode>('auto');
+  readonly researchOptions = signal<ResearchOptions>({ ...DEFAULT_RESEARCH_OPTIONS });
   readonly hasKnowledgeDocs = computed<boolean>(() => this.knowledgeBase.readyDocumentCount() > 0);
   readonly chatStatus = signal<ChatSubmitStatus>('ready');
   readonly copiedMessageId = signal<string | null>(null);
@@ -188,12 +199,28 @@ export class ChatStore implements OnDestroy {
     }
     return {
       id: 'draft',
-      title: 'New Chat',
+      title: this.draftMode() === 'research' ? 'New Research' : 'New Chat',
       updatedAt: 'Just now',
       modelId: this.selectedModelId(),
+      mode: this.draftMode(),
       messages: [],
     };
   });
+
+  readonly activeMode = computed<ChatThreadMode>(() => this.activeThread().mode ?? this.draftMode());
+  readonly isResearchMode = computed<boolean>(() => this.activeMode() === 'research');
+  readonly modelSupportsReasoning = computed<boolean>(
+    () => this.activeModel()?.engineKind !== 'built-in-ai',
+  );
+  readonly effectiveReasoningEnabled = computed<boolean>(() =>
+    this.isResearchMode() ? this.modelSupportsReasoning() : this.reasoningEnabled(),
+  );
+  readonly effectiveRagEnabled = computed<boolean>(() =>
+    this.isResearchMode() ? this.hasKnowledgeDocs() : this.ragEnabled(),
+  );
+  readonly effectiveSearchEnabled = computed<boolean>(() =>
+    this.isResearchMode() ? true : this.searchEnabled(),
+  );
 
   readonly contextUsage = computed<EffectiveContextUsage>(() =>
     this.compaction.computeEffectiveContextTokens(this.activeThread()),
@@ -302,35 +329,30 @@ export class ChatStore implements OnDestroy {
   }
 
   toggleRag(): void {
+    if (this.isResearchMode()) return;
     this.ragEnabled.update((v) => !v);
   }
 
   toggleSearch(): void {
+    if (this.isResearchMode()) return;
     this.searchEnabled.update((v) => !v);
   }
 
-  appendEngineError(message: string, modelId?: string): void {
-    const errorMsg: ChatMessage = {
-      id: uid('err'),
-      role: 'assistant',
-      timestamp: formatTime(),
-      content: message,
-      isError: true,
-      modelId: modelId ?? this.activeModel()?.id,
-    };
-    const targetThreadId = this.activeThreadId();
-    if (!targetThreadId) return;
-    this.threads.update((list) =>
-      list.map((t) =>
-        t.id === targetThreadId
-          ? { ...t, updatedAt: 'Just now', messages: [...t.messages, errorMsg] }
-          : t,
-      ),
-    );
-    this.persistThread(targetThreadId);
+  setDraftMode(mode: ChatThreadMode): void {
+    if (this.activeThread().messages.length > 0) return;
+    this.draftMode.set(mode);
+  }
+
+  setResearchExecutionMode(mode: ResearchExecutionMode): void {
+    this.researchExecutionMode.set(mode);
+  }
+
+  updateResearchOptions(patch: Partial<ResearchOptions>): void {
+    this.researchOptions.update((prev) => ({ ...prev, ...patch }));
   }
 
   toggleReasoning(): void {
+    if (this.isResearchMode()) return;
     this.reasoningOverriddenInSession = true;
     this.reasoningEnabled.update((prev) => !prev);
   }
@@ -392,10 +414,32 @@ export class ChatStore implements OnDestroy {
     this.cancelActiveStream();
     this.chatStatus.set('ready');
     this.activeThreadId.set(null);
+    this.draftMode.set('chat');
     this.reasoningOverriddenInSession = false;
     this.reasoningEnabled.set(
       getDefaultThinkingForModel(this.activeModel()?.id ?? '', this.settings.engineOverrides()),
     );
+  }
+
+  appendEngineError(message: string, modelId?: string): void {
+    const errorMsg: ChatMessage = {
+      id: uid('err'),
+      role: 'assistant',
+      timestamp: formatTime(),
+      content: message,
+      isError: true,
+      modelId: modelId ?? this.activeModel()?.id,
+    };
+    const targetThreadId = this.activeThreadId();
+    if (!targetThreadId) return;
+    this.threads.update((list) =>
+      list.map((t) =>
+        t.id === targetThreadId
+          ? { ...t, updatedAt: 'Just now', messages: [...t.messages, errorMsg] }
+          : t,
+      ),
+    );
+    this.persistThread(targetThreadId);
   }
 
   async renameThread(threadId: string, newTitle: string): Promise<void> {
@@ -518,6 +562,21 @@ export class ChatStore implements OnDestroy {
     };
 
     const targetThreadId = isDraft ? this.chatDb.createChatId() : currentId;
+    const threadMode: ChatThreadMode = isDraft
+      ? this.draftMode()
+      : (currentThread.mode ?? 'chat');
+    const initialResearchState: ResearchThreadState | undefined =
+      isDraft && threadMode === 'research'
+        ? {
+            executionMode: this.researchExecutionMode(),
+            options: { ...this.researchOptions() },
+            originalQuery: promptText,
+            extractedQueries: [],
+            paperPool: [],
+            checkpoint: null,
+            hasGeneratedReview: false,
+          }
+        : currentThread.researchState;
 
     if (isDraft) {
       const newThread: ChatThread = {
@@ -525,6 +584,8 @@ export class ChatStore implements OnDestroy {
         title: truncateChatTitle(promptText),
         updatedAt: 'Just now',
         modelId: model.id,
+        mode: threadMode,
+        ...(initialResearchState ? { researchState: initialResearchState } : {}),
         messages: [userMessage, assistantMessage],
       };
       this.loadedThreadIds.add(targetThreadId);
@@ -565,6 +626,112 @@ export class ChatStore implements OnDestroy {
       0,
       compactedSummary,
       compactedUpToMessageId,
+      false,
+    );
+  }
+
+  confirmResearchCheckpoint(
+    checkpointMsgId: string,
+    checkpointBranchId: string,
+    selectedPaperIds: readonly string[],
+    editedOutline: string,
+  ): void {
+    const thread = this.activeThread();
+    if (!thread.id || thread.id === 'draft' || !thread.researchState?.checkpoint) return;
+
+    const model = this.activeModel();
+    if (!model) {
+      this.appendEngineError(
+        'No active AI model is available. Please enable or download a model in Models.',
+      );
+      return;
+    }
+
+    this.cancelActiveStream();
+
+    const selectedSet = new Set(selectedPaperIds);
+    const updatedPool = thread.researchState.paperPool.map((p) => ({
+      ...p,
+      selected: selectedSet.has(p.id),
+    }));
+    const confirmedCheckpoint = {
+      ...thread.researchState.checkpoint,
+      status: 'confirmed' as const,
+      candidates: updatedPool,
+      outlineMarkdown: editedOutline.trim() || thread.researchState.checkpoint.outlineMarkdown,
+    };
+    const updatedState: ResearchThreadState = {
+      ...thread.researchState,
+      paperPool: updatedPool,
+      outlineMarkdown: confirmedCheckpoint.outlineMarkdown,
+      checkpoint: confirmedCheckpoint,
+    };
+
+    const assistantMsgId = uid('msg');
+    const branchId = uid('branch');
+    const reviewMessage: ChatMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      timestamp: formatTime(),
+      modelId: model.id,
+      activeBranchIndex: 0,
+      feedback: null,
+      branches: [
+        {
+          id: branchId,
+          reasoning: '',
+          isReasoningStreaming: false,
+          isPending: true,
+          steps: [],
+          sources: [],
+          content: '',
+          isStreaming: false,
+          isResearchReview: true,
+        },
+      ],
+    };
+
+    const priorHistory = thread.messages;
+
+    this.threads.update((list) =>
+      list.map((t) => {
+        if (t.id !== thread.id) return t;
+        return {
+          ...t,
+          updatedAt: 'Just now',
+          researchState: updatedState,
+          messages: [
+            ...t.messages.map((m) =>
+              m.id !== checkpointMsgId
+                ? m
+                : {
+                    ...m,
+                    branches: m.branches?.map((b) =>
+                      b.id !== checkpointBranchId
+                        ? b
+                        : { ...b, researchCheckpoint: confirmedCheckpoint },
+                    ),
+                  },
+            ),
+            reviewMessage,
+          ],
+        };
+      }),
+    );
+    this.persistThread(thread.id);
+
+    this.startStream(
+      thread.id,
+      assistantMsgId,
+      branchId,
+      thread.researchState.originalQuery,
+      model,
+      [],
+      priorHistory,
+      0,
+      thread.compactedSummary,
+      thread.compactedUpToMessageId,
+      true,
     );
   }
 
@@ -761,9 +928,19 @@ export class ChatStore implements OnDestroy {
     variantIndex: number,
     compactedSummary?: string,
     compactedUpToMessageId?: string,
+    researchResumeCheckpoint = false,
   ): void {
     const traceId = uid('trace');
-    const ragActive = this.ragEnabled() && this.hasKnowledgeDocs();
+    const thread = this.threads().find((t) => t.id === threadId);
+    const threadMode: ChatThreadMode = thread?.mode ?? 'chat';
+    const isResearch = threadMode === 'research';
+    const ragActive = isResearch
+      ? this.hasKnowledgeDocs()
+      : this.ragEnabled() && this.hasKnowledgeDocs();
+    const searchActive = isResearch ? true : this.searchEnabled();
+    const reasoningActive = isResearch
+      ? model.engineKind !== 'built-in-ai'
+      : this.reasoningEnabled();
     const initialTrace: ChatTrace = {
       id: traceId,
       threadId,
@@ -777,10 +954,11 @@ export class ChatStore implements OnDestroy {
       modelName: model.name,
       input: {
         prompt,
+        mode: threadMode,
         attachments: sanitizeAttachmentsForTrace(attachments),
         ragEnabled: ragActive,
-        webSearch: this.searchEnabled(),
-        reasoningEnabled: this.reasoningEnabled(),
+        webSearch: searchActive,
+        reasoningEnabled: reasoningActive,
         variantIndex,
       },
       spans: [],
@@ -794,9 +972,12 @@ export class ChatStore implements OnDestroy {
         branchId,
         prompt,
         model,
-        reasoningEnabled: this.reasoningEnabled(),
+        mode: threadMode,
+        researchState: thread?.researchState,
+        researchResumeCheckpoint,
+        reasoningEnabled: reasoningActive,
         ragEnabled: ragActive,
-        webSearch: this.searchEnabled(),
+        webSearch: searchActive,
         history,
         compactedSummary,
         compactedUpToMessageId,
@@ -808,6 +989,12 @@ export class ChatStore implements OnDestroy {
         onStatusChange: (status) => this.chatStatus.set(status),
         onPatchBranch: (updater) => this.patchBranch(threadId, messageId, branchId, updater),
         onTraceEvent: (event) => this.applyTraceEventToThread(threadId, traceId, event),
+        onUpdateResearchState: (nextState) => {
+          this.threads.update((list) =>
+            list.map((t) => (t.id === threadId ? { ...t, researchState: nextState } : t)),
+          );
+          this.persistThread(threadId);
+        },
         onComplete: () => {
           this.cancelStreamFn = null;
           this.finalizeOpenTrace(threadId, traceId, 'success');

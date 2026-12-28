@@ -109,6 +109,12 @@ export function spanKindLabel(kind: ChatTraceSpanKind): string {
       return 'MEM_EVICT';
     case 'heartbeat':
       return 'HEARTBEAT';
+    case 'research_keywords':
+      return 'KEYWORDS';
+    case 'research_rerank':
+      return 'RERANK';
+    case 'research_plan':
+      return 'PLAN';
   }
 }
 

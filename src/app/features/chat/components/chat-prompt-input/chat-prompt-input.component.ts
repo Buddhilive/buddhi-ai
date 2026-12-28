@@ -206,7 +206,9 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                         ? voiceInput.interimTranscript()
                           ? 'Listening: ' + voiceInput.interimTranscript()
                           : 'Listening for voice input... (click microphone to stop)'
-                        : 'Ask anything, drop files, or press Enter to send...'
+                        : isResearchMode()
+                          ? 'Paste a research abstract, question, or topic for literature review...'
+                          : 'Ask anything, drop files, or press Enter to send...'
               "
             ></textarea>
           </lk-prompt-input-body>
@@ -227,22 +229,25 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               </lk-prompt-input-action-menu>
 
               <lk-tooltip>
-                <button
-                  lkPromptInputButton
+                <span
                   lkTooltipTrigger
-                  size="icon-sm"
-                  data-testid="reasoning-toggle-button"
-                  [disabled]="isInputLocked()"
-                  [pressed]="reasoningEnabled()"
-                  [attr.aria-label]="
-                    reasoningEnabled() ? 'Disable reasoning mode' : 'Enable reasoning mode'
-                  "
-                  (click)="toggleReasoning.emit()"
+                  class="inline-flex"
+                  [attr.tabindex]="isResearchMode() ? 0 : null"
                 >
-                  <svg lucideBrain class="size-3.5" aria-hidden="true" />
-                </button>
+                  <button
+                    lkPromptInputButton
+                    size="icon-sm"
+                    data-testid="reasoning-toggle-button"
+                    [disabled]="isInputLocked() || isResearchMode()"
+                    [pressed]="isResearchMode() ? modelSupportsReasoning() : reasoningEnabled()"
+                    [attr.aria-label]="reasoningTooltipText()"
+                    (click)="toggleReasoning.emit()"
+                  >
+                    <svg lucideBrain class="size-3.5" aria-hidden="true" />
+                  </button>
+                </span>
                 <lk-tooltip-content>
-                  {{ reasoningEnabled() ? 'Reasoning: On' : 'Reasoning: Off' }}
+                  {{ reasoningTooltipText() }}
                 </lk-tooltip-content>
               </lk-tooltip>
 
@@ -250,15 +255,15 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
                 <span
                   lkTooltipTrigger
                   class="inline-flex"
-                  [attr.tabindex]="!hasActiveEmbeddingModel() || !hasKnowledgeDocs() ? 0 : null"
+                  [attr.tabindex]="isResearchMode() || !hasActiveEmbeddingModel() || !hasKnowledgeDocs() ? 0 : null"
                 >
                   <button
                     lkPromptInputButton
                     size="icon-sm"
                     data-testid="rag-toggle-button"
-                    [disabled]="isInputLocked() || !hasActiveEmbeddingModel() || !hasKnowledgeDocs()"
+                    [disabled]="isInputLocked() || isResearchMode() || !hasActiveEmbeddingModel() || !hasKnowledgeDocs()"
                     [pressed]="
-                      ragEnabled() && hasActiveEmbeddingModel() && hasKnowledgeDocs()
+                      (isResearchMode() || ragEnabled()) && hasActiveEmbeddingModel() && hasKnowledgeDocs()
                     "
                     [attr.aria-label]="ragTooltipText()"
                     (click)="toggleRag.emit()"
@@ -272,24 +277,25 @@ import type { ChatModelOption, ChatSuggestionItem } from '../../chat.models';
               </lk-tooltip>
 
               <lk-tooltip>
-                <button
-                  lkPromptInputButton
+                <span
                   lkTooltipTrigger
-                  size="icon-sm"
-                  data-testid="search-toggle-button"
-                  [disabled]="isInputLocked()"
-                  [pressed]="searchEnabled()"
-                  [attr.aria-label]="
-                    searchEnabled()
-                      ? 'Disable OpenAlex research search'
-                      : 'Enable OpenAlex research search'
-                  "
-                  (click)="toggleSearch.emit()"
+                  class="inline-flex"
+                  [attr.tabindex]="isResearchMode() ? 0 : null"
                 >
-                  <svg lucideSearch class="size-3.5" aria-hidden="true" />
-                </button>
+                  <button
+                    lkPromptInputButton
+                    size="icon-sm"
+                    data-testid="search-toggle-button"
+                    [disabled]="isInputLocked() || isResearchMode()"
+                    [pressed]="isResearchMode() || searchEnabled()"
+                    [attr.aria-label]="searchTooltipText()"
+                    (click)="toggleSearch.emit()"
+                  >
+                    <svg lucideSearch class="size-3.5" aria-hidden="true" />
+                  </button>
+                </span>
                 <lk-tooltip-content>
-                  {{ searchEnabled() ? 'Research Search (OpenAlex): On' : 'Research Search (OpenAlex): Off' }}
+                  {{ searchTooltipText() }}
                 </lk-tooltip-content>
               </lk-tooltip>
 
@@ -412,6 +418,8 @@ export class ChatPromptInputComponent implements OnInit {
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly selectedModel = input.required<ChatModelOption | null>();
   readonly activeThreadKey = input<string | null>(null);
+  readonly isResearchMode = input<boolean>(false);
+  readonly modelSupportsReasoning = input<boolean>(true);
   readonly reasoningEnabled = input<boolean>(true);
   readonly ragEnabled = input<boolean>(true);
   readonly searchEnabled = input<boolean>(true);
@@ -482,12 +490,31 @@ export class ChatPromptInputComponent implements OnInit {
       .models()
       .some((m) => m.capabilities.includes('Embeddings') && m.status === 'available'),
   );
+  protected readonly reasoningTooltipText = computed(() => {
+    if (this.isResearchMode()) {
+      return this.modelSupportsReasoning()
+        ? 'Reasoning: Locked On in Research mode'
+        : 'Reasoning: Unavailable on this model';
+    }
+    return this.reasoningEnabled() ? 'Reasoning: On' : 'Reasoning: Off';
+  });
+  protected readonly searchTooltipText = computed(() => {
+    if (this.isResearchMode()) {
+      return 'Research Search (OpenAlex): Locked On in Research mode';
+    }
+    return this.searchEnabled()
+      ? 'Research Search (OpenAlex): On'
+      : 'Research Search (OpenAlex): Off';
+  });
   protected readonly ragTooltipText = computed(() => {
     if (!this.hasActiveEmbeddingModel()) {
       return 'Download EmbeddingGemma 2 in Models to enable Knowledge Base';
     }
     if (!this.hasKnowledgeDocs()) {
       return 'Upload documents in Knowledge Base first';
+    }
+    if (this.isResearchMode()) {
+      return 'Knowledge Base: Locked On in Research mode';
     }
     return this.ragEnabled() ? 'Knowledge Base: On' : 'Knowledge Base: Off';
   });

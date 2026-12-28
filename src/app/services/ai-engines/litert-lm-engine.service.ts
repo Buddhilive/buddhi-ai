@@ -172,7 +172,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     if (request.rawMode) {
       return {
         ...request,
-        reasoning: { enabled: false },
+        reasoning: request.reasoning ?? { enabled: false },
         litertConfig: {
           samplerParams: {
             ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),

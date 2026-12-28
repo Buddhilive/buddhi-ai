@@ -161,6 +161,8 @@ export class OpenAlexSearchService {
       readonly signal?: AbortSignal;
       readonly existingKeys?: readonly OpenAlexWork[];
       readonly arxivOnly?: boolean;
+      readonly yearFrom?: number | null;
+      readonly yearTo?: number | null;
       readonly sort?: 'relevance_score:desc' | 'cited_by_count:desc' | 'publication_date:desc';
     },
   ): Promise<OpenAlexSearchResult> {
@@ -169,15 +171,34 @@ export class OpenAlexSearchService {
       return { query: trimmed, works: [], rateLimited: false };
     }
 
-    const perPage = Math.max(1, Math.min(10, options?.perPage ?? DEFAULT_PER_PAGE));
+    const perPage = Math.max(1, Math.min(20, options?.perPage ?? DEFAULT_PER_PAGE));
     const params = new URLSearchParams({
       search: trimmed,
       per_page: String(perPage),
       select: OPENALEX_SELECT_FIELDS,
     });
 
+    const filters: string[] = [];
     if (options?.arxivOnly) {
-      params.set('filter', `locations.source.id:${OPENALEX_ARXIV_SOURCE_ID}`);
+      filters.push(`locations.source.id:${OPENALEX_ARXIV_SOURCE_ID}`);
+    }
+    const yearFrom =
+      typeof options?.yearFrom === 'number' && Number.isFinite(options.yearFrom)
+        ? Math.floor(options.yearFrom)
+        : null;
+    const yearTo =
+      typeof options?.yearTo === 'number' && Number.isFinite(options.yearTo)
+        ? Math.floor(options.yearTo)
+        : null;
+    if (yearFrom != null && yearTo != null) {
+      filters.push(`publication_year:${Math.min(yearFrom, yearTo)}-${Math.max(yearFrom, yearTo)}`);
+    } else if (yearFrom != null) {
+      filters.push(`publication_year:>=${yearFrom}`);
+    } else if (yearTo != null) {
+      filters.push(`publication_year:<=${yearTo}`);
+    }
+    if (filters.length > 0) {
+      params.set('filter', filters.join(','));
     }
     if (options?.sort) {
       params.set('sort', options.sort);
@@ -297,33 +318,41 @@ export class OpenAlexSearchService {
       readonly perQuery?: number;
       readonly maxTotal?: number;
       readonly includeArxivPass?: boolean;
+      readonly arxivOnly?: boolean;
+      readonly yearFrom?: number | null;
+      readonly yearTo?: number | null;
       readonly signal?: AbortSignal;
     },
   ): Promise<OpenAlexSearchResult> {
     const cleaned = Array.from(
       new Set(queries.map((q) => q.trim()).filter((q) => q.length > 0)),
-    ).slice(0, 3);
+    ).slice(0, 5);
 
     if (cleaned.length === 0) {
       return { query: '', works: [], rateLimited: false };
     }
 
-    const perQuery = Math.max(2, Math.min(6, options?.perQuery ?? 4));
-    const maxTotal = Math.max(3, Math.min(12, options?.maxTotal ?? 8));
+    const perQuery = Math.max(2, Math.min(12, options?.perQuery ?? 4));
+    const maxTotal = Math.max(3, Math.min(30, options?.maxTotal ?? 8));
 
     const tasks: Promise<OpenAlexSearchResult>[] = cleaned.map((q, idx) =>
       this.search(q, {
         perPage: perQuery,
+        arxivOnly: options?.arxivOnly,
+        yearFrom: options?.yearFrom,
+        yearTo: options?.yearTo,
         signal: options?.signal,
         sort: idx === 0 ? 'relevance_score:desc' : 'cited_by_count:desc',
       }),
     );
 
-    if (options?.includeArxivPass !== false) {
+    if (options?.includeArxivPass !== false && !options?.arxivOnly) {
       tasks.push(
         this.search(cleaned[0], {
           perPage: perQuery,
           arxivOnly: true,
+          yearFrom: options?.yearFrom,
+          yearTo: options?.yearTo,
           signal: options?.signal,
         }),
       );

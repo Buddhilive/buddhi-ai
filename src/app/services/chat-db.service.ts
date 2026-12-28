@@ -3,6 +3,7 @@ import { inject, Injectable, InjectionToken, PLATFORM_ID, signal } from '@angula
 import type { PGlite } from '@electric-sql/pglite';
 import { nanoid } from 'nanoid';
 import type { ChatMessage, ChatThread, ChatTrace } from '../features/chat/chat.models';
+import type { ChatThreadMode, ResearchThreadState } from './research/research.models';
 import type { ChatBackupRecord, RestoreMode } from './backup.types';
 import {
   normalizeLoadedTraces,
@@ -22,6 +23,8 @@ CREATE TABLE IF NOT EXISTS chats (
   id                       TEXT PRIMARY KEY,
   title                    TEXT NOT NULL,
   model_id                 TEXT NOT NULL DEFAULT '',
+  mode                     TEXT NOT NULL DEFAULT 'chat',
+  research_state           JSONB,
   messages                 JSONB NOT NULL DEFAULT '[]'::jsonb,
   traces                   JSONB NOT NULL DEFAULT '[]'::jsonb,
   search_text              TEXT NOT NULL DEFAULT '',
@@ -34,6 +37,8 @@ CREATE TABLE IF NOT EXISTS chats (
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS traces JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS compacted_summary TEXT;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS compacted_up_to_message_id TEXT;
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'chat';
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS research_state JSONB;
 
 CREATE INDEX IF NOT EXISTS idx_chats_updated_at
   ON chats (updated_at DESC);
@@ -53,6 +58,7 @@ interface ChatSummaryRow {
   readonly id: string;
   readonly title: string;
   readonly model_id: string;
+  readonly mode?: string | null;
   readonly updated_at: number | string | bigint;
   readonly message_count: number | string;
   readonly total_count?: number | string;
@@ -62,11 +68,31 @@ interface ChatDetailRow {
   readonly id: string;
   readonly title: string;
   readonly model_id: string;
+  readonly mode?: string | null;
+  readonly research_state?: ResearchThreadState | string | null;
   readonly messages: readonly ChatMessage[] | string;
   readonly traces?: readonly ChatTrace[] | string | null;
   readonly compacted_summary?: string | null;
   readonly compacted_up_to_message_id?: string | null;
   readonly updated_at: number | string | bigint;
+}
+
+function normalizeThreadMode(raw: string | null | undefined): ChatThreadMode {
+  return raw === 'research' ? 'research' : 'chat';
+}
+
+function parseResearchState(
+  raw: ResearchThreadState | string | null | undefined,
+): ResearchThreadState | undefined {
+  if (!raw) return undefined;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as ResearchThreadState;
+    } catch {
+      return undefined;
+    }
+  }
+  return raw;
 }
 
 export function formatRelativeTimestamp(updatedAtMs: number): string {
@@ -130,6 +156,7 @@ function mapSummaryRow(row: ChatSummaryRow): ChatThreadSummary {
     id: row.id,
     title: row.title,
     modelId: row.model_id ?? '',
+    mode: normalizeThreadMode(row.mode),
     updatedAtMs,
     updatedAt: formatRelativeTimestamp(updatedAtMs),
     messageCount: Number(row.message_count ?? 0),
@@ -171,18 +198,22 @@ export class ChatDbService {
     const searchText = buildSearchText(sanitized);
     const messagesJson = JSON.stringify(sanitized);
     const tracesJson = JSON.stringify(sanitizeTracesForStorage(thread.traces));
+    const mode = normalizeThreadMode(thread.mode);
+    const researchStateJson = thread.researchState ? JSON.stringify(thread.researchState) : null;
     const compactedSummary = thread.compactedSummary ?? null;
     const compactedUpToMessageId = thread.compactedUpToMessageId ?? null;
 
     await db.query(
       `INSERT INTO chats (
-         id, title, model_id, messages, traces, search_text,
+         id, title, model_id, mode, research_state, messages, traces, search_text,
          compacted_summary, compacted_up_to_message_id, created_at, updated_at
        )
-       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12)
        ON CONFLICT (id) DO UPDATE SET
          title = EXCLUDED.title,
          model_id = EXCLUDED.model_id,
+         mode = EXCLUDED.mode,
+         research_state = EXCLUDED.research_state,
          messages = EXCLUDED.messages,
          traces = EXCLUDED.traces,
          search_text = EXCLUDED.search_text,
@@ -193,6 +224,8 @@ export class ChatDbService {
         thread.id,
         thread.title,
         thread.modelId,
+        mode,
+        researchStateJson,
         messagesJson,
         tracesJson,
         searchText,
@@ -234,6 +267,7 @@ export class ChatDbService {
          id,
          title,
          model_id,
+         mode,
          updated_at,
          jsonb_array_length(messages)::int AS message_count,
          COUNT(*) OVER()::int AS total_count
@@ -280,6 +314,7 @@ export class ChatDbService {
                id,
                title,
                model_id,
+               mode,
                updated_at,
                jsonb_array_length(messages)::int AS message_count
              FROM chats
@@ -293,6 +328,7 @@ export class ChatDbService {
                id,
                title,
                model_id,
+               mode,
                updated_at,
                jsonb_array_length(messages)::int AS message_count
              FROM chats
@@ -313,7 +349,7 @@ export class ChatDbService {
     if (!db) return null;
 
     const result = await db.query<ChatDetailRow>(
-      `SELECT id, title, model_id, messages, traces, compacted_summary, compacted_up_to_message_id, updated_at
+      `SELECT id, title, model_id, mode, research_state, messages, traces, compacted_summary, compacted_up_to_message_id, updated_at
        FROM chats
        WHERE id = $1
        LIMIT 1`,
@@ -333,10 +369,14 @@ export class ChatDbService {
         ? (JSON.parse(row.traces) as readonly ChatTrace[])
         : (row.traces ?? []);
 
+    const researchState = parseResearchState(row.research_state);
+
     return {
       id: row.id,
       title: row.title,
       modelId: row.model_id ?? '',
+      mode: normalizeThreadMode(row.mode),
+      ...(researchState ? { researchState } : {}),
       updatedAt: formatRelativeTimestamp(Number(row.updated_at)),
       messages,
       traces: normalizeLoadedTraces(rawTraces),
@@ -373,6 +413,8 @@ export class ChatDbService {
       readonly id: string;
       readonly title: string;
       readonly model_id: string;
+      readonly mode: string | null;
+      readonly research_state: ResearchThreadState | string | null;
       readonly messages: readonly ChatMessage[] | string;
       readonly traces: readonly ChatTrace[] | string | null;
       readonly compacted_summary: string | null;
@@ -381,7 +423,7 @@ export class ChatDbService {
       readonly updated_at: number | string | bigint;
     }>(
       `SELECT
-         id, title, model_id, messages, traces,
+         id, title, model_id, mode, research_state, messages, traces,
          compacted_summary, compacted_up_to_message_id,
          created_at, updated_at
        FROM chats
@@ -402,6 +444,8 @@ export class ChatDbService {
         id: row.id,
         title: row.title,
         modelId: row.model_id ?? '',
+        mode: normalizeThreadMode(row.mode),
+        researchState: parseResearchState(row.research_state) ?? null,
         messages,
         traces: normalizeLoadedTraces(rawTraces),
         compactedSummary: row.compacted_summary ?? null,
@@ -425,15 +469,21 @@ export class ChatDbService {
       for (const record of records) {
         const searchText = buildSearchText(record.messages);
         const traces = sanitizeTracesForStorage(record.traces);
+        const mode = normalizeThreadMode(record.mode);
+        const researchStateJson = record.researchState
+          ? JSON.stringify(record.researchState)
+          : null;
         const res = await tx.query<{ id: string }>(
           `INSERT INTO chats (
-             id, title, model_id, messages, traces, search_text,
+             id, title, model_id, mode, research_state, messages, traces, search_text,
              compacted_summary, compacted_up_to_message_id, created_at, updated_at
            )
-           VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9, $10)
+           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12)
            ON CONFLICT (id) DO UPDATE SET
              title = EXCLUDED.title,
              model_id = EXCLUDED.model_id,
+             mode = EXCLUDED.mode,
+             research_state = EXCLUDED.research_state,
              messages = EXCLUDED.messages,
              traces = EXCLUDED.traces,
              search_text = EXCLUDED.search_text,
@@ -446,6 +496,8 @@ export class ChatDbService {
             record.id,
             record.title,
             record.modelId,
+            mode,
+            researchStateJson,
             JSON.stringify(record.messages),
             JSON.stringify(traces),
             searchText,

@@ -1,14 +1,20 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import {
   LucideAlertCircle,
+  LucideBookOpen,
   LucideCheck,
+  LucideChevronDown,
   LucideCopy,
+  LucideDownload,
   LucideDynamicIcon,
   LucideFileAudio,
+  LucideFileCode,
   LucideFileText,
+  LucideMessageSquare,
   LucidePause,
   LucidePlay,
   LucideRefreshCw,
+  LucideSlidersHorizontal,
 } from '@lucide/angular';
 import {
   LkAttachment,
@@ -69,6 +75,15 @@ import type {
   ChatModelOption,
   ChatResponseBranch,
 } from '../../chat.models';
+import type {
+  ChatThreadMode,
+  ResearchExecutionMode,
+  ResearchOptions,
+} from '../../../../services/research/research.models';
+import {
+  ResearchCheckpointCardComponent,
+  type ResearchCheckpointConfirmEvent,
+} from '../research-checkpoint-card/research-checkpoint-card.component';
 
 @Component({
   selector: 'app-chat-message-thread',
@@ -79,6 +94,7 @@ import type {
     LucidePause,
     LucidePlay,
     LucideRefreshCw,
+    ResearchCheckpointCardComponent,
     LkAttachment,
     LkAttachmentAction,
     LkAttachmentActions,
@@ -130,11 +146,182 @@ import type {
     <lk-conversation class="flex-1">
       <lk-conversation-content class="mx-auto w-full max-w-3xl gap-6 px-0 py-4">
         @if (messages().length === 0) {
-          <lk-conversation-empty-state
-            class="min-h-72"
-            title="Start a conversation"
-            description="Ask research questions, attach documents, or send a prompt below."
-          />
+          <div class="flex min-h-72 flex-col items-center justify-center gap-4 px-4 py-6">
+            <lk-conversation-empty-state
+              class="min-h-0 py-2"
+              [title]="
+                mode() === 'research'
+                  ? 'Start a literature review'
+                  : 'Start a conversation'
+              "
+              [description]="
+                mode() === 'research'
+                  ? 'Paste a research abstract, question, or topic to retrieve, rerank, and synthesize papers from OpenAlex.'
+                  : 'Ask research questions, attach documents, or send a prompt below.'
+              "
+            />
+
+            <!-- Chat | Research Mode Toggle -->
+            <div class="flex flex-col items-center gap-3">
+              <div
+                role="tablist"
+                aria-label="Conversation mode"
+                class="inline-flex items-center rounded-lg border border-border bg-muted/50 p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="mode-toggle-chat"
+                  [attr.aria-selected]="mode() === 'chat'"
+                  class="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors"
+                  [class]="
+                    mode() === 'chat'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  "
+                  (click)="modeChange.emit('chat')"
+                >
+                  <lk-icon [icon]="MessageSquareIcon" class="size-3.5" />
+                  <span>Chat</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="mode-toggle-research"
+                  [attr.aria-selected]="mode() === 'research'"
+                  class="inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors"
+                  [class]="
+                    mode() === 'research'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  "
+                  (click)="modeChange.emit('research')"
+                >
+                  <lk-icon [icon]="BookOpenIcon" class="size-3.5" />
+                  <span>Research</span>
+                </button>
+              </div>
+
+              @if (mode() === 'research') {
+                <div class="flex flex-wrap items-center justify-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="Research workflow execution mode"
+                    class="inline-flex items-center rounded-md border border-border bg-card p-0.5 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      data-testid="research-exec-auto"
+                      class="rounded px-2.5 py-1 font-medium transition-colors"
+                      [class]="
+                        researchExecutionMode() === 'auto'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      "
+                      (click)="researchExecutionModeChange.emit('auto')"
+                    >
+                      Auto
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="research-exec-guided"
+                      class="rounded px-2.5 py-1 font-medium transition-colors"
+                      [class]="
+                        researchExecutionMode() === 'guided'
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      "
+                      (click)="researchExecutionModeChange.emit('guided')"
+                    >
+                      Guided (Review Plan)
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="research-options-toggle"
+                    class="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+                    [attr.aria-expanded]="researchOptionsOpen()"
+                    (click)="researchOptionsOpen.set(!researchOptionsOpen())"
+                  >
+                    <lk-icon [icon]="SlidersIcon" class="size-3" />
+                    <span>Research options</span>
+                    <lk-icon
+                      [icon]="ChevronDownIcon"
+                      class="size-3 transition-transform"
+                      [class.rotate-180]="researchOptionsOpen()"
+                    />
+                  </button>
+                </div>
+
+                @if (researchOptionsOpen()) {
+                  <div
+                    class="grid w-full max-w-md grid-cols-2 gap-3 rounded-xl border border-border bg-card p-3.5 text-xs shadow-xs"
+                    data-testid="research-options-panel"
+                  >
+                    <label class="flex flex-col gap-1">
+                      <span class="text-[11px] font-medium text-muted-foreground">Year from</span>
+                      <input
+                        type="number"
+                        min="1900"
+                        max="2100"
+                        placeholder="e.g. 2020"
+                        class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                        [value]="researchOptions().yearFrom ?? ''"
+                        (input)="onYearFromInput($event)"
+                      />
+                    </label>
+                    <label class="flex flex-col gap-1">
+                      <span class="text-[11px] font-medium text-muted-foreground">Year to</span>
+                      <input
+                        type="number"
+                        min="1900"
+                        max="2100"
+                        placeholder="e.g. 2026"
+                        class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                        [value]="researchOptions().yearTo ?? ''"
+                        (input)="onYearToInput($event)"
+                      />
+                    </label>
+                    <label class="flex flex-col gap-1">
+                      <span class="text-[11px] font-medium text-muted-foreground">Max papers</span>
+                      <select
+                        class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                        [value]="researchOptions().maxPapers ?? 8"
+                        (change)="onMaxPapersChange($event)"
+                      >
+                        <option value="5">5 papers</option>
+                        <option value="8">8 papers</option>
+                        <option value="12">12 papers</option>
+                        <option value="15">15 papers</option>
+                      </select>
+                    </label>
+                    <label class="flex items-center gap-2 self-end pb-1.5">
+                      <input
+                        type="checkbox"
+                        class="size-3.5 rounded border-border accent-primary"
+                        [checked]="!!researchOptions().arxivOnly"
+                        (change)="onArxivOnlyChange($event)"
+                      />
+                      <span class="text-[11px] font-medium text-foreground">arXiv preprints only</span>
+                    </label>
+                    <label class="col-span-2 flex flex-col gap-1">
+                      <span class="text-[11px] font-medium text-muted-foreground">
+                        Extra keywords (comma-separated, optional)
+                      </span>
+                      <input
+                        type="text"
+                        placeholder="e.g. retrieval-augmented generation, citation grounding"
+                        class="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                        [value]="(researchOptions().extraKeywords ?? []).join(', ')"
+                        (input)="onExtraKeywordsInput($event)"
+                      />
+                    </label>
+                  </div>
+                }
+              }
+            </div>
+          </div>
         } @else {
           @for (msg of messages(); track msg.id; let idx = $index; let isLast = $last) {
             @if (msg.role === 'user') {
@@ -396,6 +583,14 @@ import type {
                               [sources]="branch.sources"
                               [streaming]="!!branch.isStreaming"
                             />
+
+                            @if (branch.researchCheckpoint) {
+                              <app-research-checkpoint-card
+                                [checkpoint]="branch.researchCheckpoint"
+                                [disabled]="isStreaming() || isSwitching()"
+                                (confirm)="onConfirmCheckpoint(msg.id, branch.id, $event)"
+                              />
+                            }
                           </lk-message-branch-item>
                         }
                       </lk-message-branch-content>
@@ -420,6 +615,34 @@ import type {
                               aria-hidden="true"
                             />
                           </button>
+                          @if (activeBranch(msg)?.isResearchReview && (activeBranch(msg)?.sources?.length ?? 0) > 0 && !activeBranch(msg)?.isStreaming) {
+                            <button
+                              lkMessageAction
+                              tooltip="Copy BibTeX"
+                              label="Copy BibTeX citations"
+                              data-testid="copy-bibtex-button"
+                              (click)="copyBibTeX.emit(msg.id)"
+                            >
+                              <svg
+                                [lucideIcon]="copiedBibTeXMessageId() === msg.id ? CheckIcon : FileCodeIcon"
+                                class="size-3.5"
+                                aria-hidden="true"
+                              />
+                            </button>
+                            <button
+                              lkMessageAction
+                              tooltip="Export Markdown"
+                              label="Export review as Markdown"
+                              data-testid="export-review-markdown-button"
+                              (click)="exportReviewMarkdown.emit(msg.id)"
+                            >
+                              <svg
+                                [lucideIcon]="DownloadIcon"
+                                class="size-3.5"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          }
                           @if (isLast) {
                             <button
                               lkMessageAction
@@ -456,16 +679,39 @@ export class ChatMessageThreadComponent {
   readonly models = input.required<readonly ChatModelOption[]>();
   readonly fallbackModelName = input.required<string>();
   readonly copiedMessageId = input<string | null>(null);
+  readonly copiedBibTeXMessageId = input<string | null>(null);
   readonly isStreaming = input<boolean>(false);
   readonly isSwitching = input<boolean>(false);
+  readonly mode = input<ChatThreadMode>('chat');
+  readonly researchExecutionMode = input<ResearchExecutionMode>('auto');
+  readonly researchOptions = input<ResearchOptions>({});
 
   readonly branchChange = output<{ messageId: string; branchIndex: number }>();
   readonly copyBranch = output<{ messageId: string; content: string }>();
   readonly regenerate = output<string>();
+  readonly modeChange = output<ChatThreadMode>();
+  readonly researchExecutionModeChange = output<ResearchExecutionMode>();
+  readonly researchOptionsChange = output<Partial<ResearchOptions>>();
+  readonly confirmCheckpoint = output<{
+    messageId: string;
+    branchId: string;
+    selectedPaperIds: readonly string[];
+    outlineMarkdown: string;
+  }>();
+  readonly copyBibTeX = output<string>();
+  readonly exportReviewMarkdown = output<string>();
 
+  protected readonly researchOptionsOpen = signal(false);
+
+  protected readonly BookOpenIcon = LucideBookOpen;
   protected readonly CheckIcon = LucideCheck;
+  protected readonly ChevronDownIcon = LucideChevronDown;
   protected readonly CopyIcon = LucideCopy;
+  protected readonly DownloadIcon = LucideDownload;
+  protected readonly FileCodeIcon = LucideFileCode;
   protected readonly FileTextIcon = LucideFileText;
+  protected readonly MessageSquareIcon = LucideMessageSquare;
+  protected readonly SlidersIcon = LucideSlidersHorizontal;
 
   protected readonly streamAnnouncement = computed(() => {
     if (this.isStreaming()) return 'Generating response';
@@ -544,6 +790,57 @@ export class ChatMessageThreadComponent {
     if (active) {
       this.copyBranch.emit({ messageId: msg.id, content: active.content });
     }
+  }
+
+  protected onConfirmCheckpoint(
+    messageId: string,
+    branchId: string,
+    event: ResearchCheckpointConfirmEvent,
+  ): void {
+    this.confirmCheckpoint.emit({
+      messageId,
+      branchId,
+      selectedPaperIds: event.selectedPaperIds,
+      outlineMarkdown: event.outlineMarkdown,
+    });
+  }
+
+  protected onYearFromInput(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const parsed = raw ? Number.parseInt(raw, 10) : null;
+    this.researchOptionsChange.emit({
+      yearFrom: parsed != null && Number.isFinite(parsed) ? parsed : null,
+    });
+  }
+
+  protected onYearToInput(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    const parsed = raw ? Number.parseInt(raw, 10) : null;
+    this.researchOptionsChange.emit({
+      yearTo: parsed != null && Number.isFinite(parsed) ? parsed : null,
+    });
+  }
+
+  protected onMaxPapersChange(event: Event): void {
+    const parsed = Number.parseInt((event.target as HTMLSelectElement).value, 10);
+    if (Number.isFinite(parsed)) {
+      this.researchOptionsChange.emit({ maxPapers: parsed });
+    }
+  }
+
+  protected onArxivOnlyChange(event: Event): void {
+    this.researchOptionsChange.emit({
+      arxivOnly: (event.target as HTMLInputElement).checked,
+    });
+  }
+
+  protected onExtraKeywordsInput(event: Event): void {
+    const raw = (event.target as HTMLInputElement).value;
+    const extraKeywords = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    this.researchOptionsChange.emit({ extraKeywords });
   }
 
   protected formatBytes(bytes: number): string {

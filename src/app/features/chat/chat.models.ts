@@ -3,6 +3,11 @@ import type { AttachmentState } from '../../components/ui/attachment';
 import type { ChatSubmitStatus } from '../../components/ui/prompt-input';
 import type { EngineKind } from '../../services/ai-engines/ai-engine.types';
 import type { EngineModalityCapabilities } from '../../services/model-management.types';
+import type {
+  ChatThreadMode,
+  ResearchCheckpointState,
+  ResearchThreadState,
+} from '../../services/research/research.models';
 
 export interface ChatModelOption {
   readonly id: string;
@@ -49,7 +54,7 @@ export interface ChatThoughtStep {
   readonly label: string;
   readonly description?: string;
   readonly status: 'pending' | 'active' | 'complete';
-  readonly kind?: 'init' | 'rag' | 'search' | 'reasoning';
+  readonly kind?: 'init' | 'rag' | 'search' | 'reasoning' | 'rerank' | 'plan';
   readonly searchResults?: readonly string[];
   readonly content?: string;
 }
@@ -66,6 +71,8 @@ export interface ChatResponseBranch {
   readonly sources: readonly ChatSourceLink[];
   readonly content: string;
   readonly isStreaming?: boolean;
+  readonly isResearchReview?: boolean;
+  readonly researchCheckpoint?: ResearchCheckpointState;
 }
 
 export interface ChatMessage {
@@ -93,7 +100,10 @@ export type ChatTraceSpanKind =
   | 'memory_load'
   | 'memory_tool'
   | 'memory_evict'
-  | 'heartbeat';
+  | 'heartbeat'
+  | 'research_keywords'
+  | 'research_rerank'
+  | 'research_plan';
 
 export interface ChatTraceSpan {
   readonly id: string;
@@ -167,6 +177,8 @@ export interface ChatThread {
   readonly title: string;
   readonly updatedAt: string;
   readonly modelId: string;
+  readonly mode?: ChatThreadMode;
+  readonly researchState?: ResearchThreadState;
   readonly messages: readonly ChatMessage[];
   readonly traces?: readonly ChatTrace[];
   readonly compactedSummary?: string;
@@ -188,6 +200,9 @@ export interface ChatResponseRequest {
   readonly branchId: string;
   readonly prompt: string;
   readonly model: ChatModelOption;
+  readonly mode?: ChatThreadMode;
+  readonly researchState?: ResearchThreadState;
+  readonly researchResumeCheckpoint?: boolean;
   readonly reasoningEnabled: boolean;
   readonly ragEnabled?: boolean;
   readonly webSearch?: boolean;
@@ -205,6 +220,7 @@ export interface ChatResponseCallbacks {
   readonly onComplete: () => void;
   readonly onError?: (userMessage: string, detail?: unknown) => void;
   readonly onTraceEvent?: (event: ChatTraceEvent) => void;
+  readonly onUpdateResearchState?: (state: ResearchThreadState) => void;
 }
 
 /**

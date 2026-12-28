@@ -4,6 +4,10 @@ import { Router } from '@angular/router';
 import { messagesToMarkdown } from '../../components/ui/conversation';
 import type { PromptSubmitMessage } from '../../components/ui/prompt-input';
 import { LkTabs, LkTabsContent, LkTabsList, LkTabsTrigger } from '../../components/ui/tabs';
+import {
+  generateBibTeX,
+  generateReviewMarkdown,
+} from '../../services/research/litllm-bibtex.utils';
 import { ChatStore } from './chat.store';
 import { ChatHeaderComponent } from './components/chat-header/chat-header.component';
 import { ChatMessageThreadComponent } from './components/chat-message-thread/chat-message-thread.component';
@@ -50,11 +54,28 @@ import { ChatTracePanelComponent } from './components/chat-trace-panel/chat-trac
           [models]="store.models()"
           [fallbackModelName]="store.activeModel()?.name ?? 'Local AI'"
           [copiedMessageId]="store.copiedMessageId()"
+          [copiedBibTeXMessageId]="copiedBibTeXMessageId()"
           [isStreaming]="store.chatStatus() === 'streaming'"
           [isSwitching]="store.isSwitchingEngine()"
+          [mode]="store.activeMode()"
+          [researchExecutionMode]="store.researchExecutionMode()"
+          [researchOptions]="store.researchOptions()"
           (branchChange)="store.setMessageBranch($event.messageId, $event.branchIndex)"
           (copyBranch)="store.copyBranchContent($event.messageId, $event.content)"
           (regenerate)="store.regenerateResponse($event)"
+          (modeChange)="store.setDraftMode($event)"
+          (researchExecutionModeChange)="store.setResearchExecutionMode($event)"
+          (researchOptionsChange)="store.updateResearchOptions($event)"
+          (confirmCheckpoint)="
+            store.confirmResearchCheckpoint(
+              $event.messageId,
+              $event.branchId,
+              $event.selectedPaperIds,
+              $event.outlineMarkdown
+            )
+          "
+          (copyBibTeX)="handleCopyBibTeX($event)"
+          (exportReviewMarkdown)="handleExportReviewMarkdown($event)"
         />
 
         @if (activeTab() === 'chat') {
@@ -62,9 +83,11 @@ import { ChatTracePanelComponent } from './components/chat-trace-panel/chat-trac
             [models]="store.models()"
             [selectedModel]="store.activeModel()"
             [activeThreadKey]="store.activeThreadId()"
-            [reasoningEnabled]="store.reasoningEnabled()"
-            [ragEnabled]="store.ragEnabled()"
-            [searchEnabled]="store.searchEnabled()"
+            [isResearchMode]="store.isResearchMode()"
+            [modelSupportsReasoning]="store.modelSupportsReasoning()"
+            [reasoningEnabled]="store.effectiveReasoningEnabled()"
+            [ragEnabled]="store.effectiveRagEnabled()"
+            [searchEnabled]="store.effectiveSearchEnabled()"
             [hasKnowledgeDocs]="store.hasKnowledgeDocs()"
             [status]="store.chatStatus()"
             [isSwitching]="store.isSwitchingEngine()"
@@ -74,7 +97,7 @@ import { ChatTracePanelComponent } from './components/chat-trace-panel/chat-trac
             [contextUsedTokens]="store.contextUsage().totalTokens"
             [contextMaxTokens]="8000"
             [contextUsage]="store.contextUsage()"
-            [suggestions]="store.suggestions"
+            [suggestions]="store.isResearchMode() ? [] : store.suggestions"
             (submitPrompt)="handlePromptSubmit($event)"
             (stopStreaming)="store.stopStreaming()"
             (selectSuggestion)="handleSuggestion($event)"
@@ -98,6 +121,7 @@ import { ChatTracePanelComponent } from './components/chat-trace-panel/chat-trac
 export class ChatWorkspaceComponent {
   readonly id = input<string | undefined>(undefined);
   protected readonly activeTab = signal<'chat' | 'trace'>('chat');
+  protected readonly copiedBibTeXMessageId = signal<string | null>(null);
 
   protected readonly store = inject(ChatStore);
   private readonly router = inject(Router);
@@ -138,6 +162,44 @@ export class ChatWorkspaceComponent {
 
   protected handleSuggestion(prompt: string): void {
     this.store.sendMessage(prompt, []);
+  }
+
+  protected handleCopyBibTeX(messageId: string): void {
+    const thread = this.store.activeThread();
+    const papers = (thread.researchState?.paperPool ?? []).filter((p) => p.selected);
+    const pool = papers.length > 0 ? papers : (thread.researchState?.paperPool ?? []);
+    if (pool.length === 0) return;
+
+    const bibtex = generateBibTeX(pool);
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(bibtex);
+    }
+    this.copiedBibTeXMessageId.set(messageId);
+    setTimeout(() => {
+      if (this.copiedBibTeXMessageId() === messageId) {
+        this.copiedBibTeXMessageId.set(null);
+      }
+    }, 1600);
+  }
+
+  protected handleExportReviewMarkdown(messageId: string): void {
+    if (!this.isBrowser) return;
+    const thread = this.store.activeThread();
+    const msg = thread.messages.find((m) => m.id === messageId);
+    const branch = msg?.branches?.[msg.activeBranchIndex ?? 0] ?? msg?.branches?.[0];
+    if (!branch?.content) return;
+
+    const papers = (thread.researchState?.paperPool ?? []).filter((p) => p.selected);
+    const pool = papers.length > 0 ? papers : (thread.researchState?.paperPool ?? []);
+    const markdown = generateReviewMarkdown(thread.title, branch.content, pool);
+
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = this.doc.createElement('a');
+    link.href = url;
+    link.download = `${thread.id}-literature-review.md`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
   protected downloadTranscript(): void {

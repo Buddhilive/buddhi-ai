@@ -59,3 +59,32 @@ BuddhiAI's long-term fact extraction, lifecycle reconciliation, and bi-temporal 
 - **On-Device 2-Pass Consolidation Pipeline:** Consolidates the paper's extraction and conflict-resolution stages into two stateless (`rawMode`) JSON passes—Pass 1 extracts atomic facts and `(subject, relation, object)` triplets with 3-tier scoping (`user`, `persona`, `thread`), and Pass 2 reconciles `ADD`, `UPDATE`, `DELETE`, and `NOOP` operations against retrieved neighbors—using Chrome Prompt API `responseConstraint` when available and resilient JSON parsing/repair with safe `NOOP` fallback.
 - **Batch & Preemptible Scheduling:** Runs consolidation every `N` turns (default `5`), on chat compaction, or on manual request via **Consolidate now**, optionally preferring Chrome Built-in AI to avoid LiteRT-LM KV-cache churn and immediately aborting in-flight runs when the user sends a new message.
 - **Selectable Memory Modes (`Off | MemGPT | Mem0 | Hybrid`):** Lets users run pure MemGPT, pure Mem0g, or Hybrid mode (where MemGPT manages Core Memory, Recall, and context budgeting while Mem0g owns scoped Archival facts and the knowledge graph).
+
+## LitLLM — LLMs for Literature Review: Are we there yet?
+
+BuddhiAI's in-chat **Research** mode (`src/app/services/research/`) is inspired by and adapted from the **LitLLM** research paper and open-source toolkit:
+
+- **Paper:** *LitLLMs, LLMs for Literature Review: Are we there yet?*
+- **Authors:** Shubham Agarwal, Gaurav Sahu, Abhay Puri, Issam Hadj Laradji, Krishnamurthy Dj Dvijotham, Jason Stanley, Laurent Charlin, and Christopher Joseph Pal (ServiceNow Research & Mila - Quebec AI Institute)
+- **arXiv:** [arXiv:2412.15249v2](https://arxiv.org/html/2412.15249v2)
+- **Repository:** [LitLLM/LitLLM](https://github.com/LitLLM/LitLLM)
+
+### Citation
+
+```bibtex
+@article{agarwal2024llms,
+  title={LitLLMs, LLMs for Literature Review: Are we there yet?},
+  author={Agarwal, Shubham and Sahu, Gaurav and Puri, Abhay and Laradji, Issam Hadj and Dvijotham, Krishnamurthy Dj and Stanley, Jason and Charlin, Laurent and Pal, Christopher Joseph},
+  journal={Transactions on Machine Learning Research (TMLR)},
+  year={2025}
+}
+```
+
+### How BuddhiAI Adapts LitLLM
+
+- **4-Stage In-Browser Pipeline (`LitLlmPipelineService`):** Decomposes literature review generation into discrete **Keyword & Query Extraction**, **OpenAlex Retrieval** (plus local Knowledge Base chunks when ready), **Hybrid Re-ranking**, and **Plan-Based Generation**—all running directly in the browser using local WebGPU (`LiteRT-LM`) or Built-in AI (`Gemini Nano`) engines.
+- **OpenAlex Multi-Query Retrieval & Filtering:** Extracts 3–5 targeted academic queries from the user's abstract or topic using stateless `rawMode` structured JSON calls, merges optional user-supplied keywords, deduplicates works across queries, and supports optional publication year range and arXiv-only filters via `OpenAlexSearchService`.
+- **Hybrid Re-ranking for Local Models:** Pre-filters candidate papers using local `EmbeddingGemma` cosine similarity when loaded (gracefully falling back to OpenAlex relevance and citation ranking), followed by a single-pass LLM relevance scoring and attribution step with adaptive abstract truncation budgets.
+- **Auto & Guided Plan-Based Synthesis:** Supports both **Auto** mode (streaming end-to-end) and **Guided** mode, which pauses after generating a thematic outline to render an interactive checkpoint card (`ResearchCheckpointCardComponent`) where users can toggle candidate papers, edit the outline, or steer via chat before synthesis.
+- **Grounded Output, Follow-ups & Export:** Runs synthesis and follow-up turns in `rawMode` with no persona preamble, binds inline citations to BuddhiAI's `LkSources` links, persists the retrieved paper pool in PGlite (`chats.research_state`) for context-aware follow-ups with supplementary `search_openalex` tool calls, and provides one-click **Copy BibTeX** and **Export Markdown** actions (`litllm-bibtex.utils.ts`).
+- **Observability:** Traces each pipeline stage (`research_keywords`, `search`, `research_rerank`, `research_plan`, `generation`) as spans in BuddhiAI's Trace panel.

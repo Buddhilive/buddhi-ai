@@ -76,6 +76,7 @@ function makeManagedModel(
     status,
     isSupported: status !== 'unavailable',
     downloadAbility: { allowed: true, reasons: [] },
+    uploadAbility: { allowed: true, reasons: [] },
     downloadState: {
       modelId: id,
       status: 'idle',
