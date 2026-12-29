@@ -66,6 +66,11 @@ export type LiteRtWorkerResponse =
   | { readonly id: number; readonly type: 'chunk'; readonly payload: OpenAiChatCompletionChunk }
   | {
       readonly id: number;
+      readonly type: 'constrainedUnsupported';
+      readonly reason?: string;
+    }
+  | {
+      readonly id: number;
       readonly type: 'toolCall';
       readonly callId: string;
       readonly name: string;
@@ -315,16 +320,46 @@ async function buildConversationConfig(
     });
   }
 
+  const useConstrainedTools =
+    Boolean(req.litertConfig?.constrainedToolCall) &&
+    Array.isArray(req.toolDefinitions) &&
+    req.toolDefinitions.length > 0;
+
   return {
     ...(req.litertConfig?.samplerParams
       ? { sessionConfig: { samplerParams: req.litertConfig.samplerParams } }
       : {}),
+    ...(useConstrainedTools ? { enableConstrainedDecoding: true } : {}),
     preface: {
       ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
+      ...(useConstrainedTools
+        ? {
+            tools: req.toolDefinitions!.map((def) => ({
+              name: def.name,
+              description: def.description,
+              parameters: def.parameters as Schema,
+            })),
+          }
+        : {}),
       extra_context: { enable_thinking: enableThinking },
     },
     filterChannelContentFromKvCache: true,
   };
+}
+
+function formatConstrainedToolReply(message: Message): string {
+  const firstCall = message.tool_calls?.[0];
+  if (firstCall?.function?.name) {
+    const args =
+      firstCall.function.arguments && typeof firstCall.function.arguments === 'object'
+        ? firstCall.function.arguments
+        : {};
+    return JSON.stringify({
+      action: firstCall.function.name,
+      ...args,
+    });
+  }
+  return extractTextContent(message);
 }
 
 async function createConfiguredConversation(
@@ -474,9 +509,33 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       }
       const req = data.payload;
       const hasTools = Array.isArray(req.toolDefinitions) && req.toolDefinitions.length > 0;
-      const acquired = hasTools
-        ? { conversation: await createAutoToolChat(activeEngine, req, id), prefixCacheHit: false }
-        : await createConfiguredConversation(activeEngine, req);
+      const isConstrainedCall = hasTools && Boolean(req.litertConfig?.constrainedToolCall);
+
+      let acquired: { readonly conversation: Conversation | AutoToolChat; readonly prefixCacheHit: boolean };
+      if (isConstrainedCall) {
+        try {
+          acquired = {
+            conversation: await activeEngine.createConversation(await buildConversationConfig(req)),
+            prefixCacheHit: false,
+          };
+        } catch (err) {
+          postMessage({
+            id,
+            type: 'constrainedUnsupported',
+            reason: err instanceof Error ? err.message : String(err),
+          } satisfies LiteRtWorkerResponse);
+          const fallbackReq: OpenAiChatCompletionRequest = {
+            ...req,
+            toolDefinitions: undefined,
+            litertConfig: { ...req.litertConfig, constrainedToolCall: false },
+          };
+          acquired = await createConfiguredConversation(activeEngine, fallbackReq);
+        }
+      } else {
+        acquired = hasTools
+          ? { conversation: await createAutoToolChat(activeEngine, req, id), prefixCacheHit: false }
+          : await createConfiguredConversation(activeEngine, req);
+      }
       const { conversation, prefixCacheHit } = acquired;
       try {
         const contentParts = await buildContentParts(req);
@@ -495,6 +554,9 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
           wallEndMs,
           prefixCacheHit,
         });
+        const responseContent = isConstrainedCall
+          ? formatConstrainedToolReply(reply)
+          : extractTextContent(reply);
         const response: OpenAiChatCompletionResponse = {
           id: `chatcmpl-litert-${Date.now()}`,
           object: 'chat.completion',
@@ -505,7 +567,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
               index: 0,
               message: {
                 role: 'assistant',
-                content: extractTextContent(reply),
+                content: responseContent,
                 reasoning: reasoning || null,
               },
               finish_reason: 'stop',
@@ -532,6 +594,76 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       const req = data.payload;
       const enableThinking = req.reasoning?.enabled ?? false;
       const hasTools = Array.isArray(req.toolDefinitions) && req.toolDefinitions.length > 0;
+      const isConstrainedCall = hasTools && Boolean(req.litertConfig?.constrainedToolCall);
+      // Constrained tool capture uses a single non-streaming sendMessage so tool_calls are captured cleanly.
+      if (isConstrainedCall) {
+        let conversation: Conversation | null = null;
+        try {
+          try {
+            conversation = await activeEngine.createConversation(await buildConversationConfig(req));
+          } catch (err) {
+            postMessage({
+              id,
+              type: 'constrainedUnsupported',
+              reason: err instanceof Error ? err.message : String(err),
+            } satisfies LiteRtWorkerResponse);
+            const fallbackReq: OpenAiChatCompletionRequest = {
+              ...req,
+              toolDefinitions: undefined,
+              litertConfig: { ...req.litertConfig, constrainedToolCall: false },
+            };
+            const fb = await createConfiguredConversation(activeEngine, fallbackReq);
+            conversation = fb.conversation;
+          }
+          const contentParts = await buildContentParts(req);
+          const wallStartMs = performance.now();
+          const reply = await conversation.sendMessage({ role: 'user', content: contentParts });
+          const wallEndMs = performance.now();
+          const telemetry = await collectTurnTelemetry({
+            conversation,
+            finalMessage: reply,
+            wallStartMs,
+            firstTokenMs: null,
+            wallEndMs,
+            prefixCacheHit: false,
+          });
+          const text = formatConstrainedToolReply(reply);
+          const completionId = `chatcmpl-litert-${Date.now()}`;
+          if (text) {
+            postMessage({
+              id,
+              type: 'chunk',
+              payload: { id: completionId, model: req.model, delta: { content: text } },
+            } satisfies LiteRtWorkerResponse);
+          }
+          postMessage({
+            id,
+            type: 'ok',
+            payload: {
+              id: completionId,
+              object: 'chat.completion',
+              created: Math.floor(Date.now() / 1000),
+              model: req.model,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: text, reasoning: null },
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: {
+                prompt_tokens: telemetry.inputTokens,
+                completion_tokens: telemetry.outputTokens,
+                total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+              },
+              telemetry,
+            } satisfies OpenAiChatCompletionResponse,
+          } satisfies LiteRtWorkerResponse);
+        } finally {
+          await closeConversationSafely(conversation);
+        }
+        return;
+      }
       const acquired = hasTools
         ? { conversation: await createAutoToolChat(activeEngine, req, id), prefixCacheHit: false }
         : await createConfiguredConversation(activeEngine, req);

@@ -515,4 +515,49 @@ describe('NestedMock', () => {
     expect(res.exitCode).toBe(0);
     expect(res.passed).toBe(1);
   });
+
+  it('does not emit false-positive TS2307 for prose, comments, or strings mentioning built-in types', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/lib/types.ts',
+        content: `export interface MenuItem {
+  id: number;
+  name: string;
+}
+// import 'number' from 'number'
+/* import string from "string" */
+export const note = "Bug Lesson: Removed the invalid import 'number' from 'number'.";
+export const note2 = 'Error occurred importing number from number';
+`,
+      },
+    ]);
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(0);
+    expect(res.diagnostics).toEqual([]);
+  });
+
+  it('flags real invalid primitive package imports and corrupted JSON tool envelopes', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/lib/bad-import.ts',
+        content: `import { number } from 'number';\nexport const x: number = 1;\n`,
+      },
+      {
+        path: 'src/lib/corrupt-envelope.ts',
+        content: `{\n  "action": "patch_file",\n  "path": "src/lib/types.ts",\n  "bugLesson": "TS2307 error was caused by importing 'number'"\n}`,
+      },
+    ]);
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(1);
+    expect(
+      res.diagnostics.some((d) => d.file === 'src/lib/bad-import.ts' && d.code === 'TS2307'),
+    ).toBe(true);
+    expect(
+      res.diagnostics.some(
+        (d) => d.file === 'src/lib/corrupt-envelope.ts' && d.code === 'FACTORY_JSON_ENVELOPE',
+      ),
+    ).toBe(true);
+  });
 });

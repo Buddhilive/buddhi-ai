@@ -42,8 +42,178 @@ const REGEX_PRECEDE_KEYWORDS = new Set([
   'do',
 ]);
 
-const IMPORT_SPECIFIER_RE =
-  /(?:import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?|export\s+(?:type\s+)?(?:\*|\{[\s\S]*?\})\s+from\s+)['"]([^'"]+)['"]/g;
+const IMPORT_STMT_RE =
+  /^[ \t]*(?:import\s+(?:type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)?|export\s+(?:type\s+)?(?:\*|\{[^}]*\})\s+from\s+)(['"])([^'"\n]+)\1/gm;
+
+/**
+ * Returns a same-length copy of `source` with comments, string/template literal bodies
+ * (outside `${...}`), and regex literal bodies replaced with spaces so regex-based
+ * statement scanners never match prose inside comments, strings, or JSON values.
+ */
+function maskNonCode(source: string, isJsx = false): string {
+  const chars = source.split('');
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let inRegex = false;
+  let inRegexCharClass = false;
+  let escaped = false;
+  const braceStack: boolean[] = [];
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1] ?? '';
+
+    if (ch === '\n') {
+      inLineComment = false;
+      inSingle = false;
+      inDouble = false;
+      inRegex = false;
+      inRegexCharClass = false;
+      escaped = false;
+      continue;
+    }
+
+    if (inLineComment) {
+      chars[i] = ' ';
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        inBlockComment = false;
+        i++;
+      } else {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+    if (inRegex) {
+      chars[i] = ' ';
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '[') inRegexCharClass = true;
+      else if (ch === ']') inRegexCharClass = false;
+      else if (ch === '/' && !inRegexCharClass) inRegex = false;
+      continue;
+    }
+    if (inSingle) {
+      if (escaped) {
+        chars[i] = ' ';
+        escaped = false;
+      } else if (ch === '\\') {
+        chars[i] = ' ';
+        escaped = true;
+      } else if (ch === "'") {
+        inSingle = false;
+      } else {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (escaped) {
+        chars[i] = ' ';
+        escaped = false;
+      } else if (ch === '\\') {
+        chars[i] = ' ';
+        escaped = true;
+      } else if (ch === '"') {
+        inDouble = false;
+      } else {
+        chars[i] = ' ';
+      }
+      continue;
+    }
+    if (inTemplate) {
+      if (escaped) {
+        chars[i] = ' ';
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        chars[i] = ' ';
+        escaped = true;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        inTemplate = false;
+        braceStack.push(true);
+        i++;
+        continue;
+      }
+      if (ch === '`') {
+        inTemplate = false;
+        continue;
+      }
+      chars[i] = ' ';
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && canStartRegexLiteral(source, i, isJsx)) {
+      chars[i] = ' ';
+      inRegex = true;
+      inRegexCharClass = false;
+      continue;
+    }
+    if (ch === "'") {
+      const prev = i > 0 ? source[i - 1] : '';
+      if (isJsx && /[A-Za-z0-9]/.test(prev)) {
+        continue;
+      }
+      if (hasClosingQuoteOnLine(source, i, "'")) {
+        inSingle = true;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (hasClosingQuoteOnLine(source, i, '"')) {
+        inDouble = true;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      continue;
+    }
+    if (ch === '{') {
+      braceStack.push(false);
+    } else if (ch === '}') {
+      const wasTemplateExpr = braceStack.pop();
+      if (wasTemplateExpr) inTemplate = true;
+    }
+  }
+
+  return chars.join('');
+}
+
+function isCorruptedToolEnvelope(source: string): boolean {
+  const trimmed = source.trim();
+  if (!trimmed.startsWith('{')) return false;
+  return (
+    /"action"\s*:\s*"(?:patch_file|write_file|load_skill|inspect_ast)"/.test(trimmed) ||
+    (/"path"\s*:/.test(trimmed) && /"search"\s*:/.test(trimmed) && /"replace"\s*:/.test(trimmed))
+  );
+}
 
 /** Built-in TS primitive/global type names frequently hallucinated as npm packages by SLMs. */
 const INVALID_PRIMITIVE_PACKAGE_IMPORTS = new Set([
@@ -398,6 +568,17 @@ export function runBrowserTypecheck(
   for (const file of tsFiles) {
     const content = file.content;
 
+    // 0. Guard against corrupted tool-call JSON envelopes written directly into code files
+    if (isCorruptedToolEnvelope(content)) {
+      diagnostics.push({
+        file: file.path,
+        line: 1,
+        code: 'FACTORY_JSON_ENVELOPE',
+        message: 'File contains a tool-call JSON envelope instead of source code; restore source.',
+      });
+      continue;
+    }
+
     // 1. Balanced delimiter / syntax check
     const isJsxFile = file.path.endsWith('.tsx') || file.path.endsWith('.jsx');
     const balanceErr = checkBalancedDelimiters(content, isJsxFile);
@@ -411,10 +592,17 @@ export function runBrowserTypecheck(
     }
 
     // 2. Relative, `@/`, primitive-type hallucination, & unlisted package import check
-    IMPORT_SPECIFIER_RE.lastIndex = 0;
+    // Mask comments, string/template bodies, and regex literals so prose is never flagged.
+    const maskedContent = maskNonCode(content, isJsxFile);
+    IMPORT_STMT_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
-    while ((match = IMPORT_SPECIFIER_RE.exec(content)) !== null) {
-      const specifier = match[1];
+    while ((match = IMPORT_STMT_RE.exec(maskedContent)) !== null) {
+      const fullMatch = match[0];
+      const specOffset = fullMatch.lastIndexOf(match[2]);
+      const absStart = match.index + (specOffset >= 0 ? specOffset : 0);
+      const specifier =
+        specOffset >= 0 ? content.slice(absStart, absStart + match[2].length) : '';
+      if (!specifier.trim()) continue;
       const line = content.slice(0, match.index).split('\n').length;
       const target = resolveImportTarget(file.path, specifier);
       if (target) {

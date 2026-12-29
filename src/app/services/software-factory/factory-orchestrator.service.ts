@@ -1,6 +1,8 @@
 import { inject, Injectable, InjectionToken, signal } from '@angular/core';
 import { Subject } from 'rxjs';
+import { createActor } from 'xstate';
 import type {
+  EngineToolDefinition,
   OpenAiChatCompletionRequest,
   OpenAiChatCompletionResponse,
 } from '../ai-engines/ai-engine.types';
@@ -18,10 +20,15 @@ import {
   isBuddhiDocPath,
 } from './factory-buddhi-docs';
 import { FactoryComputeRouter } from './factory-compute-router';
+import { getFixToolsForMode } from './factory-action-tools';
+import { createFactoryFixMachine, type FixActionOutcome, type FixVerifyResult } from './factory-fix-machine';
 import {
   EvidenceLedger,
   FuzzyReplaceEngine,
+  looksLikeToolEnvelope,
+  normalizePatchText,
   RepeatCallTracker,
+  stripLineNumberPrefixes,
 } from './factory-guardrails';
 import { FactoryHarnessService } from './factory-harness.service';
 import { FactoryPersistenceService } from './factory-persistence.service';
@@ -214,6 +221,9 @@ export class FactoryOrchestratorService {
     maxRlmDepth: number;
   } | null = null;
   private readonly fuzzyReplace = new FuzzyReplaceEngine();
+  private readonly lastKnownGoodFiles = new Map<string, string>();
+  /** Feature flag for the XState v5 dev-fix statechart (legacy loop retained as fallback). */
+  useFixStatechart = true;
 
   private readonly defaultLlmAdapter: FactoryLlmAdapter = {
     ensureModelReady: async (modelId: string, signal?: AbortSignal) => {
@@ -2339,6 +2349,228 @@ export class FactoryOrchestratorService {
   }> {
     const { project, blueprint, targetFile, linkedTask, taskTestPaths, developerNote, rlmEnabled, signal } =
       params;
+
+    const verifyOnce = async (attempt: number): Promise<{
+      readonly raw: FactoryVerificationResult;
+      readonly machine: FixVerifyResult;
+      readonly appFiles: FactoryFileRecord[];
+    }> => {
+      if (signal.aborted) {
+        throw new DOMException('Aborted during Developer self-check.', 'AbortError');
+      }
+      this.setPhaseAndRole('coding', 'engineer', project.id);
+      const allFiles = await this.persistence.listFiles(project.id);
+      const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+
+      const verifyRes =
+        typeof this.computeRouter.verifyDeveloperSmokeCheck === 'function'
+          ? await this.computeRouter.verifyDeveloperSmokeCheck({
+              projectId: project.id,
+              files: appFiles,
+              command: blueprint.verificationCommand,
+              taskTestPaths,
+              targetFilePath: targetFile.path,
+              dependencyPaths: targetFile.dependencies,
+              computeMode: project.computeMode,
+              signal,
+              onChunk: (chunk) => this.appendConsoleChunk(chunk),
+            })
+          : await this.computeRouter.verifyProject({
+              projectId: project.id,
+              files: appFiles,
+              command: blueprint.verificationCommand,
+              computeMode: project.computeMode,
+              signal,
+              onChunk: (chunk) => this.appendConsoleChunk(chunk),
+            });
+
+      const passed = verifyRes.verified || verifyRes.status === 'ast_only';
+      if (passed) {
+        for (const f of appFiles) {
+          if (f.astStatus === 'valid' && !looksLikeToolEnvelope(f.content)) {
+            this.lastKnownGoodFiles.set(`${project.id}::${f.path}`, f.content);
+          }
+        }
+      } else {
+        // Snapshot any clean sibling files so rollback always has a valid base.
+        const errFiles = new Set(verifyRes.syntaxErrorFiles);
+        for (const f of appFiles) {
+          if (f.astStatus === 'valid' && !errFiles.has(f.path) && !looksLikeToolEnvelope(f.content)) {
+            this.lastKnownGoodFiles.set(`${project.id}::${f.path}`, f.content);
+          }
+        }
+      }
+
+      const targetRecord = appFiles.find((f) => f.path === targetFile.path);
+      const isCorrupt =
+        Boolean(targetRecord && !targetRecord.path.endsWith('.json') && looksLikeToolEnvelope(targetRecord.content)) ||
+        (verifyRes.digest?.digest ?? '').includes('FACTORY_JSON_ENVELOPE');
+
+      const summary = [
+        verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
+          ? `Runtime/Console errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
+          : '',
+        verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
+      ]
+        .filter((s) => s.trim().length > 0)
+        .join('\n')
+        .slice(0, 500);
+
+      return {
+        raw: verifyRes,
+        appFiles,
+        machine: {
+          passed,
+          corrupt: isCorrupt,
+          errorSignature: summary.slice(0, 200),
+          errorSummary: summary,
+          astValidCount: appFiles.filter((f) => f.astStatus === 'valid').length,
+          status: verifyRes.status,
+        },
+      };
+    };
+
+    if (this.useFixStatechart) {
+      let latestRaw: FactoryVerificationResult | undefined;
+      let latestAppFiles: FactoryFileRecord[] = [];
+      const machine = createFactoryFixMachine({
+        verify: async ({ attempt }) => {
+          const res = await verifyOnce(attempt);
+          latestRaw = res.raw;
+          latestAppFiles = res.appFiles;
+          return res.machine;
+        },
+        restore: async ({ targetPath, reason }) => {
+          const key = `${project.id}::${targetPath}`;
+          const saved = this.lastKnownGoodFiles.get(key);
+          if (!saved) {
+            return { restored: false, reason: 'No last-known-good snapshot available.' };
+          }
+          const existing = latestAppFiles.find((f) => f.path === targetPath);
+          const restored = await this.saveFactoryFile(
+            project.id,
+            targetPath,
+            existing?.language ?? inferLanguageFromPath(targetPath),
+            saved,
+            'valid',
+            false,
+          );
+          await this.harness.indexFileAst(project.id, restored).catch(() => undefined);
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'coding',
+            'engineer',
+            `Restored ${targetPath} from last-known-good snapshot (${reason}).`,
+            targetPath,
+          );
+          return { restored: true };
+        },
+        fixStep: async ({ targetPath, mode, attempt, maxAttempts, errorSummary, nudgeMessage }) => {
+          const allFiles = await this.persistence.listFiles(project.id);
+          const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+          const pointerTarget = latestRaw
+            ? extractFilePointerCandidate(latestRaw.digest?.file_pointers ?? [], appFiles)
+            : null;
+          const syntaxTarget =
+            latestRaw && latestRaw.syntaxErrorFiles.length > 0
+              ? (appFiles.find((f) => f.path === latestRaw!.syntaxErrorFiles[0]) ?? null)
+              : null;
+          const fixTarget =
+            pointerTarget ??
+            syntaxTarget ??
+            appFiles.find((f) => f.path === targetPath) ??
+            appFiles.find((f) => f.path === targetFile.path) ??
+            appFiles[appFiles.length - 1];
+          if (!fixTarget) {
+            return { kind: 'abort', message: `Target file ${targetPath} not found.` } satisfies FixActionOutcome;
+          }
+          const pairedTestFile =
+            taskTestPaths.length > 0
+              ? (appFiles.find((f) => taskTestPaths.includes(f.path)) ?? null)
+              : null;
+          const selfCheckComment = `Dev self-check failed (${attempt}/${maxAttempts}) on ${fixTarget.path}: ${errorSummary}`;
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'coding',
+            'engineer',
+            selfCheckComment.slice(0, 200),
+            fixTarget.path,
+          );
+          const fixRes = await this.runDeveloperFixTurn({
+            project,
+            blueprint,
+            targetFile: fixTarget,
+            allFiles: appFiles,
+            failureComment: selfCheckComment,
+            digest: latestRaw?.digest,
+            fallbackStderr: latestRaw?.stderr || latestRaw?.error || '',
+            developerNote: nudgeMessage
+              ? [developerNote, nudgeMessage].filter(Boolean).join('\n')
+              : developerNote,
+            stageLabel: 'Dev Self-Check',
+            maxAttempts,
+            attempt,
+            rlmEnabled,
+            failingTestSpecText: pairedTestFile?.content,
+            fixMode: mode,
+            signal,
+          });
+          await this.llm.flushConversation(signal);
+          if (fixRes.mutated) {
+            return { kind: 'applied', mutated: true, lesson: fixRes.lesson };
+          }
+          return {
+            kind: mode === 'rewrite' ? 'invalid' : 'repeat',
+            message: `Fix step (${mode}) did not mutate ${fixTarget.path}.`,
+          };
+        },
+        onTransition: (label) => {
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'coding',
+            'engineer',
+            `Fix statechart: ${label} (${targetFile.path})`,
+            targetFile.path,
+          );
+        },
+      });
+
+      const actor = createActor(machine, {
+        input: {
+          targetPath: targetFile.path,
+          maxAttempts: Math.max(1, FACTORY_MAX_DEV_SELF_FIX_RETRIES - params.initialAttempts),
+          maxPatchAttempts: 2,
+          maxRewriteAttempts: 1,
+          maxZeroProgressTurns: 3,
+        },
+      });
+      const output = await new Promise<ReturnType<typeof actor.getSnapshot>['output']>((resolve, reject) => {
+        actor.subscribe({
+          complete: () => resolve(actor.getSnapshot().output),
+          error: (err) => reject(err),
+        });
+        actor.start();
+      });
+      const passed = Boolean(output?.passed);
+      const totalAttempts = params.initialAttempts + (output?.attempts ?? 0);
+      const pauseReason = !passed
+        ? linkedTask
+          ? `[${linkedTask.displayKey}] ${output?.pauseReason ?? `Dev self-check failed after ${totalAttempts} attempt(s).`}`
+          : output?.pauseReason ?? `Dev self-check failed on ${targetFile.path}.`
+        : undefined;
+      return {
+        passed,
+        status: latestRaw?.status,
+        attempts: totalAttempts,
+        pauseReason,
+        lastResult: latestRaw,
+        lessons: output?.lessons ?? [],
+      };
+    }
+
     const lessons: string[] = [];
     let lastResult: FactoryVerificationResult | undefined;
     const evidenceLedger = new EvidenceLedger(3);
@@ -2515,6 +2747,7 @@ export class FactoryOrchestratorService {
     readonly attempt: number;
     readonly rlmEnabled: boolean;
     readonly failingTestSpecText?: string;
+    readonly fixMode?: 'patch' | 'rewrite';
     readonly signal: AbortSignal;
   }): Promise<{ readonly mutated: boolean; readonly lesson?: string }> {
     const {
@@ -2531,6 +2764,7 @@ export class FactoryOrchestratorService {
       attempt,
       rlmEnabled,
       failingTestSpecText,
+      fixMode,
       signal,
     } = params;
 
@@ -2573,8 +2807,15 @@ export class FactoryOrchestratorService {
     let rlmSliceText: string | undefined;
     let nudgeMessage: string | undefined;
     const MAX_INNER_FIX_STEPS = 4;
+    const useConstrained =
+      typeof this.liteRt?.supportsConstrainedTools === 'function' &&
+      this.liteRt.supportsConstrainedTools();
 
     for (let step = 0; step < MAX_INNER_FIX_STEPS; step++) {
+      const fixTools = getFixToolsForMode(fixMode ?? 'patch', {
+        allowRlm: rlmEnabled && rlmDepth === 0,
+        allowLoadSkill: skillLoads < 1,
+      });
       const fixItems = buildDeveloperQaFixPackItems({
         blueprint,
         targetFile: activeTargetFile,
@@ -2593,6 +2834,7 @@ export class FactoryOrchestratorService {
         stageLabel,
         maxAttempts,
         attempt,
+        constrainedMode: useConstrained,
       });
 
       const fixRaw = await this.runPackedTurn({
@@ -2601,6 +2843,7 @@ export class FactoryOrchestratorService {
         role: 'engineer',
         items: fixItems,
         rlmDepth,
+        tools: fixTools,
         signal,
       });
 
@@ -2608,27 +2851,43 @@ export class FactoryOrchestratorService {
       let action = parsedAction.ok ? parsedAction.value : null;
 
       // Safe fenced-code fallback when JSON parsing fails on a single complete code block.
+      // NEVER write a raw JSON tool-call envelope into a non-JSON source file.
       if (!action) {
         const fenced = parseCodingResponse(fixRaw, false, false);
-        if (fenced.ok && fenced.value.kind === 'code' && fenced.value.content.trim().length > 0) {
+        const isJsonTarget = activeTargetFile.path.toLowerCase().endsWith('.json');
+        if (
+          fenced.ok &&
+          fenced.value.kind === 'code' &&
+          fenced.value.content.trim().length > 0 &&
+          (isJsonTarget || !looksLikeToolEnvelope(fenced.value.content))
+        ) {
           action = {
             action: 'write_file',
-            path: targetFile.path,
-            language: targetFile.language,
+            path: activeTargetFile.path,
+            language: activeTargetFile.language,
             content: fenced.value.content,
           };
         } else {
-          nudgeMessage = `Previous fix response was invalid (${parsedAction.ok ? 'unknown error' : parsedAction.error}). Return valid JSON.`;
+          const envelopeHint =
+            fenced.ok && fenced.value.kind === 'code' && looksLikeToolEnvelope(fenced.value.content)
+              ? ' Do not output raw JSON envelopes with "context" or unescaped quotes.'
+              : '';
+          nudgeMessage = `Previous fix response was invalid (${parsedAction.ok ? 'unknown error' : parsedAction.error}).${envelopeHint} Return a single valid JSON object with only action/path/search/replace/bugLesson.`;
           continue;
         }
       }
 
-      const repeatDecision = repeatTracker.record(
-        action.action,
+      const repeatPayload =
         action.action === 'write_file'
           ? { path: action.path, len: action.content.length, hash: quickContentHash(action.content) }
-          : action,
-      );
+          : action.action === 'patch_file'
+            ? {
+                path: action.path,
+                search: normalizePatchText(action.search),
+                replace: normalizePatchText(action.replace),
+              }
+            : action;
+      const repeatDecision = repeatTracker.record(action.action, repeatPayload);
       if (repeatDecision.action === 'abort') {
         this.emitEvent(
           'guardrail_nudge',
@@ -2680,8 +2939,10 @@ export class FactoryOrchestratorService {
       }
 
       if (action.action === 'patch_file') {
-        if (action.search.trim() === action.replace.trim()) {
-          nudgeMessage = `patch_file was a no-op (search and replace are identical). Provide an actual code change for "${targetFile.path}".`;
+        const cleanSearch = stripLineNumberPrefixes(action.search);
+        const cleanReplace = stripLineNumberPrefixes(action.replace);
+        if (cleanSearch.trim() === cleanReplace.trim()) {
+          nudgeMessage = `patch_file was a no-op (search and replace are identical). Provide an actual code change for "${activeTargetFile.path}" without "N|" prefixes.`;
           if (step < MAX_INNER_FIX_STEPS - 1) continue;
           return { mutated: false };
         }
@@ -2693,8 +2954,8 @@ export class FactoryOrchestratorService {
         }
         const patchRes = this.fuzzyReplace.replace(
           fileToPatch.content,
-          action.search,
-          action.replace,
+          cleanSearch,
+          cleanReplace,
         );
         if (patchRes.ok) {
           const updated = await this.saveFactoryFile(
@@ -2742,6 +3003,12 @@ export class FactoryOrchestratorService {
       }
 
       if (action.action === 'write_file') {
+        const isJsonTarget = action.path.toLowerCase().endsWith('.json');
+        if (!isJsonTarget && looksLikeToolEnvelope(action.content)) {
+          nudgeMessage = `Rejected write_file for "${action.path}": content looks like a JSON tool-call envelope, not source code.`;
+          if (step < MAX_INNER_FIX_STEPS - 1) continue;
+          return { mutated: false };
+        }
         const allowedWritePaths = new Set<string>([
           ...mutableFiles.map((f) => f.path),
           ...blueprint.files.map((f) => f.path),
@@ -4256,6 +4523,7 @@ export class FactoryOrchestratorService {
     readonly items: readonly FactoryPackItem[];
     readonly rlmDepth: number;
     readonly prefixCacheKey?: string;
+    readonly tools?: readonly EngineToolDefinition[];
     readonly signal: AbortSignal;
   }): Promise<string> {
     // Update MemGPT Core Project Blocks deterministically at phase boundaries
@@ -4381,15 +4649,31 @@ export class FactoryOrchestratorService {
             : null;
 
         try {
+          const useConstrainedTools =
+            Boolean(params.tools?.length) &&
+            typeof this.liteRt?.supportsConstrainedTools === 'function' &&
+            this.liteRt.supportsConstrainedTools();
           response = await this.llm.complete(
             {
               model: params.project.modelId,
               rawMode: true,
-              temperature: params.phase === 'coding' || params.phase === 'verification' ? 0.2 : 0.3,
+              temperature: useConstrainedTools
+                ? 0.1
+                : params.phase === 'coding' || params.phase === 'verification'
+                  ? 0.2
+                  : 0.3,
               messages: [{ role: 'user', content: packResult.prompt }],
-              ...(params.prefixCacheKey
-                ? { litertConfig: { prefixCacheKey: params.prefixCacheKey } }
-                : {}),
+              ...(useConstrainedTools
+                ? {
+                    toolDefinitions: params.tools,
+                    litertConfig: {
+                      ...(params.prefixCacheKey ? { prefixCacheKey: params.prefixCacheKey } : {}),
+                      constrainedToolCall: true,
+                    },
+                  }
+                : params.prefixCacheKey
+                  ? { litertConfig: { prefixCacheKey: params.prefixCacheKey } }
+                  : {}),
             },
             {
               signal: turnController.signal,

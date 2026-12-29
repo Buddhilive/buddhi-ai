@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   EvidenceLedger,
   FuzzyReplaceEngine,
+  looksLikeToolEnvelope,
+  normalizePatchText,
   RepeatCallTracker,
+  stripLineNumberPrefixes,
 } from './factory-guardrails';
 
 describe('Phase 2: Software Factory Code Guardrails', () => {
@@ -211,6 +214,37 @@ describe('Phase 2: Software Factory Code Guardrails', () => {
       expect(t5.madeProgress).toBe(true);
       expect(t5.consecutiveZeroProgressTurns).toBe(0);
       expect(t5.shouldPause).toBe(false);
+    });
+  });
+
+  describe('Line-number prefix stripping & envelope detection', () => {
+    it('strips N| prefixes when >= 60% of non-empty lines match', () => {
+      const numbered = ' 10| export interface MenuItem {\n 11|   id: number;\n 12| }';
+      expect(stripLineNumberPrefixes(numbered)).toBe(
+        'export interface MenuItem {\n  id: number;\n}',
+      );
+      expect(normalizePatchText('11|   id: number;\r\n')).toBe('id: number;');
+    });
+
+    it('matches numbered search blocks inside FuzzyReplaceEngine', () => {
+      const engine = new FuzzyReplaceEngine();
+      const res = engine.replace(
+        'export interface MenuItem {\n  id: number;\n  name: string;\n}\n',
+        ' 11|   id: number;',
+        ' 11|   id: string;',
+      );
+      expect(res.ok).toBe(true);
+      expect(res.content).toContain('  id: string;');
+    });
+
+    it('detects valid and malformed JSON tool envelopes', () => {
+      expect(
+        looksLikeToolEnvelope(
+          '{\n  "action": "patch_file",\n  "path": "src/lib/types.ts",\n  "context": ["10| export interface MenuItem {"\n}',
+        ),
+      ).toBe(true);
+      expect(looksLikeToolEnvelope('export interface MenuItem { id: number; }')).toBe(false);
+      expect(looksLikeToolEnvelope('{"name": "buddhi-ai", "version": "1.0.0"}')).toBe(false);
     });
   });
 });

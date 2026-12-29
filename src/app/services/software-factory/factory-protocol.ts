@@ -1,4 +1,5 @@
 import { sanitizeFactoryZipPath } from './factory-persistence.service';
+import { stripLineNumberPrefixes } from './factory-guardrails';
 import type {
   FactoryAstSymbolRecord,
   FactoryAstSyntaxError,
@@ -792,9 +793,17 @@ export function parseQaActionResponse(raw: string): ParseResult<QaModelAction> {
   }
 
   if (action === 'patch_file') {
+    if ('context' in obj) {
+      return {
+        ok: false,
+        error: 'Do not include a "context" field in patch_file. Return only action, path, search, replace, and optional bugLesson.',
+      };
+    }
     const rawPath = typeof obj['path'] === 'string' ? obj['path'].trim() : '';
-    const search = typeof obj['search'] === 'string' ? obj['search'] : '';
-    const replace = typeof obj['replace'] === 'string' ? obj['replace'] : '';
+    const rawSearch = typeof obj['search'] === 'string' ? obj['search'] : '';
+    const rawReplace = typeof obj['replace'] === 'string' ? obj['replace'] : '';
+    const search = stripLineNumberPrefixes(rawSearch);
+    const replace = stripLineNumberPrefixes(rawReplace);
     if (!rawPath || !search) {
       return { ok: false, error: 'patch_file requires non-empty "path" and "search".' };
     }
@@ -811,12 +820,19 @@ export function parseQaActionResponse(raw: string): ParseResult<QaModelAction> {
   }
 
   if (action === 'write_file') {
+    if ('context' in obj) {
+      return {
+        ok: false,
+        error: 'Do not include a "context" field in write_file. Return only action, path, language, content, and optional bugLesson.',
+      };
+    }
     const rawPath = typeof obj['path'] === 'string' ? obj['path'].trim() : '';
     const rawContent = typeof obj['content'] === 'string' ? obj['content'] : '';
     if (!rawPath || !rawContent.trim()) {
       return { ok: false, error: 'write_file requires non-empty "path" and "content".' };
     }
-    const content = unwrapJsonFileEnvelope(rawContent, false) ?? rawContent;
+    const unwrapped = unwrapJsonFileEnvelope(rawContent, false) ?? rawContent;
+    const content = stripLineNumberPrefixes(unwrapped);
     const language =
       typeof obj['language'] === 'string' && obj['language'].trim().length > 0
         ? obj['language'].trim().toLowerCase()
@@ -1919,16 +1935,68 @@ export function buildDeveloperQaFixPackItems(params: {
   readonly stageLabel?: string;
   readonly maxAttempts?: number;
   readonly attempt: number;
+  readonly constrainedMode?: boolean;
 }): FactoryPackItem[] {
   const stageLabel = params.stageLabel ?? 'QA-Rejected Task';
   const maxAttempts = params.maxAttempts ?? FACTORY_MAX_QA_RETRIES;
-  const items: FactoryPackItem[] = [
-    {
-      id: 'sop:dev_qa_fix',
-      bucket: 'sop',
-      required: true,
-      priority: 100,
-      content: [
+  const sourceLines = params.targetFile.content.split('\n');
+  const targetLine = (() => {
+    const normalizedTarget = params.targetFile.path.replaceAll('\\', '/');
+    for (const ptr of params.digest?.file_pointers ?? []) {
+      const m = /^(.+?)(?:\((\d+)(?:,\d+)?\)|:(\d+)(?::\d+)?)$/.exec(ptr.trim());
+      if (!m) continue;
+      const p = m[1].replaceAll('\\', '/');
+      if (p === normalizedTarget || normalizedTarget.endsWith(p) || p.endsWith(normalizedTarget)) {
+        const parsed = Number.parseInt(m[2] ?? m[3] ?? '', 10);
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= sourceLines.length) {
+          return parsed;
+        }
+      }
+    }
+    return null;
+  })();
+
+  const errorLineFocusBlock =
+    targetLine !== null
+      ? (() => {
+          const lineText = sourceLines[targetLine - 1] ?? '';
+          const start = Math.max(0, targetLine - 3);
+          const end = Math.min(sourceLines.length, targetLine + 2);
+          const rawContext = sourceLines.slice(start, end).join('\n');
+          return [
+            `ERROR LINE (copy EXACTLY, no "N|" prefix):`,
+            `  line ${targetLine}: ${lineText}`,
+            `CONTEXT ±2 (raw, no line numbers):`,
+            `\`\`\`${params.targetFile.language}\n${rawContext}\n\`\`\``,
+          ].join('\n');
+        })()
+      : '';
+
+  const currentSourceBlock = (() => {
+    if (sourceLines.length <= 80 || targetLine === null) {
+      return `CURRENT SOURCE (line-numbered for reference only — never copy "N|"):\n\`\`\`${params.targetFile.language}\n${formatWithLineNumbers(params.targetFile.content)}\n\`\`\``;
+    }
+    const winStart = Math.max(0, targetLine - 26);
+    const winEnd = Math.min(sourceLines.length, targetLine + 25);
+    const slice = sourceLines
+      .slice(winStart, winEnd)
+      .map((l, idx) => `${String(winStart + idx + 1).padStart(3, ' ')}| ${l}`)
+      .join('\n');
+    return `CURRENT SOURCE WINDOW (lines ${winStart + 1}-${winEnd} of ${sourceLines.length}; line-numbered for reference only — never copy "N|"):\n\`\`\`${params.targetFile.language}\n${slice}\n\`\`\``;
+  })();
+
+  const sopLines = params.constrainedMode
+    ? [
+        `ROLE: Software Engineer (Fixing ${stageLabel} — Cycle ${params.attempt}/${maxAttempts}).`,
+        params.stageLabel
+          ? 'Your self-check failed before handing this task to QA. Fix the root cause cleanly.'
+          : 'QA failed verification and posted a review comment explaining the errors. Fix the root cause cleanly.',
+        'Call the most appropriate tool (prefer patch_file for small fixes).',
+        'Do NOT include "N|" line-number prefixes in search or replace.',
+        'Fix the actual bug; never delete or weaken tests.',
+        'Only edit files that exist in EXISTING PROJECT FILES (prefer TARGET FILE). Do NOT import modules that do not exist yet.',
+      ]
+    : [
         `ROLE: Software Engineer (Fixing ${stageLabel} — Cycle ${params.attempt}/${maxAttempts}).`,
         params.stageLabel
           ? 'Your self-check failed before handing this task to QA. Fix the root cause cleanly.'
@@ -1940,11 +2008,18 @@ export function buildDeveloperQaFixPackItems(params: {
         params.allowRlm
           ? '4. {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} (at most once per attempt)'
           : '',
+        'Do NOT include "N|" line-number prefixes in search or replace. Do NOT include a "context" field.',
         'Fix the actual bug; never delete or weaken tests.',
         'Only edit files that exist in EXISTING PROJECT FILES (prefer TARGET FILE). Do NOT import modules that do not exist yet.',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      ];
+
+  const items: FactoryPackItem[] = [
+    {
+      id: 'sop:dev_qa_fix',
+      bucket: 'sop',
+      required: true,
+      priority: 100,
+      content: sopLines.filter(Boolean).join('\n'),
     },
   ];
   if (params.capabilitiesText) {
@@ -1977,7 +2052,8 @@ export function buildDeveloperQaFixPackItems(params: {
         ? `DEPENDENCY AST SIGNATURES:\n${params.dependencySignaturesText.slice(0, 1400)}`
         : '',
       `TARGET FILE: ${params.targetFile.path} (${params.targetFile.language})`,
-      `CURRENT SOURCE (line-numbered):\n\`\`\`${params.targetFile.language}\n${formatWithLineNumbers(params.targetFile.content)}\n\`\`\``,
+      errorLineFocusBlock,
+      currentSourceBlock,
     ]
       .filter(Boolean)
       .join('\n\n'),

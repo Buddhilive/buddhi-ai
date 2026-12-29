@@ -206,6 +206,46 @@ function applyLineSpanReplace(
  *
  * Rejects ambiguous multi-matches at any stage to prevent silent corruption.
  */
+const LINE_NUMBER_PREFIX_RE = /^\s*\d+\|\s?/;
+
+/**
+ * Strips leading `N|` line-number prefixes (as emitted by `formatWithLineNumbers`)
+ * when at least 60% of non-empty lines carry them. Leaves normal code untouched.
+ */
+export function stripLineNumberPrefixes(text: string): string {
+  const lines = normalizeEol(text).split('\n');
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length === 0) return text;
+  const prefixedCount = nonEmpty.filter((l) => LINE_NUMBER_PREFIX_RE.test(l)).length;
+  if (prefixedCount / nonEmpty.length < 0.6) return text;
+  const eol = detectEol(text);
+  return lines.map((l) => l.replace(LINE_NUMBER_PREFIX_RE, '')).join(eol);
+}
+
+/**
+ * Normalizes patch text for semantic equality/repeat-call hashing.
+ */
+export function normalizePatchText(text: string): string {
+  return stripLineNumberPrefixes(normalizeEol(text)).trim();
+}
+
+/**
+ * Detects whether text looks like a raw Software Factory JSON tool-call envelope
+ * (valid or malformed) rather than source code.
+ */
+export function looksLikeToolEnvelope(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return false;
+  const hasActionKey = /"action"\s*:\s*"(?:patch_file|write_file|load_skill|inspect_ast)"/.test(
+    trimmed,
+  );
+  if (hasActionKey) return true;
+  const hasPatchPair =
+    /"search"\s*:/.test(trimmed) && /"replace"\s*:/.test(trimmed) && /"path"\s*:/.test(trimmed);
+  const hasEnvelopeExtras = /"bugLesson"\s*:/.test(trimmed) || /"context"\s*:\s*\[/.test(trimmed);
+  return hasPatchPair || (hasEnvelopeExtras && /"path"\s*:/.test(trimmed));
+}
+
 export class FuzzyReplaceEngine {
   replace(source: string, search: string, replacement: string): FuzzyReplaceResult {
     if (search.length === 0) {
@@ -222,8 +262,8 @@ export class FuzzyReplaceEngine {
 
     const eol = detectEol(source);
     const normSource = normalizeEol(source);
-    const normSearch = normalizeEol(search);
-    const normReplace = normalizeEol(replacement);
+    const normSearch = stripLineNumberPrefixes(normalizeEol(search));
+    const normReplace = stripLineNumberPrefixes(normalizeEol(replacement));
 
     // Stage 1: Exact substring match
     const exactIndices: number[] = [];

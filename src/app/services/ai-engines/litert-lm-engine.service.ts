@@ -96,6 +96,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
   readonly engineId = 'litert-lm' as const;
   readonly status = signal<EngineLifecycleStatus>('idle');
+  /** Flipped to false automatically if the loaded LiteRT-LM model rejects constrained tool decoding. */
+  readonly supportsConstrainedTools = signal<boolean>(true);
   readonly activeModelId = signal<string | null>(null);
   readonly lastError = signal<EngineErrorEvent | null>(null);
   readonly usingWorker = signal<boolean>(false);
@@ -437,12 +439,27 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     }
 
     const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
+    const isConstrainedCall =
+      Boolean(request.litertConfig?.constrainedToolCall) &&
+      Array.isArray(request.toolDefinitions) &&
+      request.toolDefinitions.length > 0;
+
     const baseConfig = {
       ...(request.litertConfig?.samplerParams
         ? { sessionConfig: { samplerParams: request.litertConfig.samplerParams } }
         : {}),
+      ...(isConstrainedCall ? { enableConstrainedDecoding: true } : {}),
       preface: {
         ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
+        ...(isConstrainedCall
+          ? {
+              tools: request.toolDefinitions!.map((def) => ({
+                name: def.name,
+                description: def.description,
+                parameters: def.parameters as Schema,
+              })),
+            }
+          : {}),
         extra_context: { enable_thinking: enableThinking },
       },
       filterChannelContentFromKvCache: true,
@@ -450,7 +467,23 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
     const prefixCacheKey = request.litertConfig?.prefixCacheKey?.trim();
     let prefixCacheHit = false;
-    const conversation = hasTools
+    const conversation = isConstrainedCall
+      ? await (async () => {
+          try {
+            return await this.mainThreadEngine!.createConversation(baseConfig);
+          } catch {
+            this.supportsConstrainedTools.set(false);
+            return this.mainThreadEngine!.createConversation({
+              ...baseConfig,
+              enableConstrainedDecoding: false,
+              preface: {
+                ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
+                extra_context: { enable_thinking: enableThinking },
+              },
+            });
+          }
+        })()
+      : hasTools
       ? await (async () => {
           const { AutoToolChat } = await import('@litert-lm/core');
           const mappedTools: ToolWithImplementation[] = (request.tools ?? []).map((t) => ({
@@ -502,7 +535,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     const completionId = `chatcmpl-litert-${Date.now()}`;
 
     try {
-      if (typeof conversation.sendMessageStreaming === 'function' && options?.onChunk) {
+      if (!isConstrainedCall && typeof conversation.sendMessageStreaming === 'function' && options?.onChunk) {
         const wallStartMs = performance.now();
         let firstTokenMs: number | null = null;
         const stream = conversation.sendMessageStreaming({
@@ -627,6 +660,19 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         wallEndMs,
         prefixCacheHit,
       );
+      const firstToolCall = reply.tool_calls?.[0];
+      const responseText =
+        isConstrainedCall && firstToolCall?.function?.name
+          ? JSON.stringify({
+              action: firstToolCall.function.name,
+              ...(firstToolCall.function.arguments &&
+              typeof firstToolCall.function.arguments === 'object'
+                ? firstToolCall.function.arguments
+                : {}),
+            })
+          : typeof reply.content === 'string'
+            ? reply.content
+            : '';
       return {
         id: completionId,
         object: 'chat.completion',
@@ -637,7 +683,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
             index: 0,
             message: {
               role: 'assistant',
-              content: typeof reply.content === 'string' ? reply.content : '',
+              content: responseText,
               reasoning: reasoning || null,
             },
             finish_reason: 'stop',
@@ -679,6 +725,10 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       if (!pending) return;
       if (data.type === 'chunk') {
         pending.onChunk?.(data.payload);
+        return;
+      }
+      if (data.type === 'constrainedUnsupported') {
+        this.supportsConstrainedTools.set(false);
         return;
       }
       if (data.type === 'toolCall') {

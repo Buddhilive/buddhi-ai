@@ -49,6 +49,8 @@ export interface LiteRtRequestConfig {
   };
   /** Optional prefix cache key to reuse a prefilled [Role + Blueprint] KV prefix via Conversation.clone(). */
   readonly prefixCacheKey?: string;
+  /** Capture the model's first tool call as JSON instead of executing it; enables constrained decoding. */
+  readonly constrainedToolCall?: boolean;
 }
 
 export interface EngineToolDefinition {

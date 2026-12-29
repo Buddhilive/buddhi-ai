@@ -17,7 +17,7 @@ import {
  *   (`playbook`, `starter_snippet`, `verify_check`)
  * - Scoped rules attached via APPLIES_TO / REQUIRES / DEPENDS_ON
  */
-export const BUILTIN_CAPABILITY_SEED_VERSION = 2;
+export const BUILTIN_CAPABILITY_SEED_VERSION = 3;
 
 export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNode[] = [
   // ---- Core Tools (4) ----
@@ -470,6 +470,8 @@ describe('ExampleCard', () => {
         'TS2693: Type-only declaration (`type`/`interface`) used as runtime value in `export default`. Fix: Export a real value/component or use `export type`.',
         'TS2300: Duplicate identifier in same scope (type-space or value-space). Fix: Delete the duplicate declaration.',
         'TS1005: Unbalanced delimiter (`{`, `(`, `[`). Fix: Check the reported line for missing closing braces, parens, JSX tags, or template `${...}`.',
+        'FACTORY_JSON_ENVELOPE: Source file contains a raw tool-call JSON envelope. Fix: Restore or rewrite the complete valid TypeScript/TSX source file.',
+        'PATCH DISCIPLINE: Always copy exact raw lines from ERROR LINE without "N|" line-number prefixes. Never include a "context" field in patch_file/write_file JSON.',
       ].join('\n'),
       verify_check: 'npx tsc --noEmit',
     },

@@ -425,6 +425,10 @@ export interface FactoryOrchestratorCheckpointState {
   readonly qaReport?: FactoryQaReportArtifact;
   readonly pauseReason?: string;
   readonly lastError?: string;
+  /** Serializable XState v5 snapshot for the dev-fix statechart. */
+  readonly devFixSnapshot?: unknown;
+  /** Last verified good content per workspace-relative file path for rollback. */
+  readonly lastKnownGood?: Readonly<Record<string, string>>;
 }
 
 export type FactoryOrchestratorEventKind =
