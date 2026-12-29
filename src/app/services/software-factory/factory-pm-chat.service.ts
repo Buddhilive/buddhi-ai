@@ -21,9 +21,17 @@ import {
   formatEpisodicNotesForPrompt,
   parseBaChatResponse,
 } from './factory-protocol';
+import { FactoryTraceStoreService } from './factory-trace-store.service';
+import {
+  makeFactoryTraceId,
+  toIsoTimestamp,
+  toPackBudgetView,
+} from './factory-trace.utils';
 import type {
   FactoryBlueprintDag,
   FactoryMessageRecord,
+  FactoryMessageTaskSummary,
+  FactoryMessageToolCall,
   FactoryPrdArtifact,
   FactoryProject,
   FactoryTaskRecord,
@@ -57,6 +65,7 @@ export class FactoryPmChatService {
   private readonly persistence = inject(FactoryPersistenceService);
   private readonly harness = inject(FactoryHarnessService);
   private readonly orchestrator = inject(FactoryOrchestratorService);
+  private readonly traceStore = inject(FactoryTraceStoreService);
   private readonly liteRt = inject(LiteRtLmEngineService);
   private readonly customLlm = inject(FACTORY_LLM_ADAPTER, { optional: true });
   private readonly knowledgeBase = inject(KnowledgeBaseService, { optional: true });
@@ -198,7 +207,18 @@ export class FactoryPmChatService {
   }): Promise<PmChatSendResult> {
     this.isResponding.set(true);
     this.activeToolStatus.set(null);
+    const turnStartedMs = Date.now();
+    const trace = this.traceStore.startTrace({
+      projectId: params.project.id,
+      name: `BA Chat: ${params.promptText.slice(0, 48)}${params.promptText.length > 48 ? '…' : ''}`,
+      phase: 'requirements',
+      role: 'business_analyst',
+      modelId: params.project.modelId,
+      input: { prompt: params.promptText, kbEnabled: this.kbEnabled(), openAlexEnabled: this.openAlexEnabled() },
+    });
+    const toolCalls: FactoryMessageToolCall[] = [];
     try {
+      const capStartMs = Date.now();
       const [tasks, recentMessages, episodicHits, capRes] = await Promise.all([
         this.persistence.listTasks(params.project.id),
         this.persistence.listMessages(params.project.id, 12),
@@ -223,12 +243,37 @@ export class FactoryPmChatService {
           .catch(() => null),
       ]);
 
+      if (capRes) {
+        this.traceStore.appendSpan(params.project.id, trace.id, {
+          id: makeFactoryTraceId('span-cap'),
+          kind: 'capability_hydration',
+          name: `Hydrate BA Capabilities (${capRes.nodes.length} nodes)`,
+          role: 'business_analyst',
+          phase: 'requirements',
+          status: 'success',
+          startedAt: toIsoTimestamp(capStartMs),
+          endedAt: toIsoTimestamp(),
+          durationMs: Date.now() - capStartMs,
+          output: {
+            selectedNodes: (capRes.nodes ?? []).map((n) => n.name),
+            totalTokens: capRes.totalTokens ?? 0,
+            tokenBudget: capRes.tokenBudget ?? 0,
+          },
+          metadata: {
+            prunedByPrecondition: capRes.prunedByPrecondition?.length ?? 0,
+            prunedByConflict: capRes.prunedByConflict?.length ?? 0,
+            prunedByBudget: capRes.prunedByBudget?.length ?? 0,
+          },
+        });
+      }
+
       const kbOn = this.kbEnabled();
       const openAlexOn = this.openAlexEnabled();
       const episodicText = formatEpisodicNotesForPrompt(episodicHits.map((h) => h.note));
       const capabilitiesText = capRes ? formatCapabilitiesForPrompt(capRes.nodes) : '';
       const historyMessages = recentMessages.filter((m) => m.id !== params.customerMessage.id);
 
+      const packStartMs = Date.now();
       const firstPack = await this.harness.packContext({
         max_tokens: FACTORY_MAX_ACTIVE_INPUT_TOKENS,
         items: buildBaChatPackItems({
@@ -245,15 +290,77 @@ export class FactoryPmChatService {
           allowResearchTools: kbOn || openAlexOn,
         }),
       });
+      this.traceStore.appendSpan(params.project.id, trace.id, {
+        id: makeFactoryTraceId('span-pack'),
+        kind: 'context_pack',
+        name: `U-Curve Context Pack (${firstPack.total_tokens} / ${firstPack.max_tokens} tok)`,
+        role: 'business_analyst',
+        phase: 'requirements',
+        status: 'success',
+        startedAt: toIsoTimestamp(packStartMs),
+        endedAt: toIsoTimestamp(),
+        durationMs: Date.now() - packStartMs,
+        metadata: { packBudget: toPackBudgetView(firstPack) },
+      });
 
+      const llm1StartMs = Date.now();
+      const llm1SpanId = makeFactoryTraceId('span-llm');
+      this.traceStore.appendSpan(params.project.id, trace.id, {
+        id: llm1SpanId,
+        kind: 'llm_turn',
+        name: 'Business Analyst LLM Turn',
+        role: 'business_analyst',
+        phase: 'requirements',
+        status: 'running',
+        startedAt: toIsoTimestamp(llm1StartMs),
+        input: { inputTokens: firstPack.total_tokens, modelId: params.project.modelId },
+      });
       const firstRaw = await this.completeBaTurn(params.project.modelId, firstPack.prompt);
+      this.traceStore.finishSpan(params.project.id, trace.id, llm1SpanId, {
+        status: 'success',
+        durationMs: Date.now() - llm1StartMs,
+        output: firstRaw.slice(0, 1200),
+      });
+
       let parsed = parseBaChatResponse(firstRaw);
       const researchSources: string[] = [];
 
       // Bounded 1-hop research tool execution (Knowledge Base or OpenAlex)
       if (parsed.toolCall) {
+        const toolStartMs = Date.now();
+        const toolSpanId = makeFactoryTraceId('span-tool');
+        const toolLabel =
+          parsed.toolCall.tool === 'search_knowledge_base'
+            ? 'Knowledge Base Search'
+            : 'OpenAlex Literature Search';
+        this.traceStore.appendSpan(params.project.id, trace.id, {
+          id: toolSpanId,
+          kind: 'research_tool',
+          name: `${toolLabel}: "${parsed.toolCall.query}"`,
+          role: 'business_analyst',
+          phase: 'requirements',
+          status: 'running',
+          startedAt: toIsoTimestamp(toolStartMs),
+          input: parsed.toolCall,
+        });
+
         const toolResult = await this.executeResearchTool(parsed.toolCall);
+        const toolDur = Date.now() - toolStartMs;
         researchSources.push(...toolResult.sources);
+        toolCalls.push({
+          id: toolSpanId,
+          tool: parsed.toolCall.tool,
+          label: toolLabel,
+          state: 'output-available',
+          input: { query: parsed.toolCall.query },
+          output: { sources: toolResult.sources, excerpt: toolResult.contextBlock.slice(0, 600) },
+          durationMs: toolDur,
+        });
+        this.traceStore.finishSpan(params.project.id, trace.id, toolSpanId, {
+          status: 'success',
+          durationMs: toolDur,
+          output: { sources: toolResult.sources },
+        });
 
         const secondPack = await this.harness.packContext({
           max_tokens: FACTORY_MAX_ACTIVE_INPUT_TOKENS,
@@ -272,7 +379,24 @@ export class FactoryPmChatService {
             allowResearchTools: false,
           }),
         });
+        const llm2StartMs = Date.now();
+        const llm2SpanId = makeFactoryTraceId('span-llm2');
+        this.traceStore.appendSpan(params.project.id, trace.id, {
+          id: llm2SpanId,
+          kind: 'llm_turn',
+          name: 'Business Analyst Synthesis Turn',
+          role: 'business_analyst',
+          phase: 'requirements',
+          status: 'running',
+          startedAt: toIsoTimestamp(llm2StartMs),
+          input: { inputTokens: secondPack.total_tokens, modelId: params.project.modelId },
+        });
         const secondRaw = await this.completeBaTurn(params.project.modelId, secondPack.prompt);
+        this.traceStore.finishSpan(params.project.id, trace.id, llm2SpanId, {
+          status: 'success',
+          durationMs: Date.now() - llm2StartMs,
+          output: secondRaw.slice(0, 1200),
+        });
         parsed = parseBaChatResponse(secondRaw);
       }
 
@@ -388,6 +512,16 @@ export class FactoryPmChatService {
         ...createdTasks.map((t) => t.displayKey),
         ...reopenedTasks.map((t) => t.displayKey),
       ];
+      const taskItems: FactoryMessageTaskSummary[] = [...createdTasks, ...reopenedTasks].map(
+        (t) => ({
+          displayKey: t.displayKey,
+          title: t.title,
+          status: t.status,
+          priority: t.priority,
+          filePaths: t.linkedFilePaths,
+        }),
+      );
+      const totalDurationMs = Date.now() - turnStartedMs;
 
       const baMessage: FactoryMessageRecord = {
         id: makeFactoryMsgId('msg-ba'),
@@ -396,18 +530,31 @@ export class FactoryPmChatService {
         intent: parsed.prdDraft ? 'prd_draft' : parsed.intent,
         content: parsed.reply,
         linkedTaskIds,
-        ...(parsed.prdDraft || researchSources.length > 0
-          ? {
-              meta: {
-                ...(parsed.prdDraft ? { prdDraft: parsed.prdDraft, prdStatus: 'draft' as const } : {}),
-                ...(requirementFolder ? { requirementFolder } : {}),
-                ...(researchSources.length > 0 ? { researchSources } : {}),
-              },
-            }
-          : {}),
+        meta: {
+          ...(parsed.prdDraft ? { prdDraft: parsed.prdDraft, prdStatus: 'draft' as const } : {}),
+          ...(requirementFolder ? { requirementFolder } : {}),
+          ...(researchSources.length > 0 ? { researchSources } : {}),
+          ...(toolCalls.length > 0 ? { toolCalls } : {}),
+          ...(taskItems.length > 0 ? { taskItems } : {}),
+          traceId: trace.id,
+          durationMs: totalDurationMs,
+          modelId: params.project.modelId,
+        },
         createdAt: Date.now(),
       };
       await this.persistence.appendMessage(baMessage);
+
+      this.traceStore.finishTrace(params.project.id, trace.id, {
+        status: 'success',
+        durationMs: totalDurationMs,
+        inputTokens: firstPack.total_tokens,
+        output: {
+          intent: baMessage.intent,
+          hasPrdDraft: Boolean(parsed.prdDraft),
+          createdTasks: createdTasks.length,
+          reopenedTasks: reopenedTasks.length,
+        },
+      });
 
       return {
         customerMessage: params.customerMessage,
@@ -420,6 +567,11 @@ export class FactoryPmChatService {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError.set(msg);
+      this.traceStore.finishTrace(params.project.id, trace.id, {
+        status: 'error',
+        durationMs: Date.now() - turnStartedMs,
+        error: msg,
+      });
       throw err;
     } finally {
       this.activeToolStatus.set(null);

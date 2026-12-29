@@ -223,8 +223,8 @@ describe('Phase 5 Software Factory UI Components', () => {
       const tabSpy = vi.fn();
       fixture.componentInstance.tabChange.subscribe(tabSpy);
       const previewBtn = Array.from(
-        fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
-      ).find((b) => b.textContent?.includes('Live Preview'));
+        fixture.nativeElement.querySelectorAll('button[role="tab"]') as NodeListOf<HTMLButtonElement>,
+      ).find((b) => b.textContent?.includes('Preview'));
       expect(previewBtn).toBeTruthy();
       previewBtn!.click();
       expect(tabSpy).toHaveBeenCalledWith('preview');

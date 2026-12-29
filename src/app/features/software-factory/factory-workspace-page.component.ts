@@ -12,6 +12,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   LucideArrowLeft,
+  LucideEye,
   LucidePanelRightClose,
   LucidePanelRightOpen,
   LucidePause,
@@ -37,6 +38,8 @@ import {
   FactoryPmChatService,
   makeFactoryMsgId,
 } from '../../services/software-factory/factory-pm-chat.service';
+import { FactoryTraceStoreService } from '../../services/software-factory/factory-trace-store.service';
+import { reconstructTracesFromHistory } from '../../services/software-factory/factory-trace.utils';
 import {
   type FactoryBlueprintDag,
   type FactoryCheckpointRecord,
@@ -49,6 +52,7 @@ import {
   type FactoryQaReportArtifact,
   type FactoryRole,
   type FactoryTaskRecord,
+  type FactoryTrace,
   type FactoryTurnTelemetry,
   type SandboxHealthSummary,
 } from '../../services/software-factory/factory.types';
@@ -157,6 +161,20 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
             variant="outline"
             size="sm"
             class="h-8 gap-1.5 px-2.5 text-xs"
+            [disabled]="files().length === 0"
+            (click)="openPreviewTab()"
+            title="Open Live Preview"
+          >
+            <lk-icon [icon]="EyeIcon" size="xs" />
+            <span class="hidden sm:inline">Live Preview</span>
+          </button>
+
+          <button
+            lkButton
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-8 gap-1.5 px-2.5 text-xs"
             (click)="workbenchOpen.set(!workbenchOpen())"
             [title]="workbenchOpen() ? 'Collapse workbench' : 'Expand workbench'"
             aria-label="Toggle workbench panel"
@@ -244,6 +262,10 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [qaReport]="effectiveQaReport()"
               [turnMetrics]="turnMetrics()"
               [checkpoints]="checkpoints()"
+              [traces]="effectiveTraces()"
+              [packResult]="isThisActiveProject() ? orchestrator.lastPackResult() : null"
+              [activeRole]="isThisActiveProject() ? orchestrator.activeRole() : null"
+              [phase]="effectivePhase()"
               [planGateMode]="planGateMode()"
               [planAttention]="showPlanGate()"
               [pauseReason]="effectivePauseReason()"
@@ -256,6 +278,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               (continueToDocsRequested)="onContinueToDocs()"
               (sendPmMessage)="onSendPmMessage($event)"
               (runPendingTasks)="onRunPendingTasks()"
+              (stopBuild)="pauseBuild()"
               (approvePrd)="onApprovePrd($event)"
               (requestPrdChanges)="onRequestPrdChanges($event)"
               (kbEnabledChange)="pmChat.kbEnabled.set($event)"
@@ -296,6 +319,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   private readonly toast = inject(LkToastService);
   protected readonly orchestrator = inject(FactoryOrchestratorService);
   protected readonly pmChat = inject(FactoryPmChatService);
+  protected readonly traceStore = inject(FactoryTraceStoreService);
   protected readonly webcontainer = inject(WebContainerService);
 
   protected readonly webcontainerHealth = computed<SandboxHealthSummary>(() => ({
@@ -311,6 +335,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   }));
 
   protected readonly ArrowLeftIcon = LucideArrowLeft;
+  protected readonly EyeIcon = LucideEye;
   protected readonly PanelCloseIcon = LucidePanelRightClose;
   protected readonly PanelOpenIcon = LucidePanelRightOpen;
   protected readonly PauseIcon = LucidePause;
@@ -393,6 +418,19 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     }
     const list = this.turnMetrics();
     return list.length > 0 ? list[0] : null;
+  });
+
+  protected readonly effectiveTraces = computed<readonly FactoryTrace[]>(() => {
+    const proj = this.project();
+    if (!proj) return [];
+    const live = this.traceStore.tracesForProject(proj.id);
+    if (live.length > 0) return live;
+    return reconstructTracesFromHistory({
+      projectId: proj.id,
+      turnMetrics: this.turnMetrics(),
+      checkpoints: this.checkpoints(),
+      modelId: proj.modelId,
+    });
   });
 
   protected readonly showPlanGate = computed(() => {
@@ -547,6 +585,11 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected openPlanTab(): void {
     this.workbenchOpen.set(true);
     this.activeTab.set('plan');
+  }
+
+  protected openPreviewTab(): void {
+    this.workbenchOpen.set(true);
+    this.activeTab.set('preview');
   }
 
   protected async onSendPmMessage(text: string): Promise<void> {

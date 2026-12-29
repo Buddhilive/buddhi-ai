@@ -26,9 +26,13 @@ import {
   type FactoryCheckpointRecord,
   type FactoryFileRecord,
   type FactoryMessageRecord,
+  type FactoryPackResult,
+  type FactoryPhase,
   type FactoryPrdArtifact,
   type FactoryQaReportArtifact,
+  type FactoryRole,
   type FactoryTaskRecord,
+  type FactoryTrace,
   type FactoryTurnTelemetry,
   type SandboxCommandChunk,
 } from '../../../services/software-factory/factory.types';
@@ -43,6 +47,7 @@ import {
   FactoryPmChatComponent,
   type FactoryPrdApprovalEvent,
 } from './factory-pm-chat.component';
+import { FactoryTracePanelComponent } from './factory-trace-panel.component';
 
 export type FactoryWorkbenchTab =
   | 'chat'
@@ -52,7 +57,7 @@ export type FactoryWorkbenchTab =
   | 'files'
   | 'console'
   | 'artifacts'
-  | 'telemetry';
+  | 'trace';
 
 @Component({
   selector: 'app-factory-workbench',
@@ -64,6 +69,7 @@ export type FactoryWorkbenchTab =
     FactoryLivePreviewComponent,
     FactoryPlanGateComponent,
     FactoryPmChatComponent,
+    FactoryTracePanelComponent,
   ],
   host: {
     class: 'flex h-full min-h-0 flex-col bg-background',
@@ -75,13 +81,13 @@ export type FactoryWorkbenchTab =
       role="tablist"
       aria-label="Software Factory Workbench"
     >
-      <div class="flex items-center gap-1 overflow-x-auto">
+      <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         @for (tab of tabs; track tab.id) {
           <button
             type="button"
             role="tab"
             [attr.aria-selected]="activeTab() === tab.id"
-            class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
             [class]="
               activeTab() === tab.id
                 ? 'bg-background text-foreground shadow-xs ring-1 ring-border'
@@ -112,24 +118,14 @@ export type FactoryWorkbenchTab =
                 {{ consoleLogs().length }}
               </span>
             }
+            @if (tab.id === 'trace' && traces().length > 0) {
+              <span class="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">
+                {{ traces().length }}
+              </span>
+            }
           </button>
         }
       </div>
-
-      @if (activeTab() !== 'preview') {
-        <button
-          lkButton
-          type="button"
-          variant="outline"
-          size="sm"
-          class="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-          [disabled]="files().length === 0"
-          (click)="tabChange.emit('preview')"
-        >
-          <lk-icon [icon]="EyeIcon" size="xs" />
-          <span class="hidden sm:inline">Live Preview</span>
-        </button>
-      }
     </div>
 
     <!-- Tab Panels -->
@@ -145,9 +141,16 @@ export type FactoryWorkbenchTab =
             [prefillText]="chatPrefill()"
             [kbEnabled]="kbEnabled()"
             [openAlexEnabled]="openAlexEnabled()"
+            [packResult]="packResult()"
+            [activeRole]="activeRole()"
+            [phase]="phase()"
             (sendMessage)="sendPmMessage.emit($event)"
             (openBoard)="tabChange.emit('board')"
+            (openFile)="openFileFromBoard($event)"
+            (openPlan)="tabChange.emit('plan')"
+            (inspectTrace)="onInspectTrace($event)"
             (runPendingTasks)="runPendingTasks.emit()"
+            (stopBuild)="stopBuild.emit()"
             (approvePrd)="approvePrd.emit($event)"
             (requestPrdChanges)="requestPrdChanges.emit($event)"
             (kbEnabledChange)="kbEnabledChange.emit($event)"
@@ -430,75 +433,14 @@ export type FactoryWorkbenchTab =
           </div>
         }
 
-        @case ('telemetry') {
-          <div class="h-full space-y-4 overflow-y-auto p-4 text-xs">
-            <section class="space-y-2">
-              <div class="flex items-center gap-1.5 font-semibold">
-                <lk-icon [icon]="ActivityIcon" size="xs" class="text-primary" />
-                <span>Turn Telemetry ({{ turnMetrics().length }})</span>
-              </div>
-              @if (turnMetrics().length === 0) {
-                <p class="text-muted-foreground">No model turns recorded yet.</p>
-              } @else {
-                <div class="overflow-x-auto rounded border border-border">
-                  <table class="w-full text-left text-[11px]">
-                    <thead class="border-b border-border bg-muted/40 text-muted-foreground">
-                      <tr>
-                        <th class="px-2 py-1.5">Phase</th>
-                        <th class="px-2 py-1.5">Role</th>
-                        <th class="px-2 py-1.5 text-right">In / Out</th>
-                        <th class="px-2 py-1.5 text-right">Prefill / Dec</th>
-                        <th class="px-2 py-1.5 text-right">RLM</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-border">
-                      @for (m of turnMetrics(); track m.id) {
-                        <tr class="tabular-nums">
-                          <td class="px-2 py-1.5">{{ phaseLabel(m.phase) }}</td>
-                          <td class="px-2 py-1.5">{{ roleLabel(m.role) }}</td>
-                          <td class="px-2 py-1.5 text-right">
-                            {{ m.inputTokens }} / {{ m.outputTokens }}
-                          </td>
-                          <td class="px-2 py-1.5 text-right">
-                            {{ m.prefillMs }}ms / {{ m.decodeMs }}ms
-                          </td>
-                          <td class="px-2 py-1.5 text-right">d{{ m.rlmDepth }}</td>
-                        </tr>
-                      }
-                    </tbody>
-                  </table>
-                </div>
-              }
-            </section>
-
-            <section class="space-y-2">
-              <div class="flex items-center gap-1.5 font-semibold">
-                <lk-icon [icon]="HistoryIcon" size="xs" class="text-primary" />
-                <span>Checkpoints ({{ checkpoints().length }})</span>
-              </div>
-              @if (checkpoints().length === 0) {
-                <p class="text-muted-foreground">No checkpoints recorded yet.</p>
-              } @else {
-                <ul class="divide-y divide-border rounded border border-border">
-                  @for (cp of checkpoints(); track cp.id) {
-                    <li class="flex items-center justify-between gap-2 px-2.5 py-1.5">
-                      <div>
-                        <span class="font-medium">{{ phaseLabel(cp.phase) }}</span>
-                        @if (cp.nodeId) {
-                          <span class="ml-1.5 font-mono text-[11px] text-muted-foreground">
-                            {{ cp.nodeId }}
-                          </span>
-                        }
-                      </div>
-                      <span class="text-[11px] text-muted-foreground tabular-nums">
-                        {{ formatTime(cp.createdAt) }}
-                      </span>
-                    </li>
-                  }
-                </ul>
-              }
-            </section>
-          </div>
+        @case ('trace') {
+          <app-factory-trace-panel
+            [traces]="traces()"
+            [turnMetrics]="turnMetrics()"
+            [checkpoints]="checkpoints()"
+            [isRunning]="isBusy() || isPmResponding()"
+            [focusTraceId]="focusedTraceId()"
+          />
         }
       }
     </div>
@@ -527,6 +469,10 @@ export class FactoryWorkbenchComponent {
   readonly qaReport = input<FactoryQaReportArtifact | null>(null);
   readonly turnMetrics = input<readonly FactoryTurnTelemetry[]>([]);
   readonly checkpoints = input<readonly FactoryCheckpointRecord[]>([]);
+  readonly traces = input<readonly FactoryTrace[]>([]);
+  readonly packResult = input<FactoryPackResult | null>(null);
+  readonly activeRole = input<FactoryRole | null>(null);
+  readonly phase = input<FactoryPhase>('idle');
   readonly planGateMode = input<'plan_gate' | 'qa_stall' | 'overview'>('overview');
   readonly planAttention = input<boolean>(false);
   readonly pauseReason = input<string | null>(null);
@@ -540,6 +486,7 @@ export class FactoryWorkbenchComponent {
   readonly continueToDocsRequested = output<void>();
   readonly sendPmMessage = output<string>();
   readonly runPendingTasks = output<void>();
+  readonly stopBuild = output<void>();
   readonly approvePrd = output<FactoryPrdApprovalEvent>();
   readonly requestPrdChanges = output<FactoryMessageRecord>();
   readonly kbEnabledChange = output<boolean>();
@@ -555,19 +502,20 @@ export class FactoryWorkbenchComponent {
   protected readonly XCircleIcon = LucideXCircle;
 
   protected readonly tabs = [
-    { id: 'chat' as const, label: 'BA Chat', icon: LucideMessageSquare },
+    { id: 'chat' as const, label: 'Chat', icon: LucideMessageSquare },
+    { id: 'trace' as const, label: 'Trace', icon: LucideActivity },
     { id: 'board' as const, label: 'Kanban', icon: LucideKanban },
     { id: 'plan' as const, label: 'Plan', icon: LucideClipboardCheck },
     { id: 'preview' as const, label: 'Preview', icon: LucideEye },
     { id: 'files' as const, label: 'Files', icon: LucideFileCode2 },
     { id: 'console' as const, label: 'Console', icon: LucideTerminal },
     { id: 'artifacts' as const, label: 'Artifacts', icon: LucideFileText },
-    { id: 'telemetry' as const, label: 'Telemetry', icon: LucideActivity },
   ] as const;
 
   protected readonly selectedFilePath = signal<string | null>(null);
   protected readonly highlightedCodeHtml = signal<SafeHtml>('');
   protected readonly chatPrefill = signal<string>('');
+  protected readonly focusedTraceId = signal<string | null>(null);
 
   protected readonly pendingCodingTasksCount = computed(
     () =>
@@ -627,6 +575,11 @@ export class FactoryWorkbenchComponent {
   protected onAskPmAboutTask(task: FactoryTaskRecord): void {
     this.chatPrefill.set(`Regarding ${task.displayKey} (${task.title}): `);
     this.tabChange.emit('chat');
+  }
+
+  protected onInspectTrace(traceId: string | null): void {
+    this.focusedTraceId.set(traceId);
+    this.tabChange.emit('trace');
   }
 
   protected async copySelectedCode(): Promise<void> {

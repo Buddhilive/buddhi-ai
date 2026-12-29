@@ -71,6 +71,9 @@ export type FactoryMessageSender =
   | 'customer'
   | 'business_analyst'
   | 'product_manager'
+  | 'architect'
+  | 'engineer'
+  | 'qa_engineer'
   | 'system';
 
 export type FactoryMessageIntent =
@@ -82,13 +85,105 @@ export type FactoryMessageIntent =
   | 'delivery'
   | 'prd_draft'
   | 'prd_approved'
-  | 'prd_revision';
+  | 'prd_revision'
+  | 'architecture_plan'
+  | 'task_breakdown'
+  | 'code_update'
+  | 'qa_report'
+  | 'checkpoint';
+
+export interface FactoryMessageToolCall {
+  readonly id: string;
+  readonly tool: string;
+  readonly label: string;
+  readonly state: 'input-available' | 'output-available' | 'output-error';
+  readonly input?: unknown;
+  readonly output?: unknown;
+  readonly errorText?: string;
+  readonly durationMs?: number;
+}
+
+export interface FactoryMessageTaskSummary {
+  readonly displayKey: string;
+  readonly title: string;
+  readonly status: FactoryTaskStatus;
+  readonly priority: FactoryTaskPriority;
+  readonly filePaths: readonly string[];
+}
+
+export interface FactoryMessageFileArtifact {
+  readonly path: string;
+  readonly language: string;
+  readonly astStatus: FactoryAstStatus;
+  readonly verified: boolean;
+  readonly action: 'created' | 'patched';
+}
 
 export interface FactoryMessageMeta {
   readonly prdDraft?: FactoryPrdArtifact;
   readonly prdStatus?: 'draft' | 'approved' | 'revision_requested';
   readonly requirementFolder?: string;
   readonly researchSources?: readonly string[];
+  readonly toolCalls?: readonly FactoryMessageToolCall[];
+  readonly blueprintSummary?: FactoryBlueprintDag;
+  readonly taskItems?: readonly FactoryMessageTaskSummary[];
+  readonly fileArtifacts?: readonly FactoryMessageFileArtifact[];
+  readonly qaSummary?: FactoryQaReportArtifact;
+  readonly checkpointPhase?: FactoryPhase;
+  readonly traceId?: string;
+  readonly tokensGenerated?: number;
+  readonly durationMs?: number;
+  readonly modelId?: string;
+}
+
+export type FactoryTraceStatus = 'running' | 'success' | 'error' | 'aborted' | 'skipped';
+
+export type FactoryTraceSpanKind =
+  | 'capability_hydration'
+  | 'context_pack'
+  | 'research_tool'
+  | 'rlm_inspect'
+  | 'llm_turn'
+  | 'file_op'
+  | 'verification'
+  | 'guardrail'
+  | 'checkpoint';
+
+export interface FactoryTraceSpan {
+  readonly id: string;
+  readonly parentSpanId?: string;
+  readonly kind: FactoryTraceSpanKind;
+  readonly name: string;
+  readonly role?: FactoryRole;
+  readonly phase?: FactoryPhase;
+  readonly status: FactoryTraceStatus;
+  readonly startedAt: string;
+  readonly endedAt?: string;
+  readonly durationMs?: number;
+  readonly input?: unknown;
+  readonly output?: unknown;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly error?: string;
+}
+
+export interface FactoryTrace {
+  readonly id: string;
+  readonly projectId: string;
+  readonly name: string;
+  readonly phase: FactoryPhase;
+  readonly role: FactoryRole | null;
+  readonly status: FactoryTraceStatus;
+  readonly startedAt: string;
+  readonly endedAt?: string;
+  readonly durationMs?: number;
+  readonly modelId?: string;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly rlmDepth?: number;
+  readonly input?: unknown;
+  readonly output?: unknown;
+  readonly error?: string;
+  readonly spans: readonly FactoryTraceSpan[];
 }
 
 export interface FactoryMessageRecord {

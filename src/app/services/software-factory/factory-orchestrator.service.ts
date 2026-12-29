@@ -25,6 +25,13 @@ import {
 } from './factory-guardrails';
 import { FactoryHarnessService } from './factory-harness.service';
 import { FactoryPersistenceService } from './factory-persistence.service';
+import { FactoryTraceStoreService } from './factory-trace-store.service';
+import {
+  eventToSpanKind,
+  makeFactoryTraceId,
+  toIsoTimestamp,
+  toPackBudgetView,
+} from './factory-trace.utils';
 import {
   buildArchitecturePackItems,
   buildCodingPackItems,
@@ -48,29 +55,36 @@ import {
   parseQaActionResponse,
   validateAndSortBlueprintDag,
 } from './factory-protocol';
-import type {
-  FactoryAstSymbolRecord,
-  FactoryBlueprintDag,
-  FactoryBlueprintFileNode,
-  FactoryCheckpointRecord,
-  FactoryEpisodicNote,
-  FactoryFileRecord,
-  FactoryOrchestratorCheckpointState,
-  FactoryOrchestratorEvent,
-  FactoryOrchestratorEventKind,
-  FactoryOrchestratorRunOptions,
-  FactoryPackItem,
-  FactoryPackResult,
-  FactoryPhase,
-  FactoryPrdArtifact,
-  FactoryProject,
-  FactoryProjectStatus,
-  FactoryQaReportArtifact,
-  FactoryRole,
-  FactoryTaskRecord,
-  FactoryTaskStatus,
-  FactoryTurnTelemetry,
-  SandboxCommandChunk,
+import {
+  FACTORY_PHASE_LABELS,
+  FACTORY_ROLE_LABELS,
+  type FactoryAstSymbolRecord,
+  type FactoryBlueprintDag,
+  type FactoryBlueprintFileNode,
+  type FactoryCheckpointRecord,
+  type FactoryEpisodicNote,
+  type FactoryFileRecord,
+  type FactoryMessageFileArtifact,
+  type FactoryMessageIntent,
+  type FactoryMessageMeta,
+  type FactoryMessageRecord,
+  type FactoryMessageSender,
+  type FactoryOrchestratorCheckpointState,
+  type FactoryOrchestratorEvent,
+  type FactoryOrchestratorEventKind,
+  type FactoryOrchestratorRunOptions,
+  type FactoryPackItem,
+  type FactoryPackResult,
+  type FactoryPhase,
+  type FactoryPrdArtifact,
+  type FactoryProject,
+  type FactoryProjectStatus,
+  type FactoryQaReportArtifact,
+  type FactoryRole,
+  type FactoryTaskRecord,
+  type FactoryTaskStatus,
+  type FactoryTurnTelemetry,
+  type SandboxCommandChunk,
 } from './factory.types';
 
 export interface FactoryLlmAdapter {
@@ -142,6 +156,7 @@ export class FactoryOrchestratorService {
   private readonly persistence = inject(FactoryPersistenceService);
   private readonly harness = inject(FactoryHarnessService);
   private readonly computeRouter = inject(FactoryComputeRouter);
+  private readonly traceStore = inject(FactoryTraceStoreService);
   private readonly liteRt = inject(LiteRtLmEngineService);
   private readonly customLlm = inject(FACTORY_LLM_ADAPTER, { optional: true });
   private readonly embeddingAdapter = inject(FACTORY_EMBEDDING_ADAPTER, { optional: true });
@@ -173,6 +188,14 @@ export class FactoryOrchestratorService {
   private latestState: FactoryOrchestratorCheckpointState | null = null;
   private activeRunOptions: FactoryOrchestratorRunOptions | undefined;
   private recoveryAttemptsInRun = 0;
+  private activePhaseTrace: {
+    readonly id: string;
+    readonly projectId: string;
+    readonly startedAtMs: number;
+    inputTokens: number;
+    outputTokens: number;
+    maxRlmDepth: number;
+  } | null = null;
   private readonly fuzzyReplace = new FuzzyReplaceEngine();
 
   private readonly defaultLlmAdapter: FactoryLlmAdapter = {
@@ -750,6 +773,27 @@ export class FactoryOrchestratorService {
           qaAttempts: 0,
         };
         this.blueprint.set(blueprintDag);
+        await this.appendAgentMessage({
+          projectId: project.id,
+          sender: 'architect',
+          intent: 'architecture_plan',
+          content: `Designed a **${blueprintDag.files.length}-file** Architecture Blueprint DAG with verification command \`${blueprintDag.verificationCommand}\`.`,
+          meta: {
+            blueprintSummary: blueprintDag,
+            requirementFolder: folder,
+            fileArtifacts: [
+              {
+                path: buildBuddhiDocPath(folder, 'architecture.md'),
+                language: 'markdown',
+                astStatus: 'valid',
+                verified: true,
+                action: 'created',
+              },
+            ],
+            traceId: this.activePhaseTrace?.id,
+            modelId: project.modelId,
+          },
+        });
         await this.syncKanbanTasksFromBlueprint(project.id, blueprintDag, state.prd, folder);
 
         // Phase 2.5: Plan Review Gate (auto-proceeds when PRD was approved in BA Chat)
@@ -794,6 +838,27 @@ export class FactoryOrchestratorService {
           options?.enablePrefixCache === true,
           options?.rlmEnabled ?? true,
         );
+        const codedFiles = (await this.persistence.listFiles(project.id)).filter(
+          (f) => !isBuddhiDocPath(f.path),
+        );
+        const fileArtifacts: FactoryMessageFileArtifact[] = codedFiles.slice(-12).map((f) => ({
+          path: f.path,
+          language: f.language,
+          astStatus: f.astStatus,
+          verified: f.verified,
+          action: 'created',
+        }));
+        await this.appendAgentMessage({
+          projectId: project.id,
+          sender: 'engineer',
+          intent: 'code_update',
+          content: `Completed implementation across **${codedFiles.length}** project files. Handing off to QA Engineer for mechanical verification.`,
+          meta: {
+            fileArtifacts,
+            traceId: this.activePhaseTrace?.id,
+            modelId: project.modelId,
+          },
+        });
         currentPhase = 'verification';
         await this.saveCheckpoint(project.id, 'verification', null, state);
       }
@@ -806,6 +871,21 @@ export class FactoryOrchestratorService {
         }
         const qaOutcome = await this.runVerificationPhase(project, state, controller.signal);
         state = qaOutcome.state;
+        if (state.qaReport) {
+          await this.appendAgentMessage({
+            projectId: project.id,
+            sender: 'qa_engineer',
+            intent: 'qa_report',
+            content: state.qaReport.verified
+              ? `Verification **passed** on tier \`${state.qaReport.tier}\` after ${state.qaReport.attempts} ${state.qaReport.attempts === 1 ? 'attempt' : 'attempts'}.`
+              : `Verification **${state.qaReport.status}** (${state.qaReport.haltedReason || 'review required'}).`,
+            meta: {
+              qaSummary: state.qaReport,
+              traceId: this.activePhaseTrace?.id,
+              modelId: project.modelId,
+            },
+          });
+        }
         if (qaOutcome.paused) {
           this.pauseReason.set(qaOutcome.pauseReason ?? 'Verification paused.');
           await this.saveCheckpoint(project.id, 'verification', null, state);
@@ -831,6 +911,17 @@ export class FactoryOrchestratorService {
         }
         await this.runDocumentationPhase(project, state, controller.signal);
         await this.llm.flushConversation(controller.signal);
+        await this.appendAgentMessage({
+          projectId: project.id,
+          sender: 'system',
+          intent: 'checkpoint',
+          content: 'Software Factory build completed and checkpointed. Live Preview is ready.',
+          meta: {
+            checkpointPhase: 'completed',
+            traceId: this.activePhaseTrace?.id,
+          },
+        });
+        this.closeActivePhaseTrace('success');
         currentPhase = 'completed';
         await this.saveCheckpoint(project.id, 'completed', null, state);
         project = await this.updateProjectState(project, 'completed', 'completed');
@@ -858,11 +949,13 @@ export class FactoryOrchestratorService {
         project = await this.updateProjectState(project, 'paused', currentPhase).catch(
           () => project,
         );
+        this.closeActivePhaseTrace('aborted', reason);
         this.emitEvent('project_paused', project.id, currentPhase, this.activeRole(), reason);
         return project;
       }
 
       const message = err instanceof Error ? err.message : String(err);
+      this.closeActivePhaseTrace('error', message);
       state = { ...latest, lastError: message };
       this.errorMessage.set(message);
       await this.saveCheckpoint(project.id, currentPhase, this.currentFilePath(), state).catch(
@@ -1913,6 +2006,40 @@ export class FactoryOrchestratorService {
     this.streamingText.set('');
     this.isTurnActive.set(true);
 
+    if (this.activePhaseTrace && this.activePhaseTrace.projectId === params.project.id) {
+      this.traceStore.appendSpan(params.project.id, this.activePhaseTrace.id, {
+        id: makeFactoryTraceId('span-pack'),
+        kind: 'context_pack',
+        name: `U-Curve Context Pack (${packResult.total_tokens} / ${packResult.max_tokens} tok)`,
+        role: params.role,
+        phase: params.phase,
+        status: 'success',
+        startedAt: toIsoTimestamp(),
+        endedAt: toIsoTimestamp(),
+        durationMs: 0,
+        metadata: { packBudget: toPackBudgetView(packResult) },
+      });
+    }
+
+    const llmSpanId = makeFactoryTraceId('span-llm');
+    if (this.activePhaseTrace && this.activePhaseTrace.projectId === params.project.id) {
+      this.traceStore.appendSpan(params.project.id, this.activePhaseTrace.id, {
+        id: llmSpanId,
+        kind: 'llm_turn',
+        name: `${FACTORY_ROLE_LABELS[params.role]} LLM Turn${this.currentFilePath() ? ` · ${this.currentFilePath()}` : ''}`,
+        role: params.role,
+        phase: params.phase,
+        status: 'running',
+        startedAt: toIsoTimestamp(),
+        input: {
+          inputTokens: packResult.total_tokens,
+          rlmDepth: params.rlmDepth,
+          filePath: this.currentFilePath(),
+          modelId: params.project.modelId,
+        },
+      });
+    }
+
     this.emitEvent(
       'turn_started',
       params.project.id,
@@ -2038,6 +2165,29 @@ export class FactoryOrchestratorService {
       };
       this.lastTelemetry.set(telemetry);
       await this.persistence.recordTurnMetric(telemetry);
+
+      if (this.activePhaseTrace && this.activePhaseTrace.projectId === params.project.id) {
+        this.activePhaseTrace.inputTokens += inputTokens;
+        this.activePhaseTrace.outputTokens += outputTokens;
+        this.activePhaseTrace.maxRlmDepth = Math.max(
+          this.activePhaseTrace.maxRlmDepth,
+          telemetry.rlmDepth,
+        );
+        const decTps = decodeMs > 0 ? Number(((outputTokens * 1000) / decodeMs).toFixed(1)) : 0;
+        this.traceStore.finishSpan(params.project.id, this.activePhaseTrace.id, llmSpanId, {
+          status: 'success',
+          durationMs: elapsedMs,
+          output: text.slice(0, 1200),
+          metadata: {
+            inputTokens,
+            outputTokens,
+            prefillMs,
+            decodeMs,
+            decodeTokPerSec: decTps,
+            rlmDepth: telemetry.rlmDepth,
+          },
+        });
+      }
 
       this.emitEvent(
         'turn_completed',
@@ -2304,9 +2454,77 @@ export class FactoryOrchestratorService {
   ): void {
     this.phase.set(phase);
     this.activeRole.set(role);
+    if (phase !== 'idle' && phase !== 'completed') {
+      this.closeActivePhaseTrace('success');
+      const started = this.traceStore.startTrace({
+        projectId,
+        name: `${FACTORY_PHASE_LABELS[phase]}${role ? ` · ${FACTORY_ROLE_LABELS[role]}` : ''}`,
+        phase,
+        role,
+        modelId: this.activeProject()?.modelId,
+      });
+      this.activePhaseTrace = {
+        id: started.id,
+        projectId,
+        startedAtMs: Date.now(),
+        inputTokens: 0,
+        outputTokens: 0,
+        maxRlmDepth: 0,
+      };
+    }
     this.emitEvent('phase_changed', projectId, phase, role, `Entered phase "${phase}"`);
     if (role) {
       this.emitEvent('role_changed', projectId, phase, role, `Active role: ${role}`);
+    }
+  }
+
+  private closeActivePhaseTrace(
+    status: 'success' | 'error' | 'aborted',
+    error?: string,
+  ): void {
+    const active = this.activePhaseTrace;
+    if (!active) return;
+    this.activePhaseTrace = null;
+    this.traceStore.finishTrace(active.projectId, active.id, {
+      status,
+      durationMs: Math.max(0, Date.now() - active.startedAtMs),
+      inputTokens: active.inputTokens || undefined,
+      outputTokens: active.outputTokens || undefined,
+      rlmDepth: active.maxRlmDepth || undefined,
+      error,
+    });
+  }
+
+  private async appendAgentMessage(params: {
+    readonly projectId: string;
+    readonly sender: FactoryMessageSender;
+    readonly intent: FactoryMessageIntent;
+    readonly content: string;
+    readonly linkedTaskIds?: readonly string[];
+    readonly meta?: FactoryMessageMeta;
+  }): Promise<void> {
+    if (typeof this.persistence.appendMessage !== 'function') return;
+    try {
+      const msg: FactoryMessageRecord = {
+        id: makeId(`msg-${params.sender}`),
+        projectId: params.projectId,
+        sender: params.sender,
+        intent: params.intent,
+        content: params.content,
+        linkedTaskIds: params.linkedTaskIds ?? [],
+        meta: params.meta,
+        createdAt: Date.now(),
+      };
+      await this.persistence.appendMessage(msg);
+      this.emitEvent(
+        'pm_message',
+        params.projectId,
+        this.phase(),
+        this.activeRole(),
+        params.content.slice(0, 120),
+      );
+    } catch {
+      // Non-fatal UI timeline update
     }
   }
 
@@ -2328,6 +2546,27 @@ export class FactoryOrchestratorService {
     filePath?: string,
     detail?: Readonly<Record<string, unknown>>,
   ): void {
+    const timestamp = Date.now();
+    const spanKind = eventToSpanKind(kind);
+    if (
+      spanKind &&
+      spanKind !== 'llm_turn' &&
+      this.activePhaseTrace &&
+      this.activePhaseTrace.projectId === projectId
+    ) {
+      this.traceStore.appendSpan(projectId, this.activePhaseTrace.id, {
+        id: makeFactoryTraceId(`span-${spanKind}`),
+        kind: spanKind,
+        name: message,
+        role: role ?? undefined,
+        phase,
+        status: kind === 'guardrail_pause' ? 'error' : 'success',
+        startedAt: toIsoTimestamp(timestamp),
+        endedAt: toIsoTimestamp(timestamp),
+        durationMs: 0,
+        metadata: { ...(filePath ? { filePath } : {}), ...(detail ?? {}) },
+      });
+    }
     this.eventSubject.next({
       kind,
       projectId,
@@ -2335,7 +2574,7 @@ export class FactoryOrchestratorService {
       role,
       message,
       filePath,
-      timestamp: Date.now(),
+      timestamp,
       detail,
     });
   }
@@ -2379,6 +2618,24 @@ export class FactoryOrchestratorService {
         'product_manager',
         `PM created ${tasks.length} SOLID/SRP Kanban tasks from Architect Blueprint.`,
       );
+      await this.appendAgentMessage({
+        projectId,
+        sender: 'product_manager',
+        intent: 'task_breakdown',
+        content: `Decomposed the Architecture Blueprint into **${tasks.length} Kanban tasks** ready for implementation and QA.`,
+        linkedTaskIds: tasks.map((t) => t.displayKey),
+        meta: {
+          taskItems: tasks.map((t) => ({
+            displayKey: t.displayKey,
+            title: t.title,
+            status: t.status,
+            priority: t.priority,
+            filePaths: t.linkedFilePaths,
+          })),
+          ...(requirementFolder ? { requirementFolder } : {}),
+          traceId: this.activePhaseTrace?.id,
+        },
+      });
     } catch {
       // Keep build resilient if task persistence is mocked in legacy unit tests
     }
