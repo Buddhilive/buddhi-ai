@@ -231,6 +231,9 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [sandboxReady]="true"
               [pauseReason]="effectivePauseReason()"
               [selectedRole]="selectedRole()"
+              [chatMessages]="messages()"
+              [chatRespondingRole]="pmChat.respondingRole()"
+              [activeToolStatus]="pmChat.activeToolStatus()"
               (agentSelected)="onAgentSelected($event)"
               (stationSelected)="onStationSelected($event)"
               (approvalPromptClicked)="openPlanTab()"
@@ -745,12 +748,21 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected onStationSelected(station: FactoryStationId): void {
     this.workbenchOpen.set(true);
     switch (station) {
-      case 'product_desk':
+      case 'ba_desk':
+        this.selectedRole.set('business_analyst');
+        this.activeChatAgent.set('business_analyst');
+        this.activeTab.set('chat');
+        break;
+      case 'pm_desk':
         this.selectedRole.set('product_manager');
         this.activeChatAgent.set('product_manager');
         this.activeTab.set('chat');
         break;
       case 'architecture_board':
+        this.selectedRole.set('product_manager');
+        this.activeTab.set('board');
+        break;
+      case 'architect_desk':
         this.selectedRole.set('architect');
         this.activeTab.set('plan');
         break;
@@ -762,8 +774,10 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
         this.selectedRole.set('qa_engineer');
         this.activeTab.set('console');
         break;
-      case 'release_dock':
-        this.activeTab.set('preview');
+      case 'meeting_table':
+        this.activeTab.set('chat');
+        break;
+      case 'coffee_pantry':
         break;
     }
   }

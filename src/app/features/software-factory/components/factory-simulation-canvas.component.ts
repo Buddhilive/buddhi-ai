@@ -18,25 +18,35 @@ import { LkBadge } from '../../../components/ui/badge';
 import { FactoryOrchestratorService } from '../../../services/software-factory/factory-orchestrator.service';
 import {
   FACTORY_ROLE_LABELS,
+  type FactoryMessageRecord,
   type FactoryOrchestratorEvent,
   type FactoryPhase,
   type FactoryProjectStatus,
   type FactoryRole,
 } from '../../../services/software-factory/factory.types';
 import {
+  FactoryDialogBoxComponent,
+  type FactoryDialogEntry,
+  type FactoryDialogSpeaker,
+} from './factory-dialog-box.component';
+import {
   drawFactoryAgentSprite,
-  drawFactorySpeechBubble,
   FACTORY_AGENT_APPEARANCES,
   FACTORY_GRID_COLS,
   FACTORY_GRID_ROWS,
   FACTORY_NATIVE_H,
   FACTORY_NATIVE_W,
+  type FactoryEmoteKind,
   type FactoryPixelFacing,
+  type FactorySpriteSheets,
   type FactoryStationId,
   FACTORY_TILE,
+  loadFactorySpriteSheets,
   renderAnimatedFactoryDetails,
+  renderDarkModeStudioLighting,
   renderStaticFactoryBackground,
 } from './factory-pixel-art';
+import { FactorySfxService } from './factory-sfx.service';
 
 interface GridPos {
   readonly col: number;
@@ -48,56 +58,92 @@ export interface FactoryStationDef {
   readonly label: string;
   readonly accent: string;
   readonly anchor: GridPos;
+  readonly facing: FactoryPixelFacing;
   readonly hitRect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
 }
 
 export const FACTORY_STATIONS: readonly FactoryStationDef[] = [
   {
-    id: 'product_desk',
-    label: 'PM DESK',
-    accent: '#f59e0b',
-    anchor: { col: 5, row: 6 },
-    hitRect: { x: 16, y: 80, w: 66, h: 42 },
+    id: 'architecture_board',
+    label: 'KANBAN BOARD',
+    accent: '#14b8a6',
+    anchor: { col: 10, row: 4 },
+    facing: 'up',
+    hitRect: { x: 8 * FACTORY_TILE, y: 8, w: 6 * FACTORY_TILE, h: 74 },
   },
   {
-    id: 'architecture_board',
-    label: 'ARCH BOARD',
+    id: 'pm_desk',
+    label: 'PM LAPTOP',
+    accent: '#f59e0b',
+    anchor: { col: 10, row: 4 },
+    facing: 'up',
+    hitRect: { x: 9 * FACTORY_TILE, y: 3 * FACTORY_TILE, w: 3 * FACTORY_TILE, h: 46 },
+  },
+  {
+    id: 'ba_desk',
+    label: 'BA LAPTOP',
+    accent: '#0ea5e9',
+    anchor: { col: 5, row: 5 },
+    facing: 'left',
+    hitRect: { x: 2 * FACTORY_TILE, y: 4 * FACTORY_TILE, w: 3 * FACTORY_TILE, h: 64 },
+  },
+  {
+    id: 'architect_desk',
+    label: 'ARCHITECT LAPTOP',
     accent: '#14b8a6',
-    anchor: { col: 11, row: 4 },
-    hitRect: { x: 144, y: 6, w: 96, h: 48 },
+    anchor: { col: 5, row: 9 },
+    facing: 'left',
+    hitRect: { x: 2 * FACTORY_TILE, y: 8 * FACTORY_TILE, w: 3 * FACTORY_TILE, h: 64 },
   },
   {
     id: 'coding_cubicles',
-    label: 'CODING BAY',
+    label: 'DEV WORKSTATION',
     accent: '#6366f1',
-    anchor: { col: 15, row: 6 },
-    hitRect: { x: 256, y: 68, w: 78, h: 52 },
+    anchor: { col: 16, row: 5 },
+    facing: 'right',
+    hitRect: { x: 17 * FACTORY_TILE, y: 4 * FACTORY_TILE, w: 3 * FACTORY_TILE, h: 64 },
   },
   {
     id: 'sandbox_lab',
-    label: 'SANDBOX LAB',
+    label: 'QA WORKSTATION',
     accent: '#ec4899',
-    anchor: { col: 15, row: 10 },
-    hitRect: { x: 256, y: 144, w: 78, h: 46 },
+    anchor: { col: 16, row: 9 },
+    facing: 'right',
+    hitRect: { x: 17 * FACTORY_TILE, y: 8 * FACTORY_TILE, w: 4 * FACTORY_TILE, h: 64 },
   },
   {
-    id: 'release_dock',
-    label: 'RELEASE DOCK',
-    accent: '#10b981',
-    anchor: { col: 5, row: 10 },
-    hitRect: { x: 16, y: 146, w: 66, h: 42 },
+    id: 'meeting_table',
+    label: 'MEETING & VC',
+    accent: '#38bdf8',
+    anchor: { col: 10, row: 9 },
+    facing: 'up',
+    hitRect: { x: 9 * FACTORY_TILE, y: 6 * FACTORY_TILE + 12, w: 4 * FACTORY_TILE, h: 74 },
+  },
+  {
+    id: 'coffee_pantry',
+    label: 'COFFEE PANTRY',
+    accent: '#d97706',
+    anchor: { col: 2, row: 11 },
+    facing: 'down',
+    hitRect: { x: 1 * FACTORY_TILE, y: 11 * FACTORY_TILE + 16, w: 4 * FACTORY_TILE, h: 48 },
   },
 ];
 
-const USER_APPROVAL_DESK_ANCHOR: GridPos = { col: 10, row: 11 };
-
-const HOME_POSITIONS: Readonly<Record<FactoryRole, GridPos>> = {
-  business_analyst: { col: 5, row: 5 },
-  product_manager: { col: 5, row: 7 },
-  architect: { col: 11, row: 4 },
-  engineer: { col: 15, row: 6 },
-  qa_engineer: { col: 15, row: 10 },
+const HOME_POSITIONS: Readonly<Record<FactoryRole, { pos: GridPos; facing: FactoryPixelFacing }>> = {
+  business_analyst: { pos: { col: 5, row: 5 }, facing: 'left' },
+  product_manager: { pos: { col: 10, row: 4 }, facing: 'up' },
+  architect: { pos: { col: 5, row: 9 }, facing: 'left' },
+  engineer: { pos: { col: 16, row: 5 }, facing: 'right' },
+  qa_engineer: { pos: { col: 16, row: 9 }, facing: 'right' },
 };
+
+const MEETING_SEAT_LEFT: GridPos = { col: 8, row: 7 };
+const MEETING_SEAT_RIGHT: GridPos = { col: 13, row: 7 };
+const MEETING_VC_SEAT: GridPos = { col: 10, row: 9 };
+const PANTRY_SEATS: readonly GridPos[] = [
+  { col: 2, row: 11 },
+  { col: 3, row: 11 },
+];
 
 const ROLE_ORDER: readonly FactoryRole[] = [
   'business_analyst',
@@ -107,35 +153,35 @@ const ROLE_ORDER: readonly FactoryRole[] = [
   'qa_engineer',
 ];
 
-// Blocked walls & furniture tiles for 4-directional A* pathfinding
+// Blocked walls & furniture tiles for 4-directional A* pathfinding (22x14 grid)
 const BLOCKED_TILES = new Set<string>([
   ...Array.from({ length: FACTORY_GRID_COLS }, (_, c) => `${c},0`),
   ...Array.from({ length: FACTORY_GRID_COLS }, (_, c) => `${c},1`),
   ...Array.from({ length: FACTORY_GRID_COLS }, (_, c) => `${c},2`),
-  ...Array.from({ length: FACTORY_GRID_COLS }, (_, c) => `${c},13`),
-  ...Array.from({ length: FACTORY_GRID_COLS }, (_, c) => `${c},14`),
-  // Plants
-  '1,3', '20,3', '1,12', '20,12',
-  // Product desk (left-upper)
-  '1,5', '2,5', '3,5', '4,5',
-  '1,6', '2,6', '3,6', '4,6',
-  '1,7', '2,7', '3,7', '4,7',
-  // Release dock (left-lower)
-  '1,9', '2,9', '3,9', '4,9',
-  '1,10', '2,10', '3,10', '4,10',
-  '1,11', '2,11', '3,11', '4,11',
-  // Coding cubicles (right-upper)
-  '16,4', '17,4', '18,4', '19,4', '20,4',
-  '16,5', '17,5', '18,5', '19,5', '20,5',
-  '16,6', '17,6', '18,6', '19,6', '20,6',
-  '16,7', '17,7', '18,7', '19,7', '20,7',
-  // Sandbox lab (right-lower)
-  '16,9', '17,9', '18,9', '19,9', '20,9',
-  '16,10', '17,10', '18,10', '19,10', '20,10',
-  '16,11', '17,11', '18,11', '19,11', '20,11',
-  // Foreground user review desk
-  '9,12', '10,12', '11,12', '12,12',
+  // Corner plants & boxes
+  '0,3', '20,3', '20,12', '18,12', '19,12',
+  // PM desk right in front of the board
+  '9,3', '10,3', '11,3',
+  // BA laptop desk (left-upper)
+  '2,4', '3,4', '4,4',
+  '2,5', '3,5', '4,5',
+  // Architect laptop desk (left-lower)
+  '2,8', '3,8', '4,8',
+  '2,9', '3,9', '4,9',
+  // Engineer desktop PC desk (right-upper)
+  '17,4', '18,4', '19,4',
+  '17,5', '18,5', '19,5',
+  // QA desktop PC + server rack (right-lower)
+  '17,8', '18,8', '19,8', '20,8',
+  '17,9', '18,9', '19,9', '20,9',
+  // Center Meeting Table + VC display
+  '9,7', '10,7', '11,7', '12,7',
+  '9,8', '10,8', '11,8', '12,8',
+  // Coffee Pantry counter + mini-fridge (bottom-left)
+  '1,12', '2,12', '3,12', '4,12',
 ]);
+
+type AgentActivity = 'idle' | 'working' | 'meeting' | 'vc' | 'coffee';
 
 interface FactoryAgentRuntime {
   readonly role: FactoryRole;
@@ -143,8 +189,18 @@ interface FactoryAgentRuntime {
   y: number;
   path: GridPos[];
   facing: FactoryPixelFacing;
+  targetFacing: FactoryPixelFacing;
   walkFrame: number;
-  bubbleText: string | null;
+  activity: AgentActivity;
+  emote: FactoryEmoteKind | null;
+  coffeeUntilMs: number;
+  pantrySeatIndex: number | null;
+}
+
+interface ActiveHandoffMeeting {
+  readonly fromRole: FactoryRole;
+  readonly toRole: FactoryRole;
+  readonly endsAtMs: number;
 }
 
 function tileKey(col: number, row: number): string {
@@ -153,9 +209,9 @@ function tileKey(col: number, row: number): string {
 
 export function findFactoryGridPath(start: GridPos, goal: GridPos): GridPos[] {
   const sCol = Math.max(1, Math.min(FACTORY_GRID_COLS - 2, Math.round(start.col)));
-  const sRow = Math.max(3, Math.min(FACTORY_GRID_ROWS - 3, Math.round(start.row)));
+  const sRow = Math.max(3, Math.min(FACTORY_GRID_ROWS - 2, Math.round(start.row)));
   const gCol = Math.max(1, Math.min(FACTORY_GRID_COLS - 2, Math.round(goal.col)));
-  const gRow = Math.max(3, Math.min(FACTORY_GRID_ROWS - 3, Math.round(goal.row)));
+  const gRow = Math.max(3, Math.min(FACTORY_GRID_ROWS - 2, Math.round(goal.row)));
 
   if (sCol === gCol && sRow === gRow) return [];
 
@@ -189,7 +245,7 @@ export function findFactoryGridPath(start: GridPos, goal: GridPos): GridPos[] {
     for (const d of dirs) {
       const nc = curr.col + d.col;
       const nr = curr.row + d.row;
-      if (nc < 1 || nc >= FACTORY_GRID_COLS - 1 || nr < 3 || nr >= FACTORY_GRID_ROWS - 2) continue;
+      if (nc < 1 || nc >= FACTORY_GRID_COLS - 1 || nr < 3 || nr >= FACTORY_GRID_ROWS - 1) continue;
       const nk = tileKey(nc, nr);
       if (BLOCKED_TILES.has(nk) && !(nc === gCol && nr === gRow)) continue;
       const tentativeG = curr.g + 1;
@@ -209,35 +265,31 @@ export function findFactoryGridPath(start: GridPos, goal: GridPos): GridPos[] {
   return [{ col: gCol, row: gRow }];
 }
 
-function stationForPhase(phase: FactoryPhase): FactoryStationId {
-  switch (phase) {
-    case 'requirements':
-    case 'plan_gate':
-      return 'product_desk';
-    case 'architecture':
-      return 'architecture_board';
-    case 'tdd_specs':
-      return 'sandbox_lab';
-    case 'coding':
-      return 'coding_cubicles';
-    case 'verification':
-      return 'sandbox_lab';
-    case 'documentation':
-    case 'completed':
-      return 'release_dock';
-    default:
-      return 'product_desk';
-  }
+function summarizeForDialog(raw: string, maxLen = 110): string {
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, '[code]')
+    .replace(/[#*_`>\n\r]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function speakerLabelFor(speaker: FactoryDialogSpeaker): string {
+  if (speaker === 'customer') return 'USER (VC)';
+  if (speaker === 'system') return 'STUDIO';
+  return FACTORY_AGENT_APPEARANCES[speaker].shortLabel.toUpperCase();
 }
 
 @Component({
   selector: 'app-factory-simulation-canvas',
-  imports: [LkBadge],
+  imports: [LkBadge, FactoryDialogBoxComponent],
   host: {
-    class: 'relative block h-full w-full overflow-hidden bg-[#1a120d] select-none',
+    class: 'relative flex h-full w-full flex-col overflow-hidden bg-[#e8dfd0] dark:bg-[#0f162e] select-none',
   },
   template: `
-    <div #viewportHost class="relative flex h-full w-full items-center justify-center overflow-hidden">
+    <!-- 2D Hi-Bit Studio Viewport -->
+    <div #viewportHost class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
       <canvas
         #pixelCanvas
         class="block h-full w-full cursor-pointer"
@@ -246,10 +298,8 @@ function stationForPhase(phase: FactoryPhase): FactoryStationId {
         (click)="onCanvasClick($event)"
       ></canvas>
 
-      <!-- Top HUD Overlay -->
-      <div
-        class="pointer-events-none absolute top-2.5 right-3 left-3 z-10 flex flex-wrap items-center gap-2"
-      >
+      <!-- Compact Top HUD Status Pill -->
+      <div class="pointer-events-none absolute top-2.5 right-3 left-3 z-10 flex items-center justify-between gap-2">
         <span
           lkBadge
           [variant]="isRunning() ? 'default' : 'secondary'"
@@ -259,54 +309,33 @@ function stationForPhase(phase: FactoryPhase): FactoryStationId {
           <span>{{ hudStatusLabel() }}</span>
         </span>
 
-        @if (activeBanner(); as banner) {
+        @if (vcActiveUi()) {
           <span
             lkBadge
             variant="outline"
-            class="pointer-events-auto max-w-full truncate bg-background/90 shadow-sm backdrop-blur-sm"
-            [title]="banner"
+            class="pointer-events-auto gap-1.5 border-emerald-500/50 bg-emerald-500/15 text-emerald-700 shadow-sm backdrop-blur-sm dark:text-emerald-300"
           >
-            {{ banner }}
-          </span>
-        }
-      </div>
-
-      <!-- Bottom Active Agent Status Chips (read-only; click agent sprites on canvas to inspect) -->
-      <div
-        class="pointer-events-none absolute right-3 bottom-2.5 left-3 z-10 flex flex-wrap items-center justify-center gap-1.5"
-        role="status"
-        aria-live="polite"
-        aria-label="Active factory agent indicator"
-      >
-        @for (role of roleOrder; track role) {
-          <span
-            class="flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur-sm transition-all"
-            [attr.data-active]="activeRole() === role ? 'true' : 'false'"
-            [class]="
-              activeRole() === role
-                ? 'border-primary bg-primary text-primary-foreground ring-2 ring-primary/30'
-                : 'border-border/50 bg-background/70 text-muted-foreground opacity-75'
-            "
-          >
-            <span
-              class="inline-block size-2 shrink-0 rounded-full"
-              [class.animate-pulse]="activeRole() === role"
-              [style.background-color]="appearances[role].accentHex"
-            ></span>
-            <span>{{ roleLabels[role] }}</span>
-            @if (activeRole() === role) {
-              <span class="ml-0.5 text-[10px] font-semibold">●</span>
-            }
+            <span class="size-2 animate-pulse rounded-full bg-emerald-500"></span>
+            <span>Video Call Active</span>
           </span>
         }
       </div>
     </div>
+
+    <!-- Pokemon Ruby Style Dialog Box Below Canvas -->
+    <app-factory-dialog-box
+      [latestEntry]="latestDialogEntry()"
+      [activeRole]="activeRole()"
+      [selectedRole]="selectedRole()"
+      (agentClicked)="onAgentChipClick($event)"
+    />
   `,
 })
 export class FactorySimulationCanvasComponent implements AfterViewInit {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly destroyRef = inject(DestroyRef);
   private readonly orchestrator = inject(FactoryOrchestratorService);
+  private readonly sfx = inject(FactorySfxService);
 
   readonly phase = input<FactoryPhase>('idle');
   readonly status = input<FactoryProjectStatus>('idle');
@@ -315,7 +344,10 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
   readonly currentFilePath = input<string | null>(null);
   readonly sandboxReady = input<boolean>(false);
   readonly pauseReason = input<string | null>(null);
-  readonly selectedRole = input<FactoryRole>('product_manager');
+  readonly selectedRole = input<FactoryRole>('business_analyst');
+  readonly chatMessages = input<readonly FactoryMessageRecord[]>([]);
+  readonly chatRespondingRole = input<'business_analyst' | 'product_manager' | null>(null);
+  readonly activeToolStatus = input<string | null>(null);
 
   readonly agentSelected = output<FactoryRole>();
   readonly stationSelected = output<FactoryStationId>();
@@ -324,10 +356,8 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
   private readonly viewportHost = viewChild<ElementRef<HTMLDivElement>>('viewportHost');
   private readonly pixelCanvas = viewChild<ElementRef<HTMLCanvasElement>>('pixelCanvas');
 
-  protected readonly roleOrder = ROLE_ORDER;
-  protected readonly roleLabels = FACTORY_ROLE_LABELS;
-  protected readonly appearances = FACTORY_AGENT_APPEARANCES;
-  protected readonly activeBanner = signal<string | null>(null);
+  protected readonly latestDialogEntry = signal<FactoryDialogEntry | null>(null);
+  protected readonly vcActiveUi = signal<boolean>(false);
 
   protected readonly waitingForUser = computed(
     () =>
@@ -336,6 +366,10 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
   );
 
   protected readonly hudStatusLabel = computed(() => {
+    if (this.chatRespondingRole()) {
+      const label = FACTORY_ROLE_LABELS[this.chatRespondingRole()!];
+      return `${label} on Video Call`;
+    }
     if (this.isRunning()) return 'Factory Active';
     switch (this.status()) {
       case 'waiting_plan':
@@ -352,7 +386,7 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
   });
 
   protected readonly hudDotClass = computed(() => {
-    if (this.isRunning()) return 'animate-pulse bg-emerald-400';
+    if (this.isRunning() || this.chatRespondingRole()) return 'animate-pulse bg-emerald-400';
     switch (this.status()) {
       case 'waiting_plan':
         return 'animate-pulse bg-amber-400';
@@ -370,42 +404,121 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
       role,
       {
         role,
-        x: HOME_POSITIONS[role].col,
-        y: HOME_POSITIONS[role].row,
+        x: HOME_POSITIONS[role].pos.col,
+        y: HOME_POSITIONS[role].pos.row,
         path: [],
-        facing: 'down',
+        facing: HOME_POSITIONS[role].facing,
+        targetFacing: HOME_POSITIONS[role].facing,
         walkFrame: 0,
-        bubbleText: null,
+        activity: 'idle',
+        emote: null,
+        coffeeUntilMs: 0,
+        pantrySeatIndex: null,
       },
     ]),
   );
 
+  private spriteSheets: FactorySpriteSheets | null = null;
   private staticBgCanvas: HTMLCanvasElement | null = null;
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private themeObserver: MutationObserver | null = null;
+  private isDarkMode = false;
   private lastFrameTs = 0;
   private renderTransform = { offsetX: 0, offsetY: 0, scale: 1 };
+
+  private previousActiveRole: FactoryRole | null = null;
+  private activeMeeting: ActiveHandoffMeeting | null = null;
+  private vcCooldownUntilMs = 0;
+  private vcAgentRole: 'business_analyst' | 'product_manager' | null = null;
+  private nextCoffeeCheckMs = 0;
+  private seenMessageIds = new Set<string>();
+  private messagesInitialized = false;
+  private dialogSeq = 0;
 
   constructor() {
     this.orchestrator.events$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((ev) => this.handleOrchestratorEvent(ev));
 
+    // Sync agent workstation targets, handoff meetings & VC state
     effect(() => {
       const phase = this.phase();
       const status = this.status();
       const role = this.activeRole();
       const filePath = this.currentFilePath();
       const waiting = this.waitingForUser();
-      this.syncAgentTargets(phase, status, role, filePath, waiting);
+      const chatRole = this.chatRespondingRole();
+      const running = this.isRunning();
+      this.syncAgentState(phase, status, role, filePath, waiting, chatRole, running);
+    });
+
+    // Surface live User <-> BA/PM chat snippets in the Pokemon dialog box & trigger VC
+    effect(() => {
+      const msgs = this.chatMessages();
+      if (!this.messagesInitialized) {
+        for (const m of msgs) this.seenMessageIds.add(m.id);
+        this.messagesInitialized = true;
+        return;
+      }
+
+      for (const m of msgs) {
+        if (this.seenMessageIds.has(m.id)) continue;
+        this.seenMessageIds.add(m.id);
+
+        if (m.channel === 'business_analyst' || m.channel === 'product_manager') {
+          this.vcAgentRole = m.channel;
+          this.vcCooldownUntilMs = performance.now() + 4500;
+          this.vcActiveUi.set(true);
+        }
+
+        const speaker: FactoryDialogSpeaker =
+          m.sender === 'customer'
+            ? 'customer'
+            : m.sender === 'system'
+              ? 'system'
+              : m.sender;
+
+        this.pushDialog(
+          speaker,
+          summarizeForDialog(m.content),
+          m.channel === 'pipeline' ? 'handoff' : 'chat',
+        );
+      }
+    });
+
+    // Surface tool status (KB/OpenAlex search etc.) in dialog box
+    effect(() => {
+      const tool = this.activeToolStatus();
+      if (!tool) return;
+      const role = this.chatRespondingRole() ?? this.activeRole() ?? 'system';
+      this.pushDialog(role, summarizeForDialog(tool), 'status');
     });
   }
 
   ngAfterViewInit(): void {
     if (!this.isBrowser) return;
 
+    this.isDarkMode = document.documentElement.classList.contains('dark');
+    this.themeObserver = new MutationObserver(() => {
+      this.isDarkMode = document.documentElement.classList.contains('dark');
+    });
+    this.themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+
     this.buildStaticBackground();
     this.updateCanvasSize();
+
+    void loadFactorySpriteSheets()
+      .then((sheets) => {
+        this.spriteSheets = sheets;
+        this.buildStaticBackground();
+      })
+      .catch(() => {
+        // Fallback rectangles remain active if PNG load fails
+      });
 
     const host = this.viewportHost()?.nativeElement;
     if (host && typeof ResizeObserver !== 'undefined') {
@@ -414,10 +527,12 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
     }
 
     this.lastFrameTs = performance.now();
+    this.nextCoffeeCheckMs = this.lastFrameTs + 5000;
+
     const tick = (now: number): void => {
       const dtSec = Math.min(0.1, Math.max(0.001, (now - this.lastFrameTs) / 1000));
       this.lastFrameTs = now;
-      this.stepAgents(dtSec);
+      this.stepSimulation(dtSec, now);
       this.drawFrame(now);
       this.rafId = requestAnimationFrame(tick);
     };
@@ -430,10 +545,14 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
       }
       this.resizeObserver?.disconnect();
       this.resizeObserver = null;
+      this.themeObserver?.disconnect();
+      this.themeObserver = null;
     });
   }
 
-  protected selectRole(role: FactoryRole): void {
+  protected onAgentChipClick(role: FactoryRole): void {
+    this.sfx.playConfirm();
+    this.emitAgentInspectDialog(role);
     this.agentSelected.emit(role);
   }
 
@@ -456,8 +575,10 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
       const ag = this.agents.get(role);
       if (!ag) continue;
       const ax = ag.x * FACTORY_TILE;
-      const ay = ag.y * FACTORY_TILE - 8;
-      if (nativeX >= ax - 4 && nativeX <= ax + FACTORY_TILE + 4 && nativeY >= ay && nativeY <= ay + 26) {
+      const ay = ag.y * FACTORY_TILE - 16;
+      if (nativeX >= ax - 4 && nativeX <= ax + FACTORY_TILE + 4 && nativeY >= ay && nativeY <= ay + 48) {
+        this.sfx.playConfirm();
+        this.emitAgentInspectDialog(role);
         if (role === 'product_manager' && this.waitingForUser()) {
           this.approvalPromptClicked.emit();
         }
@@ -470,118 +591,242 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
     for (const station of FACTORY_STATIONS) {
       const r = station.hitRect;
       if (nativeX >= r.x && nativeX <= r.x + r.w && nativeY >= r.y && nativeY <= r.y + r.h) {
-        this.stationSelected.emit(station.id);
+        this.handleStationInspect(station.id);
         return;
       }
     }
   }
 
-  private handleOrchestratorEvent(ev: FactoryOrchestratorEvent): void {
-    this.activeBanner.set(ev.message);
-
-    const role = ev.role ?? this.activeRole();
-    if (!role) return;
+  private emitAgentInspectDialog(role: FactoryRole): void {
     const ag = this.agents.get(role);
+    const label = FACTORY_ROLE_LABELS[role];
     if (!ag) return;
 
+    if (ag.activity === 'coffee') {
+      this.pushDialog(role, `Taking a quick espresso break at the pantry! Ready when you need me.`, 'inspect');
+    } else if (ag.activity === 'vc') {
+      this.pushDialog(role, `Live on the Meeting Table video call with you! Let's align on the plan.`, 'inspect');
+    } else if (ag.activity === 'meeting') {
+      this.pushDialog(role, `Syncing with the team at the Meeting Table on the next handoff!`, 'inspect');
+    } else if (ag.activity === 'working') {
+      const file = this.currentFilePath();
+      const detail = file && role === 'engineer' ? ` Coding ${file} on dual monitors!` : ` Hard at work on the current sprint!`;
+      this.pushDialog(role, `${label} is focused at the workstation.${detail}`, 'inspect');
+    } else {
+      const quips: Readonly<Record<FactoryRole, string>> = {
+        business_analyst: 'Laptop open and ready! Chat with me anytime to refine requirements or draft a PRD.',
+        product_manager: 'Watching the Kanban Board right in front of me. Click Chat to review progress!',
+        architect: 'Sketching clean SOLID/SRP blueprints on my laptop. Ready for the next architecture turn!',
+        engineer: 'Dual monitors warmed up and mechanical keyboard ready to ship clean TypeScript!',
+        qa_engineer: 'QA PC and server rack are online. Ready to run tests and verify every build!',
+      };
+      this.pushDialog(role, quips[role], 'inspect');
+    }
+  }
+
+  private handleStationInspect(stationId: FactoryStationId): void {
+    if (stationId === 'coffee_pantry') {
+      this.sfx.playCoffee();
+      const sipping = Array.from(this.agents.values()).filter((a) => a.activity === 'coffee');
+      const msg =
+        sipping.length > 0
+          ? `Fresh espresso is brewing! ${FACTORY_ROLE_LABELS[sipping[0].role]} is enjoying a well-earned break.`
+          : 'The studio espresso machine hums warmly. Idle agents wander over here for coffee breaks!';
+      this.pushDialog('system', msg, 'inspect');
+      return;
+    }
+
+    this.sfx.playConfirm();
+    const flavor: Readonly<Record<Exclude<FactoryStationId, 'coffee_pantry'>, string>> = {
+      architecture_board: 'Kanban & Architecture Board — tracks tasks, DAG modules, and sprint progress.',
+      pm_desk: 'PM Laptop Desk — positioned right in front of the Board for instant sprint visibility.',
+      ba_desk: 'BA Laptop Workstation — requirements docs, user stories, and PRD drafts.',
+      architect_desk: 'Architect Laptop & Blueprints — system boundaries, interfaces, and DAG design.',
+      coding_cubicles: 'Developer Dual-Monitor Workstation — high-speed coding and refactoring bay.',
+      sandbox_lab: 'QA Computer & Server Rack — automated checks, tests, and browser WebContainer.',
+      meeting_table: 'Meeting Table & Video Conferencing — agent handoffs and live User ↔ BA/PM video calls!',
+    };
+    this.pushDialog('system', flavor[stationId], 'inspect');
+    this.stationSelected.emit(stationId);
+  }
+
+  private handleOrchestratorEvent(ev: FactoryOrchestratorEvent): void {
+    const role: FactoryDialogSpeaker = ev.role ?? this.activeRole() ?? 'system';
     switch (ev.kind) {
       case 'rlm_inspected':
-        ag.bubbleText = 'RLM depth-1 slice…';
+        this.pushDialog(role, 'Inspecting codebase context via RLM depth-1 slice…', 'status');
         break;
       case 'file_written':
-        ag.bubbleText = ev.filePath ? `Wrote ${ev.filePath}` : 'File written';
+        this.pushDialog(role, ev.filePath ? `Wrote ${ev.filePath}!` : 'Finished writing a new file!', 'status');
         break;
       case 'file_patched':
-        ag.bubbleText = ev.filePath ? `Patched ${ev.filePath}` : 'Patched file';
+        this.pushDialog(role, ev.filePath ? `Patched ${ev.filePath} cleanly.` : 'Patched source file.', 'status');
         break;
       case 'verification_started':
-        ag.bubbleText = 'Running checks…';
+        this.pushDialog('qa_engineer', 'Running automated verification checks on the QA rig…', 'status');
         break;
       case 'plan_gate_waiting':
-        ag.bubbleText = 'Plan ready — approve?';
+        this.sfx.playHandoff();
+        this.vcAgentRole = 'product_manager';
+        this.pushDialog('product_manager', 'Blueprint is ready at the Meeting Table! Please review and approve.', 'handoff');
         break;
       case 'guardrail_pause':
-        ag.bubbleText = 'Stalled — need review';
+        this.sfx.playHandoff();
+        this.vcAgentRole = 'product_manager';
+        this.pushDialog('product_manager', 'QA hit a snag — stepping to the Video Call so we can review together.', 'handoff');
         break;
       case 'project_completed':
-        ag.bubbleText = 'Release ready!';
+        this.sfx.playHandoff();
+        this.pushDialog('product_manager', 'Build complete! Everything passed verification and is ready to preview!', 'handoff');
         break;
       default:
-        ag.bubbleText = ev.message.slice(0, 26);
+        this.pushDialog(role, summarizeForDialog(ev.message), 'status');
         break;
     }
   }
 
-  private syncAgentTargets(
+  private syncAgentState(
     phase: FactoryPhase,
     status: FactoryProjectStatus,
     activeRole: FactoryRole | null,
     filePath: string | null,
     waitingForUser: boolean,
+    chatRole: 'business_analyst' | 'product_manager' | null,
+    isRunning: boolean,
   ): void {
-    // Clear stale bubbles on non-active agents
+    const now = this.isBrowser ? performance.now() : 0;
+
+    // Detect agent-to-agent handoff during an active pipeline run
+    if (
+      isRunning &&
+      !chatRole &&
+      activeRole &&
+      this.previousActiveRole &&
+      this.previousActiveRole !== activeRole
+    ) {
+      const from = this.previousActiveRole;
+      const to = activeRole;
+      this.activeMeeting = { fromRole: from, toRole: to, endsAtMs: now + 3600 };
+      this.sfx.playHandoff();
+      this.pushDialog(
+        from,
+        `Handing off to ${FACTORY_ROLE_LABELS[to]} at the Meeting Table!`,
+        'handoff',
+      );
+    }
+    if (activeRole) {
+      this.previousActiveRole = activeRole;
+    }
+
+    // Track Video Call activation (BA/PM chat or Plan Gate approval)
+    if (chatRole) {
+      this.vcAgentRole = chatRole;
+      this.vcCooldownUntilMs = now + 4000;
+      this.vcActiveUi.set(true);
+    } else if (waitingForUser) {
+      this.vcAgentRole = 'product_manager';
+      this.vcActiveUi.set(true);
+    }
+
+    // Emit crisp status updates when phase starts
+    if (isRunning && activeRole && !chatRole) {
+      if (phase === 'coding' && filePath) {
+        this.pushDialog('engineer', `Coding ${filePath} at the dual-monitor workstation…`, 'status');
+      } else if (phase === 'architecture') {
+        this.pushDialog('architect', 'Designing the module Blueprint DAG on laptop…', 'status');
+      } else if (phase === 'tdd_specs') {
+        this.pushDialog('qa_engineer', 'Writing TDD test specs on the QA computer…', 'status');
+      } else if (phase === 'verification') {
+        this.pushDialog('qa_engineer', 'Verifying build and running tests on the QA rig…', 'status');
+      } else if (phase === 'documentation') {
+        this.pushDialog(activeRole, 'Polishing project documentation and release notes…', 'status');
+      }
+    }
+
+    if (status === 'completed' && !isRunning) {
+      this.previousActiveRole = null;
+    }
+  }
+
+  private stepSimulation(dtSec: number, now: number): void {
+    const activeRole = this.activeRole();
+    const isRunning = this.isRunning();
+    const waiting = this.waitingForUser();
+    const chatRole = this.chatRespondingRole();
+
+    // Clear expired handoff meeting
+    if (this.activeMeeting && now >= this.activeMeeting.endsAtMs) {
+      this.activeMeeting = null;
+    }
+
+    // Determine whether Meeting Table Video Call is active
+    const vcActive = Boolean(chatRole || waiting || now < this.vcCooldownUntilMs);
+    if (this.vcActiveUi() !== vcActive) {
+      this.vcActiveUi.set(vcActive);
+    }
+    const vcRole: FactoryRole | null = vcActive
+      ? (chatRole ?? (waiting ? 'product_manager' : this.vcAgentRole))
+      : null;
+
+    // Periodically send an idle agent on a cozy coffee break (max 2 at pantry)
+    if (now >= this.nextCoffeeCheckMs) {
+      this.nextCoffeeCheckMs = now + 5500 + Math.random() * 3500;
+      this.maybeTriggerCoffeeBreak(now, activeRole, vcRole);
+    }
+
+    // Assign each agent's desired target & activity
     for (const role of ROLE_ORDER) {
       const ag = this.agents.get(role)!;
-      if (role !== activeRole && !(waitingForUser && role === 'product_manager')) {
-        ag.bubbleText = null;
-        this.routeAgentTo(ag, HOME_POSITIONS[role]);
-      }
-    }
 
-    if (waitingForUser) {
-      const pm = this.agents.get('product_manager')!;
-      this.routeAgentTo(pm, USER_APPROVAL_DESK_ANCHOR);
-      pm.bubbleText = status === 'waiting_plan' ? 'Approve Blueprint?' : 'QA stalled — review?';
-      this.activeBanner.set(
-        status === 'waiting_plan'
-          ? 'PM brought the Blueprint DAG for your approval'
-          : (this.pauseReason() ?? 'Paused — review required'),
-      );
-      return;
-    }
-
-    if (activeRole) {
-      const ag = this.agents.get(activeRole)!;
-      const targetStationId = stationForPhase(phase);
-      const station = FACTORY_STATIONS.find((s) => s.id === targetStationId);
-      if (station) {
-        this.routeAgentTo(ag, station.anchor);
+      // 1. Video call with User takes top priority for BA / PM
+      if (vcRole === role) {
+        ag.activity = 'vc';
+        ag.pantrySeatIndex = null;
+        ag.emote = waiting ? 'alert' : 'chat';
+        ag.targetFacing = 'up';
+        this.routeAgentTo(ag, MEETING_VC_SEAT);
+        continue;
       }
 
-      if (phase === 'coding' && filePath) {
-        ag.bubbleText = `Writing ${filePath}`;
-      } else if (phase === 'requirements') {
-        ag.bubbleText = 'Drafting PRD…';
-      } else if (phase === 'architecture') {
-        ag.bubbleText = 'Designing DAG…';
-      } else if (phase === 'verification') {
-        ag.bubbleText = 'Verifying build…';
-      } else if (phase === 'documentation') {
-        ag.bubbleText = 'Writing README…';
-      } else if (phase === 'completed') {
-        ag.bubbleText = 'Release ready!';
+      // 2. Active agent-to-agent handoff meeting at the Meeting Table
+      if (this.activeMeeting && (this.activeMeeting.fromRole === role || this.activeMeeting.toRole === role)) {
+        const isLeft = this.activeMeeting.fromRole === role;
+        ag.activity = 'meeting';
+        ag.pantrySeatIndex = null;
+        ag.emote = isLeft ? 'chat' : 'alert';
+        ag.targetFacing = isLeft ? 'right' : 'left';
+        this.routeAgentTo(ag, isLeft ? MEETING_SEAT_LEFT : MEETING_SEAT_RIGHT);
+        continue;
       }
-    }
-  }
 
-  private routeAgentTo(ag: FactoryAgentRuntime, goal: GridPos): void {
-    const curr: GridPos = { col: Math.round(ag.x), row: Math.round(ag.y) };
-    if (curr.col === goal.col && curr.row === goal.row) {
-      ag.path = [];
-      return;
-    }
-    const last = ag.path[ag.path.length - 1];
-    if (last && last.col === goal.col && last.row === goal.row) {
-      return;
-    }
-    ag.path = findFactoryGridPath(curr, goal);
-  }
+      // 3. Active agent working at their workstation
+      if (isRunning && activeRole === role) {
+        ag.activity = 'working';
+        ag.pantrySeatIndex = null;
+        ag.emote = role === 'engineer' ? 'spark' : 'thinking';
+        ag.targetFacing = HOME_POSITIONS[role].facing;
+        this.routeAgentTo(ag, HOME_POSITIONS[role].pos);
+        continue;
+      }
 
-  private stepAgents(dtSec: number): void {
+      // 4. Ongoing coffee break at the Pantry
+      if (ag.activity === 'coffee' && now < ag.coffeeUntilMs && ag.pantrySeatIndex !== null) {
+        ag.emote = 'coffee';
+        ag.targetFacing = 'down';
+        this.routeAgentTo(ag, PANTRY_SEATS[ag.pantrySeatIndex]);
+        continue;
+      }
+
+      // 5. Return to home workstation idle
+      ag.activity = 'idle';
+      ag.pantrySeatIndex = null;
+      ag.emote = this.status() === 'completed' && role === 'product_manager' ? 'check' : null;
+      ag.targetFacing = HOME_POSITIONS[role].facing;
+      this.routeAgentTo(ag, HOME_POSITIONS[role].pos);
+    }
+
+    // Advance A* movement
     const speedTilesPerSec = 3.8;
-    const isRunning = this.isRunning();
-    const activeRole = this.activeRole();
-
     for (const role of ROLE_ORDER) {
       const ag = this.agents.get(role)!;
       if (ag.path.length > 0) {
@@ -605,15 +850,77 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
           ag.x += (dx / dist) * step;
           ag.y += (dy / dist) * step;
         }
-        ag.walkFrame = (ag.walkFrame + dtSec * 8) % 2;
-      } else if (isRunning && activeRole === role) {
-        ag.facing = role === 'architect' ? 'up' : role === 'product_manager' ? 'left' : 'right';
-        ag.walkFrame = (ag.walkFrame + dtSec * 4.5) % 2;
+        ag.walkFrame = (ag.walkFrame + dtSec * 7.5) % 2;
       } else {
-        ag.facing = 'down';
-        ag.walkFrame = 0;
+        ag.facing = ag.targetFacing;
+        ag.walkFrame = ag.activity === 'working' || ag.activity === 'vc' ? (ag.walkFrame + dtSec * 4) % 2 : 0;
       }
     }
+  }
+
+  private maybeTriggerCoffeeBreak(
+    now: number,
+    activeRole: FactoryRole | null,
+    vcRole: FactoryRole | null,
+  ): void {
+    const busySeats = new Set<number>();
+    for (const ag of this.agents.values()) {
+      if (ag.activity === 'coffee' && ag.pantrySeatIndex !== null) {
+        busySeats.add(ag.pantrySeatIndex);
+      }
+    }
+    if (busySeats.size >= PANTRY_SEATS.length) return;
+
+    const freeSeat = PANTRY_SEATS.findIndex((_, idx) => !busySeats.has(idx));
+    if (freeSeat < 0) return;
+
+    const candidates = ROLE_ORDER.filter((role) => {
+      const ag = this.agents.get(role)!;
+      if (ag.activity !== 'idle') return false;
+      if (role === activeRole || role === vcRole) return false;
+      if (this.activeMeeting && (this.activeMeeting.fromRole === role || this.activeMeeting.toRole === role)) {
+        return false;
+      }
+      return true;
+    });
+
+    if (candidates.length === 0) return;
+    const chosenRole = candidates[Math.floor(Math.random() * candidates.length)];
+    const chosen = this.agents.get(chosenRole)!;
+    chosen.activity = 'coffee';
+    chosen.pantrySeatIndex = freeSeat;
+    chosen.coffeeUntilMs = now + 7500 + Math.random() * 3500;
+  }
+
+  private routeAgentTo(ag: FactoryAgentRuntime, goal: GridPos): void {
+    const curr: GridPos = { col: Math.round(ag.x), row: Math.round(ag.y) };
+    if (curr.col === goal.col && curr.row === goal.row) {
+      ag.path = [];
+      return;
+    }
+    const last = ag.path[ag.path.length - 1];
+    if (last && last.col === goal.col && last.row === goal.row) {
+      return;
+    }
+    ag.path = findFactoryGridPath(curr, goal);
+  }
+
+  private pushDialog(
+    speaker: FactoryDialogSpeaker,
+    text: string,
+    kind: FactoryDialogEntry['kind'],
+  ): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.dialogSeq += 1;
+    this.latestDialogEntry.set({
+      id: `dlg-${this.dialogSeq}-${Date.now()}`,
+      speaker,
+      speakerLabel: speakerLabelFor(speaker),
+      text: trimmed,
+      kind,
+      timestamp: Date.now(),
+    });
   }
 
   private buildStaticBackground(): void {
@@ -624,7 +931,7 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
     const ctx = offscreen.getContext('2d');
     if (!ctx) return;
     ctx.imageSmoothingEnabled = false;
-    renderStaticFactoryBackground(ctx);
+    renderStaticFactoryBackground(ctx, this.spriteSheets);
     this.staticBgCanvas = offscreen;
   }
 
@@ -665,7 +972,7 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#1a120d';
+    ctx.fillStyle = this.isDarkMode ? '#0f162e' : '#e8dfd0';
     ctx.fillRect(0, 0, cssW, cssH);
 
     ctx.translate(this.renderTransform.offsetX, this.renderTransform.offsetY);
@@ -675,40 +982,41 @@ export class FactorySimulationCanvasComponent implements AfterViewInit {
       ctx.drawImage(this.staticBgCanvas, 0, 0);
     }
 
-    renderAnimatedFactoryDetails(ctx, now, {
+    const coffeeBrewing = Array.from(this.agents.values()).some(
+      (a) => a.activity === 'coffee' && a.path.length === 0,
+    );
+
+    const animState = {
       phase: this.phase(),
       isRunning: this.isRunning(),
+      activeRole: this.activeRole(),
       sandboxReady: this.sandboxReady(),
-      waitingForUser: this.waitingForUser(),
-    });
+      vcActive: this.vcActiveUi(),
+      coffeeBrewing,
+      isDarkMode: this.isDarkMode,
+    };
+
+    renderAnimatedFactoryDetails(ctx, now, animState, this.spriteSheets);
 
     // Draw agents depth-sorted by Y
     const sortedAgents = Array.from(this.agents.values()).sort((a, b) => a.y - b.y);
     const activeRole = this.activeRole();
     const selectedRole = this.selectedRole();
-    const isRunning = this.isRunning();
 
     for (const ag of sortedAgents) {
-      const isActive = activeRole === ag.role;
-      drawFactoryAgentSprite(ctx, ag.role, ag.x, ag.y, ag.facing, ag.walkFrame, {
-        active: isActive,
+      const atDestination = ag.path.length === 0;
+      drawFactoryAgentSprite(ctx, this.spriteSheets, ag.role, ag.x, ag.y, ag.facing, ag.walkFrame, {
+        active: activeRole === ag.role || ag.activity === 'vc',
         selected: selectedRole === ag.role,
-        working: isActive && isRunning && ag.path.length === 0,
+        working: ag.activity === 'working' && atDestination,
+        sippingCoffee: ag.activity === 'coffee' && atDestination,
+        emote: atDestination || ag.activity === 'meeting' ? ag.emote : null,
+        tickMs: now,
       });
     }
 
-    // Draw speech bubbles on top of all sprites
-    for (const ag of sortedAgents) {
-      if (ag.bubbleText) {
-        drawFactorySpeechBubble(
-          ctx,
-          ag.x,
-          ag.y,
-          ag.bubbleText,
-          FACTORY_AGENT_APPEARANCES[ag.role].accentHex,
-        );
-      }
-    }
+    // Cozy late-night lighting pass in dark mode
+    renderDarkModeStudioLighting(ctx, animState);
 
     ctx.restore();
   }

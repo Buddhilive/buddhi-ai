@@ -1,154 +1,114 @@
 import type { FactoryPhase, FactoryRole } from '../../../services/software-factory/factory.types';
 
 export const FACTORY_GRID_COLS = 22;
-export const FACTORY_GRID_ROWS = 15;
-export const FACTORY_TILE = 16;
-export const FACTORY_NATIVE_W = FACTORY_GRID_COLS * FACTORY_TILE; // 352
-export const FACTORY_NATIVE_H = FACTORY_GRID_ROWS * FACTORY_TILE; // 240
+export const FACTORY_GRID_ROWS = 14;
+export const FACTORY_TILE = 32;
+export const FACTORY_NATIVE_W = FACTORY_GRID_COLS * FACTORY_TILE; // 704
+export const FACTORY_NATIVE_H = FACTORY_GRID_ROWS * FACTORY_TILE; // 448
 
 export type FactoryPixelFacing = 'down' | 'up' | 'left' | 'right';
 
 export type FactoryStationId =
-  | 'product_desk'
+  | 'ba_desk'
+  | 'pm_desk'
   | 'architecture_board'
+  | 'architect_desk'
   | 'coding_cubicles'
   | 'sandbox_lab'
-  | 'release_dock';
+  | 'meeting_table'
+  | 'coffee_pantry';
+
+export type FactoryEmoteKind = 'alert' | 'thinking' | 'chat' | 'coffee' | 'check' | 'spark';
+
+export interface FactorySpriteSheets {
+  readonly agents: HTMLImageElement;
+  readonly portraits: HTMLImageElement;
+  readonly tiles: HTMLImageElement;
+}
 
 export interface FactorySpriteAppearance {
   readonly role: FactoryRole;
+  readonly spriteRow: number;
+  readonly portraitIndex: number;
   readonly shortLabel: string;
   readonly accentHex: string;
-  readonly hairBase: string;
-  readonly hairHighlight: string;
-  readonly hairShadow: string;
-  readonly hairStyle: 'short' | 'parted' | 'wavy' | 'bob';
-  readonly skinBase: string;
-  readonly skinShadow: string;
-  readonly skinHighlight: string;
-  readonly shirtBase: string;
-  readonly shirtHighlight: string;
-  readonly shirtShadow: string;
-  readonly collarColor: string;
-  readonly pantsBase: string;
-  readonly pantsShadow: string;
-  readonly shoeColor: string;
 }
 
 export const FACTORY_AGENT_APPEARANCES: Readonly<Record<FactoryRole, FactorySpriteAppearance>> = {
   business_analyst: {
     role: 'business_analyst',
+    spriteRow: 0,
+    portraitIndex: 0,
     shortLabel: 'BA',
     accentHex: '#0ea5e9',
-    hairBase: '#3b2416',
-    hairHighlight: '#6b4226',
-    hairShadow: '#1e120b',
-    hairStyle: 'bob',
-    skinBase: '#f0c4a0',
-    skinShadow: '#cf9b74',
-    skinHighlight: '#ffe0c7',
-    shirtBase: '#0284c7',
-    shirtHighlight: '#38bdf8',
-    shirtShadow: '#075985',
-    collarColor: '#f0f9ff',
-    pantsBase: '#1e293b',
-    pantsShadow: '#0f172a',
-    shoeColor: '#27272a',
   },
   product_manager: {
     role: 'product_manager',
+    spriteRow: 1,
+    portraitIndex: 1,
     shortLabel: 'PM',
     accentHex: '#f59e0b',
-    hairBase: '#2d241f',
-    hairHighlight: '#544339',
-    hairShadow: '#16110e',
-    hairStyle: 'parted',
-    skinBase: '#ecc096',
-    skinShadow: '#cb976a',
-    skinHighlight: '#fae0c3',
-    shirtBase: '#d97706',
-    shirtHighlight: '#fbbf24',
-    shirtShadow: '#92400e',
-    collarColor: '#fffbeb',
-    pantsBase: '#27272a',
-    pantsShadow: '#18181b',
-    shoeColor: '#3f2e21',
   },
   architect: {
     role: 'architect',
+    spriteRow: 2,
+    portraitIndex: 2,
     shortLabel: 'Architect',
     accentHex: '#14b8a6',
-    hairBase: '#1e293b',
-    hairHighlight: '#475569',
-    hairShadow: '#0f172a',
-    hairStyle: 'short',
-    skinBase: '#d69c6d',
-    skinShadow: '#b0784d',
-    skinHighlight: '#ebb88c',
-    shirtBase: '#0d9488',
-    shirtHighlight: '#5eead4',
-    shirtShadow: '#115e59',
-    collarColor: '#f0fdfa',
-    pantsBase: '#1e293b',
-    pantsShadow: '#0f172a',
-    shoeColor: '#292524',
   },
   engineer: {
     role: 'engineer',
+    spriteRow: 3,
+    portraitIndex: 3,
     shortLabel: 'Engineer',
     accentHex: '#6366f1',
-    hairBase: '#6b3a1e',
-    hairHighlight: '#9a5a32',
-    hairShadow: '#3f2110',
-    hairStyle: 'wavy',
-    skinBase: '#f2c8a4',
-    skinShadow: '#d39f75',
-    skinHighlight: '#ffe2c9',
-    shirtBase: '#4f46e5',
-    shirtHighlight: '#818cf8',
-    shirtShadow: '#3730a3',
-    collarColor: '#eef2ff',
-    pantsBase: '#27272a',
-    pantsShadow: '#18181b',
-    shoeColor: '#1f2937',
   },
   qa_engineer: {
     role: 'qa_engineer',
+    spriteRow: 4,
+    portraitIndex: 4,
     shortLabel: 'QA',
     accentHex: '#ec4899',
-    hairBase: '#1c1926',
-    hairHighlight: '#3b354d',
-    hairShadow: '#0e0c14',
-    hairStyle: 'bob',
-    skinBase: '#f1c7a4',
-    skinShadow: '#d19b72',
-    skinHighlight: '#ffe1c7',
-    shirtBase: '#db2777',
-    shirtHighlight: '#f472b6',
-    shirtShadow: '#9d174d',
-    collarColor: '#fdf2f8',
-    pantsBase: '#1f2937',
-    pantsShadow: '#111827',
-    shoeColor: '#2e1b18',
   },
 };
 
-const OUTLINE = '#161114';
+export const USER_PORTRAIT_INDEX = 5;
 
-// Crisp 5x7 pixel bitmap glyphs for "SOFTWARE FACTORY" floor lettering
-const PIXEL_FONT_5X7: Readonly<Record<string, readonly string[]>> = {
-  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
-  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
-  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
-  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
-  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
-  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
-  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
-  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
-  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
-  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
-  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+const EMOTE_INDEX: Readonly<Record<FactoryEmoteKind, number>> = {
+  alert: 0,
+  thinking: 1,
+  chat: 2,
+  coffee: 3,
+  check: 4,
+  spark: 5,
 };
+
+const OUTLINE = '#1b1520';
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = (err) => reject(err);
+    img.src = src;
+  });
+}
+
+let cachedSheetsPromise: Promise<FactorySpriteSheets> | null = null;
+
+/**
+ * Loads and caches the generated hi-bit PNG sprite sheets from public/assets/factory/.
+ */
+export function loadFactorySpriteSheets(): Promise<FactorySpriteSheets> {
+  if (!cachedSheetsPromise) {
+    cachedSheetsPromise = Promise.all([
+      loadImage('/assets/factory/agents-sheet.png'),
+      loadImage('/assets/factory/portraits-sheet.png'),
+      loadImage('/assets/factory/studio-tiles.png'),
+    ]).then(([agents, portraits, tiles]) => ({ agents, portraits, tiles }));
+  }
+  return cachedSheetsPromise;
+}
 
 function px(
   ctx: CanvasRenderingContext2D,
@@ -172,314 +132,379 @@ function drawOutlinedRect(
   outline = OUTLINE,
 ): void {
   px(ctx, x, y, w, h, outline);
-  if (w > 2 && h > 2) {
-    px(ctx, x + 1, y + 1, w - 2, h - 2, fill);
+  if (w > 4 && h > 4) {
+    px(ctx, x + 2, y + 2, w - 4, h - 4, fill);
   }
 }
 
-function drawWoodFloor(ctx: CanvasRenderingContext2D): void {
+function drawTile(
+  ctx: CanvasRenderingContext2D,
+  tiles: HTMLImageElement,
+  tileCol: number,
+  tileRow: number,
+  dx: number,
+  dy: number,
+  wTiles = 1,
+  hTiles = 1,
+): void {
+  ctx.drawImage(
+    tiles,
+    tileCol * FACTORY_TILE,
+    tileRow * FACTORY_TILE,
+    wTiles * FACTORY_TILE,
+    hTiles * FACTORY_TILE,
+    Math.round(dx),
+    Math.round(dy),
+    wTiles * FACTORY_TILE,
+    hTiles * FACTORY_TILE,
+  );
+}
+
+function drawDeskSurface(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  palette: { top: string; hi: string; front: string; leg: string },
+): void {
+  // Drop shadow
+  px(ctx, x + 3, y + h, w - 2, 5, 'rgba(27, 21, 32, 0.22)');
+  // Desk body
+  drawOutlinedRect(ctx, x, y, w, h, palette.top);
+  px(ctx, x + 2, y + 2, w - 4, 6, palette.hi);
+  px(ctx, x + 2, y + h - 10, w - 4, 8, palette.front);
+  px(ctx, x + 2, y + h - 11, w - 4, 1, OUTLINE);
+  // Subtle wood legs
+  px(ctx, x + 4, y + h - 2, 6, 4, palette.leg);
+  px(ctx, x + w - 10, y + h - 2, 6, 4, palette.leg);
+}
+
+function drawBackWall(ctx: CanvasRenderingContext2D, tiles: HTMLImageElement | null): void {
+  const wallH = 3 * FACTORY_TILE; // 96px
+  // Birch's Lab cream plaster + warm wainscot
+  px(ctx, 0, 0, FACTORY_NATIVE_W, wallH, '#f5ecdc');
+  px(ctx, 0, wallH - 28, FACTORY_NATIVE_W, 24, '#e2ceb0');
+  px(ctx, 0, wallH - 30, FACTORY_NATIVE_W, 2, '#c5a882');
+  px(ctx, 0, wallH - 4, FACTORY_NATIVE_W, 4, '#7c5a3c');
+  px(ctx, 0, wallH, FACTORY_NATIVE_W, 4, 'rgba(27, 21, 32, 0.16)');
+
+  // Left & Right Bookshelves (cols 1..2 and cols 19..20, rows 0..2)
+  if (tiles) {
+    drawTile(ctx, tiles, 2, 0, 1 * FACTORY_TILE, 24);
+    drawTile(ctx, tiles, 3, 0, 1 * FACTORY_TILE, 56);
+    drawTile(ctx, tiles, 2, 0, 2 * FACTORY_TILE, 24);
+    drawTile(ctx, tiles, 3, 0, 2 * FACTORY_TILE, 56);
+
+    drawTile(ctx, tiles, 2, 0, 19 * FACTORY_TILE, 24);
+    drawTile(ctx, tiles, 3, 0, 19 * FACTORY_TILE, 56);
+    drawTile(ctx, tiles, 2, 0, 20 * FACTORY_TILE, 24);
+    drawTile(ctx, tiles, 3, 0, 20 * FACTORY_TILE, 56);
+
+    // Sunny GBA windows (cols 4..5 and cols 16..17)
+    drawTile(ctx, tiles, 4, 0, 4 * FACTORY_TILE, 18, 2, 1);
+    drawTile(ctx, tiles, 4, 0, 16 * FACTORY_TILE, 18, 2, 1);
+  }
+
+  // Center Kanban & Architecture Board (cols 8..13, 192px wide)
+  const bx = 8 * FACTORY_TILE;
+  const by = 10;
+  const bw = 6 * FACTORY_TILE;
+  const bh = 68;
+  drawOutlinedRect(ctx, bx, by, bw, bh, '#f8fafc', '#334155');
+  px(ctx, bx + 4, by + 4, bw - 8, 10, '#e2e8f0');
+  // Board header color pills (TODO / DOING / QA / DONE)
+  px(ctx, bx + 10, by + 7, 26, 4, '#0ea5e9');
+  px(ctx, bx + 54, by + 7, 26, 4, '#f59e0b');
+  px(ctx, bx + 98, by + 7, 26, 4, '#6366f1');
+  px(ctx, bx + 142, by + 7, 30, 4, '#10b981');
+
+  // Column dividers
+  px(ctx, bx + 46, by + 16, 2, bh - 26, '#cbd5e1');
+  px(ctx, bx + 90, by + 16, 2, bh - 26, '#cbd5e1');
+  px(ctx, bx + 134, by + 16, 2, bh - 26, '#cbd5e1');
+
+  // Sticky cards on board
+  px(ctx, bx + 10, by + 20, 30, 10, '#bae6fd');
+  px(ctx, bx + 10, by + 34, 30, 10, '#fde68a');
+  px(ctx, bx + 54, by + 20, 30, 10, '#fed7aa');
+  px(ctx, bx + 98, by + 20, 30, 10, '#c7d2fe');
+  px(ctx, bx + 98, by + 34, 30, 10, '#fbcfe8');
+  px(ctx, bx + 142, by + 20, 34, 10, '#bbf7d0');
+  px(ctx, bx + 142, by + 34, 34, 10, '#99f6e4');
+
+  // Marker tray
+  px(ctx, bx + 12, by + bh - 6, bw - 24, 4, '#94a3b8');
+  px(ctx, bx + 20, by + bh - 8, 12, 3, '#ef4444');
+  px(ctx, bx + 38, by + bh - 8, 12, 3, '#14b8a6');
+  px(ctx, bx + 56, by + bh - 8, 12, 3, '#4f46e5');
+}
+
+function drawTiledFloor(ctx: CanvasRenderingContext2D, tiles: HTMLImageElement | null): void {
   const floorTop = 3 * FACTORY_TILE;
-  const floorHeight = FACTORY_NATIVE_H - floorTop;
-  px(ctx, 0, floorTop, FACTORY_NATIVE_W, floorHeight, '#d8b384');
-
-  for (let y = floorTop; y < FACTORY_NATIVE_H; y += 8) {
-    const shade = ((y - floorTop) / 8) % 2 === 0 ? '#d2a978' : '#dcb98c';
-    px(ctx, 0, y, FACTORY_NATIVE_W, 7, shade);
-    px(ctx, 0, y + 7, FACTORY_NATIVE_W, 1, '#bc905e');
-    const offset = (((y - floorTop) / 8) % 3) * 18;
-    for (let x = offset; x < FACTORY_NATIVE_W; x += 48) {
-      px(ctx, x, y, 1, 7, '#c29765');
-    }
-  }
-
-  // Warm center studio rug
-  const rx = 7 * FACTORY_TILE + 4;
-  const ry = 5 * FACTORY_TILE + 6;
-  const rw = 8 * FACTORY_TILE - 8;
-  const rh = 5 * FACTORY_TILE + 2;
-  px(ctx, rx - 1, ry - 1, rw + 2, rh + 2, '#9c6e44');
-  px(ctx, rx, ry, rw, rh, '#e7d5bc');
-  px(ctx, rx + 3, ry + 3, rw - 6, rh - 6, '#d9bfa0');
-  px(ctx, rx + 5, ry + 5, rw - 10, rh - 10, '#e9dac4');
-}
-
-function drawBackWall(ctx: CanvasRenderingContext2D): void {
-  const wallH = 3 * FACTORY_TILE;
-  px(ctx, 0, 0, FACTORY_NATIVE_W, wallH, '#f1e5d3');
-  // Subtle wood wainscot lower wall
-  px(ctx, 0, wallH - 14, FACTORY_NATIVE_W, 12, '#dfc8a9');
-  px(ctx, 0, wallH - 15, FACTORY_NATIVE_W, 1, '#c7ab88');
-  px(ctx, 0, wallH - 2, FACTORY_NATIVE_W, 2, '#8b6543');
-  px(ctx, 0, wallH, FACTORY_NATIVE_W, 2, 'rgba(30, 18, 10, 0.18)');
-
-  // Left studio window
-  drawOutlinedRect(ctx, 18, 8, 42, 24, '#bae6fd');
-  px(ctx, 20, 10, 38, 10, '#e0f2fe');
-  px(ctx, 20, 20, 38, 10, '#7dd3fc');
-  px(ctx, 38, 9, 2, 22, '#78563a');
-  px(ctx, 19, 19, 40, 2, '#78563a');
-
-  // Right studio window
-  drawOutlinedRect(ctx, FACTORY_NATIVE_W - 60, 8, 42, 24, '#bae6fd');
-  px(ctx, FACTORY_NATIVE_W - 58, 10, 38, 10, '#e0f2fe');
-  px(ctx, FACTORY_NATIVE_W - 58, 20, 38, 10, '#7dd3fc');
-  px(ctx, FACTORY_NATIVE_W - 40, 9, 2, 22, '#78563a');
-  px(ctx, FACTORY_NATIVE_W - 59, 19, 40, 2, '#78563a');
-
-  // Center Architecture Whiteboard (cols 9..15, wall mounted)
-  const wbX = 9 * FACTORY_TILE + 4;
-  const wbY = 7;
-  const wbW = 6 * FACTORY_TILE - 8;
-  const wbH = 30;
-  drawOutlinedRect(ctx, wbX, wbY, wbW, wbH, '#f8fafc', '#475569');
-  px(ctx, wbX + 2, wbY + wbH - 3, wbW - 4, 2, '#cbd5e1');
-  // Mini DAG nodes & arrows drawn on the board
-  px(ctx, wbX + 8, wbY + 6, 12, 6, '#fed7aa');
-  px(ctx, wbX + 20, wbY + 9, 8, 1, '#64748b');
-  px(ctx, wbX + 28, wbY + 4, 14, 6, '#99f6e4');
-  px(ctx, wbX + 28, wbY + 13, 14, 6, '#c7d2fe');
-  px(ctx, wbX + 42, wbY + 7, 8, 1, '#64748b');
-  px(ctx, wbX + 42, wbY + 16, 8, 1, '#64748b');
-  px(ctx, wbX + 50, wbY + 9, 16, 7, '#fbcfe8');
-  // Marker tray accents
-  px(ctx, wbX + 10, wbY + wbH - 2, 6, 2, '#ef4444');
-  px(ctx, wbX + 19, wbY + wbH - 2, 6, 2, '#14b8a6');
-  px(ctx, wbX + 28, wbY + wbH - 2, 6, 2, '#4f46e5');
-}
-
-function drawPlant(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  drawOutlinedRect(ctx, x + 3, y + 9, 10, 7, '#b45309');
-  px(ctx, x + 2, y + 8, 12, 2, '#d97706');
-  px(ctx, x + 4, y + 3, 8, 6, '#15803d');
-  px(ctx, x + 2, y + 5, 4, 4, '#16a34a');
-  px(ctx, x + 10, y + 4, 4, 4, '#22c55e');
-  px(ctx, x + 6, y + 1, 4, 4, '#4ade80');
-}
-
-function drawProductDesk(ctx: CanvasRenderingContext2D): void {
-  // Left-upper desk (cols 1..4, rows 5..7)
-  const dx = 1 * FACTORY_TILE + 2;
-  const dy = 5 * FACTORY_TILE + 2;
-  drawOutlinedRect(ctx, dx, dy, 46, 36, '#a47148');
-  px(ctx, dx + 2, dy + 2, 42, 4, '#c28d60');
-  px(ctx, dx + 2, dy + 32, 42, 3, '#7f5230');
-
-  // Monitor + PRD sticky notes
-  drawOutlinedRect(ctx, dx + 6, dy + 7, 16, 12, '#1e293b');
-  px(ctx, dx + 8, dy + 9, 12, 8, '#fef3c7');
-  px(ctx, dx + 9, dy + 11, 8, 1, '#d97706');
-  px(ctx, dx + 9, dy + 13, 10, 1, '#92400e');
-  px(ctx, dx + 9, dy + 15, 6, 1, '#d97706');
-
-  // Sticky notes pad + coffee mug
-  px(ctx, dx + 27, dy + 8, 7, 7, '#fde047');
-  px(ctx, dx + 35, dy + 10, 6, 6, '#fdba74');
-  drawOutlinedRect(ctx, dx + 29, dy + 20, 6, 7, '#f8fafc');
-  px(ctx, dx + 30, dy + 21, 4, 2, '#78350f');
-
-  // Office chair
-  drawOutlinedRect(ctx, dx + 48, dy + 12, 11, 13, '#d97706');
-  px(ctx, dx + 50, dy + 14, 7, 5, '#fbbf24');
-}
-
-function drawReleaseDock(ctx: CanvasRenderingContext2D): void {
-  // Left-lower station (cols 1..4, rows 9..11)
-  const dx = 1 * FACTORY_TILE + 2;
-  const dy = 9 * FACTORY_TILE + 4;
-  drawOutlinedRect(ctx, dx, dy, 46, 36, '#8d6342');
-  px(ctx, dx + 2, dy + 2, 42, 4, '#ab7d58');
-
-  // Release package box + shipping tape
-  drawOutlinedRect(ctx, dx + 6, dy + 9, 16, 16, '#d6a46c');
-  px(ctx, dx + 13, dy + 10, 2, 14, '#fef08a');
-  px(ctx, dx + 7, dy + 16, 14, 2, '#b07e48');
-
-  // Preview display monitor
-  drawOutlinedRect(ctx, dx + 26, dy + 8, 15, 13, '#0f172a');
-  px(ctx, dx + 28, dy + 10, 11, 9, '#dcfce7');
-  px(ctx, dx + 29, dy + 12, 7, 2, '#16a34a');
-  px(ctx, dx + 29, dy + 15, 9, 1, '#15803d');
-
-  // Chair / dock stool
-  drawOutlinedRect(ctx, dx + 48, dy + 12, 11, 12, '#0f766e');
-  px(ctx, dx + 50, dy + 14, 7, 4, '#2dd4bf');
-}
-
-function drawCodingCubicles(ctx: CanvasRenderingContext2D): void {
-  // Right-upper engineering bay (cols 17..20, rows 4..7)
-  const dx = 17 * FACTORY_TILE + 2;
-  const dy = 4 * FACTORY_TILE + 6;
-  drawOutlinedRect(ctx, dx, dy, 58, 44, '#64748b');
-  px(ctx, dx + 2, dy + 2, 54, 4, '#94a3b8');
-  px(ctx, dx + 2, dy + 38, 54, 4, '#475569');
-
-  // Dual wide monitors
-  drawOutlinedRect(ctx, dx + 18, dy + 7, 17, 13, '#0f172a');
-  px(ctx, dx + 20, dy + 9, 13, 9, '#1e1b4b');
-  drawOutlinedRect(ctx, dx + 37, dy + 7, 17, 13, '#0f172a');
-  px(ctx, dx + 39, dy + 9, 13, 9, '#1e1b4b');
-
-  // Mechanical keyboard + mouse
-  px(ctx, dx + 24, dy + 23, 20, 5, '#e2e8f0');
-  px(ctx, dx + 25, dy + 24, 18, 3, '#cbd5e1');
-  px(ctx, dx + 47, dy + 24, 4, 5, '#e2e8f0');
-
-  // Engineer chair
-  drawOutlinedRect(ctx, dx - 12, dy + 16, 11, 13, '#4f46e5');
-  px(ctx, dx - 10, dy + 18, 7, 5, '#818cf8');
-}
-
-function drawSandboxLab(ctx: CanvasRenderingContext2D): void {
-  // Right-lower OpenSandbox server rack & QA console (cols 17..20, rows 9..11)
-  const dx = 17 * FACTORY_TILE + 2;
-  const dy = 9 * FACTORY_TILE + 2;
-  drawOutlinedRect(ctx, dx, dy, 58, 40, '#334155');
-  px(ctx, dx + 2, dy + 2, 54, 3, '#475569');
-
-  // Server rack blades (right half)
-  drawOutlinedRect(ctx, dx + 32, dy + 6, 22, 28, '#0f172a');
-  for (let row = 0; row < 4; row++) {
-    const sy = dy + 9 + row * 6;
-    px(ctx, dx + 34, sy, 18, 4, '#1e293b');
-    px(ctx, dx + 36, sy + 1, 8, 1, '#475569');
-  }
-
-  // QA verification terminal (left half)
-  drawOutlinedRect(ctx, dx + 6, dy + 8, 22, 16, '#0f172a');
-  px(ctx, dx + 8, dy + 10, 18, 12, '#111827');
-  px(ctx, dx + 10, dy + 13, 10, 1, '#f472b6');
-  px(ctx, dx + 10, dy + 16, 13, 1, '#34d399');
-  px(ctx, dx + 10, dy + 19, 8, 1, '#94a3b8');
-
-  // QA chair
-  drawOutlinedRect(ctx, dx - 12, dy + 14, 11, 12, '#db2777');
-  px(ctx, dx - 10, dy + 16, 7, 4, '#f472b6');
-}
-
-function drawForegroundUserDesk(ctx: CanvasRenderingContext2D): void {
-  // Compact foreground user review counter at bottom-center (cols 9..12, row 12)
-  const ux = 9 * FACTORY_TILE + 4;
-  const uy = 12 * FACTORY_TILE - 2;
-  drawOutlinedRect(ctx, ux, uy, 56, 14, '#7c5536');
-  px(ctx, ux + 2, uy + 2, 52, 3, '#a47148');
-  // Small user laptop icon
-  drawOutlinedRect(ctx, ux + 21, uy + 3, 14, 8, '#334155');
-  px(ctx, ux + 23, uy + 5, 10, 4, '#38bdf8');
-}
-
-function drawFloorTitleStrip(ctx: CanvasRenderingContext2D): void {
-  const stripY = 13 * FACTORY_TILE + 4;
-  px(ctx, 0, stripY - 2, FACTORY_NATIVE_W, FACTORY_NATIVE_H - stripY + 2, '#1f1712');
-  px(ctx, 0, stripY - 2, FACTORY_NATIVE_W, 1, '#473324');
-
-  const text = 'SOFTWARE FACTORY';
-  const charW = 6;
-  const totalW = text.length * charW - 1;
-  const startX = Math.floor((FACTORY_NATIVE_W - totalW) / 2);
-  const startY = stripY + 4;
-
-  for (let i = 0; i < text.length; i++) {
-    const glyph = PIXEL_FONT_5X7[text[i]] ?? PIXEL_FONT_5X7[' '];
-    for (let r = 0; r < glyph.length; r++) {
-      for (let c = 0; c < glyph[r].length; c++) {
-        if (glyph[r][c] === '1') {
-          px(ctx, startX + i * charW + c, startY + r, 1, 1, '#f3d8b0');
-        }
+  for (let r = 3; r < FACTORY_GRID_ROWS; r++) {
+    for (let c = 0; c < FACTORY_GRID_COLS; c++) {
+      if (tiles) {
+        drawTile(ctx, tiles, 0, 0, c * FACTORY_TILE, r * FACTORY_TILE);
+      } else {
+        px(ctx, c * FACTORY_TILE, r * FACTORY_TILE, FACTORY_TILE, FACTORY_TILE, '#eee7d8');
       }
     }
   }
+
+  // Subtle top wall shadow on row 3
+  px(ctx, 0, floorTop, FACTORY_NATIVE_W, 5, 'rgba(27, 21, 32, 0.1)');
+
+  // Cozy woven meeting area rug (cols 7..14, rows 6..10)
+  const rx = 7 * FACTORY_TILE + 6;
+  const ry = 6 * FACTORY_TILE + 4;
+  const rw = 8 * FACTORY_TILE - 12;
+  const rh = 4 * FACTORY_TILE + 14;
+  drawOutlinedRect(ctx, rx, ry, rw, rh, '#d9c5a7', '#8c694a');
+  px(ctx, rx + 6, ry + 6, rw - 12, rh - 12, '#cbb08c');
+  px(ctx, rx + 10, ry + 10, rw - 20, rh - 20, '#e5d4bc');
 }
 
 /**
- * Renders the static 352x240 Software Factory studio background once into an offscreen canvas.
+ * Renders the static 704x448 Pokemon Ruby hi-bit Software Factory office into an offscreen canvas.
  */
-export function renderStaticFactoryBackground(ctx: CanvasRenderingContext2D): void {
-  drawBackWall(ctx);
-  drawWoodFloor(ctx);
+export function renderStaticFactoryBackground(
+  ctx: CanvasRenderingContext2D,
+  sheets: FactorySpriteSheets | null,
+): void {
+  const tiles = sheets?.tiles ?? null;
+  drawBackWall(ctx, tiles);
+  drawTiledFloor(ctx, tiles);
 
-  // Decorative studio plants
-  drawPlant(ctx, 1 * FACTORY_TILE, 3 * FACTORY_TILE);
-  drawPlant(ctx, 20 * FACTORY_TILE, 3 * FACTORY_TILE);
-  drawPlant(ctx, 1 * FACTORY_TILE, 11 * FACTORY_TILE + 10);
-  drawPlant(ctx, 20 * FACTORY_TILE, 11 * FACTORY_TILE + 10);
+  const warmWood = { top: '#c48f5a', hi: '#dca872', front: '#946238', leg: '#694122' };
+  const techDesk = { top: '#64748b', hi: '#94a3b8', front: '#475569', leg: '#334155' };
 
-  // 5 Factory stations + foreground user desk
-  drawProductDesk(ctx);
-  drawReleaseDock(ctx);
-  drawCodingCubicles(ctx);
-  drawSandboxLab(ctx);
-  drawForegroundUserDesk(ctx);
-  drawFloorTitleStrip(ctx);
+  // 1. PM Laptop Workstation — right in front of the Board (cols 9..11, row 3)
+  drawDeskSurface(ctx, 9 * FACTORY_TILE + 4, 3 * FACTORY_TILE + 4, 3 * FACTORY_TILE - 8, 36, warmWood);
+  if (tiles) {
+    drawTile(ctx, tiles, 3, 1, 10 * FACTORY_TILE, 3 * FACTORY_TILE + 2); // Amber laptop
+    drawTile(ctx, tiles, 10, 0, 10 * FACTORY_TILE, 4 * FACTORY_TILE + 2); // PM chair
+  }
+  // Small sticky notes beside PM laptop
+  px(ctx, 9 * FACTORY_TILE + 12, 3 * FACTORY_TILE + 14, 10, 10, '#fde047');
+  px(ctx, 11 * FACTORY_TILE + 4, 3 * FACTORY_TILE + 14, 12, 10, '#fed7aa');
+
+  // 2. BA Laptop Workstation — Left-Upper (cols 2..4, rows 4..5)
+  drawDeskSurface(ctx, 2 * FACTORY_TILE + 2, 4 * FACTORY_TILE + 8, 3 * FACTORY_TILE - 6, 50, warmWood);
+  if (tiles) {
+    drawTile(ctx, tiles, 2, 1, 3 * FACTORY_TILE - 2, 4 * FACTORY_TILE + 12); // Blue laptop
+    drawTile(ctx, tiles, 9, 0, 5 * FACTORY_TILE, 5 * FACTORY_TILE - 4); // BA chair
+  }
+  // BA PRD binder & mug
+  drawOutlinedRect(ctx, 2 * FACTORY_TILE + 10, 4 * FACTORY_TILE + 18, 16, 20, '#38bdf8');
+  px(ctx, 2 * FACTORY_TILE + 13, 4 * FACTORY_TILE + 22, 10, 2, '#f0f9ff');
+  px(ctx, 2 * FACTORY_TILE + 13, 4 * FACTORY_TILE + 27, 8, 2, '#f0f9ff');
+
+  // 3. Architect Laptop Workstation — Left-Lower (cols 2..4, rows 8..9)
+  drawDeskSurface(ctx, 2 * FACTORY_TILE + 2, 8 * FACTORY_TILE + 8, 3 * FACTORY_TILE - 6, 50, warmWood);
+  if (tiles) {
+    drawTile(ctx, tiles, 4, 1, 3 * FACTORY_TILE - 2, 8 * FACTORY_TILE + 12); // Teal laptop
+    drawTile(ctx, tiles, 11, 0, 5 * FACTORY_TILE, 9 * FACTORY_TILE - 4); // Architect chair
+  }
+  // Rolled blueprint tube
+  drawOutlinedRect(ctx, 2 * FACTORY_TILE + 8, 8 * FACTORY_TILE + 18, 18, 10, '#99f6e4');
+  px(ctx, 2 * FACTORY_TILE + 10, 8 * FACTORY_TILE + 21, 14, 2, '#0d9488');
+
+  // 4. Engineer Desktop Computer Workstation — Right-Upper (cols 17..19, rows 4..5)
+  drawDeskSurface(ctx, 17 * FACTORY_TILE + 2, 4 * FACTORY_TILE + 8, 3 * FACTORY_TILE - 4, 52, techDesk);
+  if (tiles) {
+    drawTile(ctx, tiles, 6, 1, 17 * FACTORY_TILE + 14, 4 * FACTORY_TILE + 10, 2, 1); // Dual monitors
+    drawTile(ctx, tiles, 0, 1, 16 * FACTORY_TILE, 5 * FACTORY_TILE - 4); // Engineer chair
+  }
+
+  // 5. QA Desktop Computer Workstation + Server Rack — Right-Lower (cols 17..20, rows 8..9)
+  drawDeskSurface(ctx, 17 * FACTORY_TILE + 2, 8 * FACTORY_TILE + 8, 3 * FACTORY_TILE - 6, 52, techDesk);
+  if (tiles) {
+    drawTile(ctx, tiles, 5, 1, 18 * FACTORY_TILE - 4, 8 * FACTORY_TILE + 12); // Desktop PC + tower
+    drawTile(ctx, tiles, 8, 1, 20 * FACTORY_TILE, 8 * FACTORY_TILE + 2); // Server rack top
+    drawTile(ctx, tiles, 9, 1, 20 * FACTORY_TILE, 9 * FACTORY_TILE + 2); // Server rack bottom
+    drawTile(ctx, tiles, 1, 1, 16 * FACTORY_TILE, 9 * FACTORY_TILE - 4); // QA chair
+  }
+
+  // 6. Center Meeting Table + Video Conferencing Setup (cols 9..12, rows 7..8)
+  drawDeskSurface(
+    ctx,
+    9 * FACTORY_TILE + 4,
+    7 * FACTORY_TILE + 2,
+    4 * FACTORY_TILE - 8,
+    2 * FACTORY_TILE - 8,
+    { top: '#b07b4b', hi: '#cb9866', front: '#7e522e', leg: '#5a381d' },
+  );
+  // Subtle table inlay stripe
+  px(ctx, 9 * FACTORY_TILE + 16, 7 * FACTORY_TILE + 18, 4 * FACTORY_TILE - 32, 18, '#9d6a3e');
+  if (tiles) {
+    // Widescreen VC Display centered on top edge of meeting table
+    drawTile(ctx, tiles, 10, 1, 10 * FACTORY_TILE, 6 * FACTORY_TILE + 14, 2, 1);
+  }
+
+  // 7. Pantry & Coffee Machine Nook — Bottom-Left (cols 1..4, row 12)
+  // Pantry floor mat
+  px(ctx, 1 * FACTORY_TILE - 2, 11 * FACTORY_TILE + 6, 4 * FACTORY_TILE + 4, 2 * FACTORY_TILE, '#dcd0bc');
+  if (tiles) {
+    drawTile(ctx, tiles, 6, 0, 1 * FACTORY_TILE, 12 * FACTORY_TILE - 2); // Espresso machine
+    drawTile(ctx, tiles, 7, 0, 2 * FACTORY_TILE, 12 * FACTORY_TILE - 2); // Pantry counter + snacks
+    drawTile(ctx, tiles, 7, 0, 3 * FACTORY_TILE, 12 * FACTORY_TILE - 2); // Counter extension
+  }
+  // Mini-fridge at col 4, row 12
+  drawOutlinedRect(ctx, 4 * FACTORY_TILE + 2, 12 * FACTORY_TILE - 4, 28, 34, '#e2e8f0');
+  px(ctx, 4 * FACTORY_TILE + 4, 12 * FACTORY_TILE + 12, 24, 2, '#94a3b8');
+  px(ctx, 4 * FACTORY_TILE + 23, 12 * FACTORY_TILE + 4, 3, 6, '#64748b');
+  px(ctx, 4 * FACTORY_TILE + 23, 12 * FACTORY_TILE + 17, 3, 8, '#64748b');
+
+  // 8. Decorative Plants & Birch's Lab Boxes
+  if (tiles) {
+    drawTile(ctx, tiles, 1, 0, 0 * FACTORY_TILE + 2, 3 * FACTORY_TILE);
+    drawTile(ctx, tiles, 1, 0, 20 * FACTORY_TILE + 2, 3 * FACTORY_TILE);
+    drawTile(ctx, tiles, 1, 0, 20 * FACTORY_TILE + 2, 12 * FACTORY_TILE - 2);
+    drawTile(ctx, tiles, 8, 0, 18 * FACTORY_TILE, 12 * FACTORY_TILE);
+    drawTile(ctx, tiles, 8, 0, 19 * FACTORY_TILE, 12 * FACTORY_TILE);
+  }
+}
+
+export interface FactoryAnimationState {
+  readonly phase: FactoryPhase;
+  readonly isRunning: boolean;
+  readonly activeRole: FactoryRole | null;
+  readonly sandboxReady: boolean;
+  readonly vcActive: boolean;
+  readonly coffeeBrewing: boolean;
+  readonly isDarkMode: boolean;
 }
 
 /**
- * Renders subtle live animations (monitor code lines, server LEDs, whiteboard pulse, release glow).
+ * Renders live animated workstation screens, server LEDs, VC call display, and coffee steam.
  */
 export function renderAnimatedFactoryDetails(
   ctx: CanvasRenderingContext2D,
   tickMs: number,
-  options: {
-    readonly phase: FactoryPhase;
-    readonly isRunning: boolean;
-    readonly sandboxReady: boolean;
-    readonly waitingForUser: boolean;
-  },
+  state: FactoryAnimationState,
+  sheets: FactorySpriteSheets | null,
 ): void {
-  const pulse = Math.floor(tickMs / 400) % 2 === 0;
-  const fastPulse = Math.floor(tickMs / 220) % 4;
+  const pulse = Math.floor(tickMs / 420) % 2 === 0;
+  const fast = Math.floor(tickMs / 200) % 4;
+  const wave = Math.floor(tickMs / 140);
 
-  // Coding cubicle monitors live scrolling code lines
-  const cdx = 17 * FACTORY_TILE + 2;
-  const cdy = 4 * FACTORY_TILE + 6;
-  const codeActive = options.isRunning && options.phase === 'coding';
-  const lineColors = ['#818cf8', '#34d399', '#fbbf24', '#f472b6'];
-  for (let i = 0; i < 3; i++) {
-    const color = codeActive ? lineColors[(i + fastPulse) % lineColors.length] : '#4338ca';
-    const w1 = codeActive ? 5 + ((i * 3 + fastPulse) % 6) : 7;
-    const w2 = codeActive ? 4 + ((i * 2 + fastPulse + 1) % 7) : 6;
-    px(ctx, cdx + 21, cdy + 10 + i * 2, w1, 1, color);
-    px(ctx, cdx + 40, cdy + 10 + i * 2, w2, 1, color);
+  // 1. Kanban / Architecture Board live pulse
+  if (state.isRunning && (state.phase === 'architecture' || state.activeRole === 'product_manager')) {
+    const colOffset = state.phase === 'architecture' ? 54 : 98;
+    px(
+      ctx,
+      8 * FACTORY_TILE + colOffset,
+      30,
+      30,
+      10,
+      pulse ? '#fef08a' : '#fde047',
+    );
   }
 
-  // OpenSandbox server rack LEDs (green when Tier 2 connected, amber when offline)
-  const sdx = 17 * FACTORY_TILE + 2;
-  const sdy = 9 * FACTORY_TILE + 2;
-  const ledBaseColor = options.sandboxReady ? '#22c55e' : '#f59e0b';
-  const ledDimColor = options.sandboxReady ? '#14532d' : '#78350f';
-  for (let row = 0; row < 4; row++) {
-    const sy = sdy + 9 + row * 6;
-    const isLit = (row + fastPulse) % 2 === 0 || (options.phase === 'verification' && options.isRunning);
-    px(ctx, sdx + 48, sy + 1, 2, 2, isLit ? ledBaseColor : ledDimColor);
+  // 2. Engineer Dual Monitors live scrolling code lines
+  const engX = 17 * FACTORY_TILE + 14;
+  const engY = 4 * FACTORY_TILE + 10;
+  const codeActive = state.isRunning && (state.phase === 'coding' || state.activeRole === 'engineer');
+  const codeColors = ['#818cf8', '#34d399', '#fbbf24', '#f472b6'];
+  for (let i = 0; i < 4; i++) {
+    const c1 = codeActive ? codeColors[(i + fast) % codeColors.length] : '#3730a3';
+    const c2 = codeActive ? codeColors[(i + fast + 2) % codeColors.length] : '#312e81';
+    const w1 = codeActive ? 8 + ((i * 5 + fast * 3) % 12) : 11;
+    const w2 = codeActive ? 7 + ((i * 3 + fast * 4) % 13) : 10;
+    px(ctx, engX + 6, engY + 8 + i * 3, w1, 2, c1);
+    px(ctx, engX + 38, engY + 8 + i * 3, w2, 2, c2);
   }
 
-  // Architecture whiteboard active indicator dot
-  if (options.isRunning && options.phase === 'architecture') {
-    px(ctx, 14 * FACTORY_TILE + 6, 10, 3, 3, pulse ? '#14b8a6' : '#99f6e4');
+  // 3. QA Desktop PC + Server Rack LEDs
+  const qaX = 18 * FACTORY_TILE - 4;
+  const qaY = 8 * FACTORY_TILE + 12;
+  const qaActive = state.isRunning && (state.phase === 'verification' || state.phase === 'tdd_specs' || state.activeRole === 'qa_engineer');
+  px(ctx, qaX + 15, qaY + 8, qaActive ? 10 : 6, 2, qaActive ? '#f472b6' : '#64748b');
+  px(ctx, qaX + 15, qaY + 11, qaActive ? 12 : 8, 2, qaActive && pulse ? '#34d399' : '#059669');
+  px(ctx, qaX + 15, qaY + 14, qaActive ? 7 + fast : 5, 2, '#38bdf8');
+
+  // Server rack LEDs
+  const srX = 20 * FACTORY_TILE;
+  const srY = 8 * FACTORY_TILE + 2;
+  const ledOn = state.sandboxReady ? '#22c55e' : '#f59e0b';
+  const ledOff = state.sandboxReady ? '#14532d' : '#78350f';
+  for (let r = 0; r < 7; r++) {
+    const sy = r < 4 ? srY + 6 + r * 7 : srY + 36 + (r - 4) * 7;
+    const lit = (r + fast) % 2 === 0 || qaActive;
+    px(ctx, srX + 21, sy, 3, 3, lit ? ledOn : ledOff);
   }
 
-  // Release dock completion glow
-  if (options.phase === 'completed') {
-    const rdx = 1 * FACTORY_TILE + 2;
-    const rdy = 9 * FACTORY_TILE + 4;
-    px(ctx, rdx + 28, rdy + 10, 11, 9, pulse ? '#bbf7d0' : '#dcfce7');
-    px(ctx, rdx + 31, rdy + 14, 2, 2, '#16a34a');
-    px(ctx, rdx + 33, rdy + 15, 2, 2, '#16a34a');
-    px(ctx, rdx + 35, rdy + 12, 2, 3, '#16a34a');
+  // 4. Laptop screen activity shimmer (BA, PM, Architect)
+  if (state.isRunning && state.activeRole === 'business_analyst') {
+    px(ctx, 3 * FACTORY_TILE + 6, 4 * FACTORY_TILE + 20, 10 + (fast % 3) * 2, 2, pulse ? '#ffffff' : '#bae6fd');
+  }
+  if (state.isRunning && state.activeRole === 'product_manager') {
+    px(ctx, 10 * FACTORY_TILE + 8, 3 * FACTORY_TILE + 10, 10 + (fast % 3) * 2, 2, pulse ? '#ffffff' : '#fef3c7');
+  }
+  if (state.isRunning && state.activeRole === 'architect') {
+    px(ctx, 3 * FACTORY_TILE + 6, 8 * FACTORY_TILE + 20, 10 + (fast % 3) * 2, 2, pulse ? '#ffffff' : '#99f6e4');
   }
 
-  // Foreground user desk alert beacon when Plan Gate or QA stall awaits approval
-  if (options.waitingForUser) {
-    const ux = 9 * FACTORY_TILE + 4;
-    const uy = 12 * FACTORY_TILE - 2;
-    px(ctx, ux + 23, uy + 5, 10, 4, pulse ? '#fbbf24' : '#f59e0b');
+  // 5. Meeting Table Video Conferencing Screen!
+  const vcX = 10 * FACTORY_TILE + 7;
+  const vcY = 6 * FACTORY_TILE + 22;
+  if (state.vcActive) {
+    // Active video call screen
+    px(ctx, vcX, vcY, 50, 16, '#0f2937');
+    if (sheets?.portraits) {
+      // Draw miniature User trainer portrait on left side of VC screen
+      ctx.drawImage(
+        sheets.portraits,
+        USER_PORTRAIT_INDEX * 48 + 4,
+        4,
+        40,
+        40,
+        vcX + 2,
+        vcY + 1,
+        14,
+        14,
+      );
+    } else {
+      px(ctx, vcX + 3, vcY + 2, 12, 12, '#10b981');
+    }
+    // Live green indicator + animated audio waveform bars
+    px(ctx, vcX + 44, vcY + 2, 4, 4, pulse ? '#22c55e' : '#86efac');
+    for (let b = 0; b < 6; b++) {
+      const h = 3 + (((wave + b * 2) * 3) % 9);
+      px(ctx, vcX + 20 + b * 4, vcY + 14 - h, 2, h, b % 2 === 0 ? '#38bdf8' : '#34d399');
+    }
+    // Camera active blue LED
+    px(ctx, vcX + 23, vcY - 5, 4, 2, pulse ? '#38bdf8' : '#0284c7');
+  } else {
+    // Standby subtle screen saver bar
+    px(ctx, vcX, vcY, 50, 16, '#1e293b');
+    px(ctx, vcX + 8 + ((fast * 6) % 24), vcY + 7, 10, 2, '#334155');
+  }
+
+  // 6. Coffee Machine Steam & Brew Animation
+  const cmX = 1 * FACTORY_TILE + 14;
+  const cmY = 12 * FACTORY_TILE - 4;
+  if (state.coffeeBrewing) {
+    // Espresso pouring stream
+    px(ctx, cmX + 2, cmY + 11, 2, 5, '#78350f');
+    // Rising pixel steam wisps
+    const steamShift = fast % 3;
+    px(ctx, cmX, cmY - 3 - steamShift, 2, 3, 'rgba(255,255,255,0.85)');
+    px(ctx, cmX + 5, cmY - 6 - ((fast + 1) % 3), 2, 3, 'rgba(255,255,255,0.7)');
+    px(ctx, cmX + 2, cmY - 9 - ((fast + 2) % 3), 2, 2, 'rgba(255,255,255,0.55)');
+  } else if (pulse) {
+    // Idle warm coffee pot wisp
+    px(ctx, cmX + 2, cmY - 2, 2, 2, 'rgba(255,255,255,0.4)');
   }
 }
 
 /**
- * Draws a 16x24 GBA-inspired Software Factory agent sprite centered on tile (tileX, tileY).
+ * Draws a hi-bit 32x48 agent sprite from agents-sheet.png + optional pixel emote icon.
  */
 export function drawFactoryAgentSprite(
   ctx: CanvasRenderingContext2D,
+  sheets: FactorySpriteSheets | null,
   role: FactoryRole,
   tileX: number,
   tileY: number,
@@ -489,106 +514,126 @@ export function drawFactoryAgentSprite(
     readonly active: boolean;
     readonly selected: boolean;
     readonly working: boolean;
+    readonly sippingCoffee: boolean;
+    readonly emote: FactoryEmoteKind | null;
+    readonly tickMs: number;
   },
 ): void {
   const appearance = FACTORY_AGENT_APPEARANCES[role];
-  const cx = Math.round(tileX * FACTORY_TILE + FACTORY_TILE / 2);
-  const footY = Math.round(tileY * FACTORY_TILE + FACTORY_TILE - 1);
-  const bob = options.working ? (Math.floor(walkFrame) % 2 === 0 ? -1 : 0) : walkFrame > 0 ? -1 : 0;
+  const drawX = Math.round(tileX * FACTORY_TILE);
+  const drawY = Math.round(tileY * FACTORY_TILE - 16);
+  const cx = drawX + FACTORY_TILE / 2;
+  const footY = drawY + 44;
 
-  // Ground shadow
-  ctx.fillStyle = 'rgba(22, 17, 20, 0.28)';
-  ctx.beginPath();
-  ctx.ellipse(cx, footY, 6, 2.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Active / Selected ring
+  // Active / Selected ground highlight ring
   if (options.active || options.selected) {
-    ctx.strokeStyle = options.active ? appearance.accentHex : '#f8fafc';
-    ctx.lineWidth = 1;
+    ctx.save();
+    ctx.strokeStyle = options.active ? appearance.accentHex : '#ffffff';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(cx, footY, 7.5, 3.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, footY, 13, 5, 0, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.restore();
   }
 
-  const left = cx - 6;
-  const top = footY - 19 + bob;
-  const stride = Math.round(Math.sin(walkFrame * Math.PI) * 1.5);
+  if (sheets?.agents) {
+    let col = 0;
+    if (options.sippingCoffee) {
+      col = 9;
+    } else if (options.working) {
+      col = 8;
+    } else {
+      const step = Math.floor(walkFrame) % 2;
+      switch (facing) {
+        case 'down':
+          col = 0 + step;
+          break;
+        case 'up':
+          col = 2 + step;
+          break;
+        case 'left':
+          col = 4 + step;
+          break;
+        case 'right':
+          col = 6 + step;
+          break;
+      }
+    }
 
-  // Shoes & legs
-  px(ctx, left + 3, top + 16 + Math.max(0, stride), 3, 3, appearance.shoeColor);
-  px(ctx, left + 7, top + 16 + Math.max(0, -stride), 3, 3, appearance.shoeColor);
-  px(ctx, left + 3, top + 13, 3, 4, appearance.pantsBase);
-  px(ctx, left + 7, top + 13, 3, 4, appearance.pantsShadow);
-
-  // Torso / shirt
-  drawOutlinedRect(ctx, left + 2, top + 7, 9, 7, appearance.shirtBase);
-  px(ctx, left + 3, top + 8, 7, 2, appearance.shirtHighlight);
-  px(ctx, left + 3, top + 12, 7, 1, appearance.shirtShadow);
-  px(ctx, left + 5, top + 8, 3, 2, appearance.collarColor);
-
-  // Arms
-  const armOffset = options.working ? (Math.floor(walkFrame) % 2 === 0 ? -1 : 1) : 0;
-  px(ctx, left + 1, top + 8 + armOffset, 2, 5, appearance.shirtShadow);
-  px(ctx, left + 10, top + 8 - armOffset, 2, 5, appearance.shirtShadow);
-  px(ctx, left + 1, top + 12 + armOffset, 2, 2, appearance.skinBase);
-  px(ctx, left + 10, top + 12 - armOffset, 2, 2, appearance.skinBase);
-
-  // Head
-  drawOutlinedRect(ctx, left + 2, top, 9, 8, appearance.skinBase);
-  px(ctx, left + 3, top + 1, 7, 2, appearance.skinHighlight);
-  px(ctx, left + 3, top + 6, 7, 1, appearance.skinShadow);
-
-  // Hair cap
-  px(ctx, left + 2, top - 1, 9, 3, appearance.hairBase);
-  px(ctx, left + 3, top, 5, 1, appearance.hairHighlight);
-  if (appearance.hairStyle === 'bob' || appearance.hairStyle === 'wavy') {
-    px(ctx, left + 1, top + 1, 2, 5, appearance.hairShadow);
-    px(ctx, left + 10, top + 1, 2, 5, appearance.hairShadow);
-  } else if (appearance.hairStyle === 'parted') {
-    px(ctx, left + 8, top, 2, 2, appearance.hairShadow);
+    const workBob = options.working && Math.floor(options.tickMs / 240) % 2 === 0 ? -1 : 0;
+    ctx.drawImage(
+      sheets.agents,
+      col * 32,
+      appearance.spriteRow * 48,
+      32,
+      48,
+      drawX,
+      drawY + workBob,
+      32,
+      48,
+    );
+  } else {
+    // Minimal fallback while PNG loads
+    drawOutlinedRect(ctx, drawX + 8, drawY + 14, 16, 26, appearance.accentHex);
   }
 
-  // Eyes based on facing
-  if (facing !== 'up') {
-    const eyeShift = facing === 'left' ? -1 : facing === 'right' ? 1 : 0;
-    px(ctx, left + 4 + eyeShift, top + 4, 1, 2, OUTLINE);
-    px(ctx, left + 8 + eyeShift, top + 4, 1, 2, OUTLINE);
+  // Tiny Pokemon-style pixel emote icon (no text bubbles!)
+  if (options.emote && sheets?.tiles) {
+    const emoteIdx = EMOTE_INDEX[options.emote];
+    const floatY = Math.round(Math.sin(options.tickMs / 220) * 2);
+    ctx.drawImage(
+      sheets.tiles,
+      emoteIdx * 16,
+      64,
+      16,
+      16,
+      drawX + 8,
+      drawY - 12 + floatY,
+      16,
+      16,
+    );
   }
 }
 
 /**
- * Draws a crisp floating speech bubble above an agent in native pixel coordinates.
+ * Cozy dark-mode studio lighting pass: twilight ambient tint + glowing monitor/VC/lamp pools.
  */
-export function drawFactorySpeechBubble(
+export function renderDarkModeStudioLighting(
   ctx: CanvasRenderingContext2D,
-  tileX: number,
-  tileY: number,
-  text: string,
-  accentHex: string,
+  state: FactoryAnimationState,
 ): void {
-  const truncated = text.length > 26 ? `${text.slice(0, 25)}…` : text;
+  if (!state.isDarkMode) return;
+
   ctx.save();
-  ctx.font = 'bold 7px monospace';
-  const metrics = ctx.measureText(truncated);
-  const padX = 4;
-  const bw = Math.min(132, Math.ceil(metrics.width) + padX * 2);
-  const bh = 13;
-  const rawX = Math.round(tileX * FACTORY_TILE + FACTORY_TILE / 2 - bw / 2);
-  const bx = Math.max(4, Math.min(FACTORY_NATIVE_W - bw - 4, rawX));
-  const by = Math.max(4, Math.round(tileY * FACTORY_TILE - 26));
+  // 1. Cool twilight studio tint
+  ctx.fillStyle = 'rgba(15, 22, 46, 0.42)';
+  ctx.fillRect(0, 0, FACTORY_NATIVE_W, FACTORY_NATIVE_H);
 
-  px(ctx, bx - 1, by - 1, bw + 2, bh + 2, OUTLINE);
-  px(ctx, bx, by, bw, bh, '#fffdf8');
-  px(ctx, bx, by, 2, bh, accentHex);
+  // 2. Additive light pools from screens & lamps
+  ctx.globalCompositeOperation = 'screen';
+  const addGlow = (cx: number, cy: number, radius: number, rgba: string) => {
+    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, radius);
+    grad.addColorStop(0, rgba);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+  };
 
-  // Tail triangle
-  const tailX = Math.max(bx + 4, Math.min(bx + bw - 6, Math.round(tileX * FACTORY_TILE + 8)));
-  px(ctx, tailX, by + bh, 3, 2, '#fffdf8');
-  px(ctx, tailX + 1, by + bh + 2, 1, 1, OUTLINE);
+  // Engineer dual monitors glow
+  addGlow(18.5 * FACTORY_TILE, 5 * FACTORY_TILE, 56, 'rgba(99, 102, 241, 0.36)');
+  // QA PC + server rack glow
+  addGlow(19 * FACTORY_TILE, 9 * FACTORY_TILE, 54, 'rgba(236, 72, 153, 0.28)');
+  // BA & Architect laptops glow
+  addGlow(3.5 * FACTORY_TILE, 5 * FACTORY_TILE, 44, 'rgba(14, 165, 233, 0.3)');
+  addGlow(3.5 * FACTORY_TILE, 9 * FACTORY_TILE, 44, 'rgba(20, 184, 166, 0.3)');
+  // PM laptop + Board warm overhead lamp
+  addGlow(11 * FACTORY_TILE, 2.5 * FACTORY_TILE, 78, 'rgba(251, 191, 36, 0.24)');
+  // Meeting table VC screen glow when active
+  if (state.vcActive) {
+    addGlow(11 * FACTORY_TILE, 7.2 * FACTORY_TILE, 68, 'rgba(56, 189, 248, 0.42)');
+  }
+  // Coffee machine warm cozy corner light
+  addGlow(2 * FACTORY_TILE, 12 * FACTORY_TILE, 48, 'rgba(249, 115, 22, 0.25)');
 
-  ctx.fillStyle = '#18181b';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(truncated, bx + padX + 1, by + bh / 2 + 0.5, bw - padX * 2);
   ctx.restore();
 }
