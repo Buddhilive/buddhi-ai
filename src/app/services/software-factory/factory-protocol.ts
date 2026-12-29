@@ -293,15 +293,96 @@ export function parseBlueprintDag(raw: string): ParseResult<FactoryBlueprintDag>
       : 'npm test';
   const decisions = asStringArray(obj['decisions']);
 
+  const normalizedFiles = normalizeMixedNextRouterFiles(files);
+
   return {
     ok: true,
     value: {
-      files,
+      files: normalizedFiles,
       interfaces,
       verificationCommand,
       decisions,
     },
   };
+}
+
+function mapLegacyPagesPathToAppRouter(filePath: string): string | null {
+  const apiMatch = /^(src\/)?pages\/api\/(.+)\.(ts|tsx|js|jsx)$/.exec(filePath);
+  if (apiMatch) {
+    const prefix = apiMatch[1] ?? '';
+    const route = apiMatch[2].replace(/\/index$/, '');
+    const ext = apiMatch[3].startsWith('ts') ? 'ts' : 'js';
+    return `${prefix}app/api/${route}/route.${ext}`;
+  }
+
+  const pageMatch = /^(src\/)?pages\/(.+)\.(tsx|jsx|ts|js)$/.exec(filePath);
+  if (!pageMatch) return null;
+  const prefix = pageMatch[1] ?? '';
+  const slug = pageMatch[2];
+  const ext = pageMatch[3];
+  if (slug === '_app' || slug === '_document' || slug === '_error') {
+    return null;
+  }
+  if (slug === 'index') {
+    return `${prefix}app/page.${ext}`;
+  }
+  const cleanSlug = slug.replace(/\/index$/, '');
+  return `${prefix}app/${cleanSlug}/page.${ext}`;
+}
+
+/**
+ * Prevents mixed Pages Router + App Router blueprints (which mislead small models into
+ * patching/creating `src/pages/*` files while tasks target `src/app/*`).
+ * When a blueprint already uses Next.js App Router (`src/app/` or `app/`), any stray
+ * `src/pages/*` route entries are remapped to their canonical App Router equivalents and
+ * deduplicated.
+ */
+function normalizeMixedNextRouterFiles(
+  files: readonly FactoryBlueprintFileNode[],
+): FactoryBlueprintFileNode[] {
+  const hasAppRouter = files.some(
+    (f) => f.path.startsWith('src/app/') || f.path.startsWith('app/'),
+  );
+  if (!hasAppRouter) return [...files];
+
+  const remapped = new Map<string, string>();
+  for (const file of files) {
+    const mapped = mapLegacyPagesPathToAppRouter(file.path);
+    if (mapped && mapped !== file.path) {
+      remapped.set(file.path, mapped);
+    }
+  }
+  if (remapped.size === 0) return [...files];
+
+  const deduped = new Map<string, FactoryBlueprintFileNode>();
+  for (const file of files) {
+    const nextPath = remapped.get(file.path) ?? file.path;
+    const nextDeps = Array.from(
+      new Set(
+        file.dependencies
+          .map((dep) => remapped.get(dep) ?? dep)
+          .filter((dep) => dep !== nextPath),
+      ),
+    );
+    const existing = deduped.get(nextPath);
+    if (!existing) {
+      deduped.set(nextPath, {
+        ...file,
+        path: nextPath,
+        dependencies: nextDeps,
+      });
+    } else {
+      // Merge dependencies if both src/pages/foo.tsx and src/app/foo/page.tsx existed
+      const mergedDeps = Array.from(
+        new Set([...existing.dependencies, ...nextDeps].filter((d) => d !== nextPath)),
+      );
+      deduped.set(nextPath, {
+        ...existing,
+        dependencies: mergedDeps,
+      });
+    }
+  }
+  return Array.from(deduped.values());
 }
 
 /**
@@ -1807,6 +1888,7 @@ export function parseBaChatResponse(raw: string): BaChatParsedResponse {
 export function buildDeveloperQaFixPackItems(params: {
   readonly blueprint: FactoryBlueprintDag;
   readonly targetFile: FactoryFileRecord;
+  readonly existingFilePaths?: readonly string[];
   readonly qaComment: string;
   readonly digest: FactoryLogDigestResult | undefined;
   readonly fallbackStderr: string;
@@ -1840,6 +1922,7 @@ export function buildDeveloperQaFixPackItems(params: {
           ? '3. {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} (at most once per attempt)'
           : '',
         'Fix the actual bug; never delete or weaken tests.',
+        'Only edit files that exist in EXISTING PROJECT FILES (prefer TARGET FILE). Do NOT import modules that do not exist yet.',
       ]
         .filter(Boolean)
         .join('\n'),
@@ -1868,9 +1951,14 @@ export function buildDeveloperQaFixPackItems(params: {
     priority: 95,
     content: [
       `VERIFICATION COMMAND: ${params.blueprint.verificationCommand}`,
+      params.existingFilePaths && params.existingFilePaths.length > 0
+        ? `EXISTING PROJECT FILES: ${params.existingFilePaths.slice(0, 30).join(', ')}`
+        : '',
       `TARGET FILE: ${params.targetFile.path} (${params.targetFile.language})`,
       `CURRENT SOURCE:\n\`\`\`${params.targetFile.language}\n${params.targetFile.content}\n\`\`\``,
-    ].join('\n\n'),
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
   });
 
   const errorBlock = params.digest?.digest || params.fallbackStderr.slice(0, 1200);

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { runBrowserTypecheck } from './browser-ts-compiler';
 import { createNodeRuntime } from './node-stdlib-shims';
-import { InMemoryFallbackKernel } from './webcontainer-wasm-bridge';
+import {
+  InMemoryFallbackKernel,
+  resetWorkspace,
+  syncWorkspaceFiles,
+} from './webcontainer-wasm-bridge';
 
 describe('WebContainer Node stdlib shims', () => {
   it('executes CommonJS modules with fs, path, process, and assert', () => {
@@ -66,5 +71,60 @@ describe('WebContainer Node stdlib shims', () => {
     const code = runtime.runCode('const pkg = require("tiny-pkg"); console.log(pkg.version);');
     expect(code).toBe(0);
     expect(stdout.trim()).toBe('1.2.3');
+  });
+
+  it('prunes stale ghost files on syncWorkspaceFiles while preserving node_modules', () => {
+    const kernel = new InMemoryFallbackKernel();
+    const enc = new TextEncoder();
+    kernel.writeFile(
+      '/workspace/src/app/contact/page.tsx',
+      enc.encode('export const Broken = 1;\n'),
+    );
+    kernel.writeFile(
+      '/workspace/node_modules/pkg/index.js',
+      enc.encode('module.exports = {};\n'),
+    );
+
+    const res = syncWorkspaceFiles(kernel, [
+      { path: 'src/lib/types.ts', content: 'export interface MenuItem { id: string; }\n' },
+    ]);
+
+    expect(res.syncedCount).toBe(1);
+    expect(res.prunedCount).toBe(1);
+    expect(kernel.exists('/workspace/src/app/contact/page.tsx')).toBe(false);
+    expect(kernel.exists('/workspace/src/lib/types.ts')).toBe(true);
+    expect(kernel.exists('/workspace/node_modules/pkg/index.js')).toBe(true);
+
+    resetWorkspace(kernel);
+    expect(kernel.exists('/workspace/src/lib/types.ts')).toBe(false);
+    expect(kernel.exists('/workspace')).toBe(true);
+  });
+
+  it('scopes runBrowserTypecheck diagnostics to scopePaths while resolving workspace imports', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      { path: 'src/lib/types.ts', content: 'export interface MenuItem { id: string; }\n' },
+      {
+        path: 'src/lib/types.test.ts',
+        content: "import type { MenuItem } from './types';\nexport const sample: MenuItem = { id: '1' };\n",
+      },
+      {
+        path: 'src/app/menu/page.tsx',
+        content: "import MenuItemCard from '@/components/ui/MenuItemCard';\nexport const broken = MenuItemCard;\n",
+      },
+    ]);
+
+    // Unscoped check catches the broken unfinished page
+    const fullRes = runBrowserTypecheck(kernel);
+    expect(fullRes.exitCode).toBe(1);
+    expect(fullRes.diagnostics.some((d) => d.file === 'src/app/menu/page.tsx')).toBe(true);
+
+    // Task-scoped check only checks T-01 files and passes cleanly
+    const scopedRes = runBrowserTypecheck(kernel, {
+      scopePaths: ['src/lib/types.ts', 'src/lib/types.test.ts'],
+    });
+    expect(scopedRes.exitCode).toBe(0);
+    expect(scopedRes.diagnostics).toEqual([]);
+    expect(scopedRes.checkedFiles).toBe(2);
   });
 });

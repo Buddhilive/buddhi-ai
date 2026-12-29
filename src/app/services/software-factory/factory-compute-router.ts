@@ -48,35 +48,73 @@ export class FactoryComputeRouter {
    * 3. Hidden verification iframe runtime & console error check (`verifyAppRuntime`).
    */
   async verifyDeveloperSmokeCheck(
-    request: FactoryVerificationRequest & { readonly taskTestPaths?: readonly string[] },
+    request: FactoryVerificationRequest & {
+      readonly taskTestPaths?: readonly string[];
+      readonly targetFilePath?: string;
+      readonly dependencyPaths?: readonly string[];
+    },
   ): Promise<FactoryVerificationResult> {
     const testPaths = (request.taskTestPaths ?? [])
       .map((p) => p.trim())
       .filter((p) => p.length > 0);
     const uniqueTests = [...new Set(testPaths)];
+
+    const existingPaths = new Set(
+      request.files.filter((f) => !isBuddhiDocPath(f.path)).map((f) => f.path),
+    );
+    const rawScope = [
+      ...(request.targetFilePath ? [request.targetFilePath.trim()] : []),
+      ...(request.dependencyPaths ?? []).map((p) => p.trim()),
+      ...uniqueTests,
+    ].filter((p) => p.length > 0 && existingPaths.has(p));
+    const scopePaths = [...new Set(rawScope)];
+    const tsScopePaths = scopePaths.filter((p) => p.endsWith('.ts') || p.endsWith('.tsx'));
+
+    const tscCmd =
+      tsScopePaths.length > 0
+        ? `npx tsc --noEmit ${tsScopePaths.join(' ')}`
+        : 'npx tsc --noEmit';
     const command =
       uniqueTests.length > 0
-        ? `npx tsc --noEmit && npx vitest run ${uniqueTests.join(' ')}`
-        : 'npx tsc --noEmit';
+        ? `${tscCmd} && npx vitest run ${uniqueTests.join(' ')}`
+        : tscCmd;
+
+    // Skip full-app runtime iframe check for non-UI tasks (e.g. types.ts, data.ts) during
+    // incremental coding; full verifyProject during QA still executes verifyAppRuntime.
+    const targetPath = request.targetFilePath?.trim() ?? '';
+    const isUiTask =
+      targetPath.length === 0 || targetPath.endsWith('.tsx') || targetPath.endsWith('.jsx');
 
     return this.verifyProject({
       ...request,
       command,
       extraVerifyChecks: [],
+      scopePaths: scopePaths.length > 0 ? scopePaths : undefined,
+      skipRuntimeCheck: !isUiTask,
     });
   }
 
   async verifyProject(
-    request: FactoryVerificationRequest & { readonly extraVerifyChecks?: readonly string[] },
+    request: FactoryVerificationRequest & {
+      readonly extraVerifyChecks?: readonly string[];
+      readonly scopePaths?: readonly string[];
+      readonly skipRuntimeCheck?: boolean;
+    },
   ): Promise<FactoryVerificationResult> {
     const started = performance.now();
     const appFiles = request.files.filter((f) => !isBuddhiDocPath(f.path));
+    const scopeSet =
+      request.scopePaths && request.scopePaths.length > 0
+        ? new Set(request.scopePaths)
+        : null;
 
     // 1. Fast AST syntax pre-check
     let syntaxErrorFiles: readonly string[] = [];
     try {
       const astResult = await this.harness.indexProjectAst(request.projectId, appFiles);
-      syntaxErrorFiles = astResult.syntaxErrorFiles;
+      syntaxErrorFiles = scopeSet
+        ? astResult.syntaxErrorFiles.filter((p) => scopeSet.has(p))
+        : astResult.syntaxErrorFiles;
     } catch {
       syntaxErrorFiles = [];
     }
@@ -108,10 +146,13 @@ export class FactoryComputeRouter {
       });
 
       // 2. Hidden verification iframe runtime & console error check
-      const runtimeCheck = await this.runtimeVerifier.verifyAppRuntime(appFiles, {
-        signal: request.signal,
-      });
-      if (!runtimeCheck.ok) {
+      const runtimeCheck = request.skipRuntimeCheck
+        ? undefined
+        : await this.runtimeVerifier.verifyAppRuntime(appFiles, {
+            signal: request.signal,
+          });
+      const runtimeOk = runtimeCheck ? runtimeCheck.ok : true;
+      if (runtimeCheck && !runtimeCheck.ok) {
         const runtimeMsg = [...runtimeCheck.errors, ...runtimeCheck.consoleErrors].join('\n');
         request.onChunk?.({
           stream: 'stderr',
@@ -122,7 +163,7 @@ export class FactoryComputeRouter {
 
       const combinedStderr = [
         execRes.stderr,
-        !runtimeCheck.ok
+        runtimeCheck && !runtimeCheck.ok
           ? `[Runtime Verification Errors]\n${[...runtimeCheck.errors, ...runtimeCheck.consoleErrors].join('\n')}`
           : '',
       ]
@@ -133,7 +174,7 @@ export class FactoryComputeRouter {
         execRes.exitCode === 0 &&
         !execRes.timedOut &&
         syntaxErrorFiles.length === 0 &&
-        runtimeCheck.ok;
+        runtimeOk;
       const digest = verified
         ? undefined
         : await this.tryDigestLog(execRes.stdout, combinedStderr);
@@ -142,7 +183,7 @@ export class FactoryComputeRouter {
         tier: 'webcontainer',
         status: verified ? 'verified' : 'failed',
         verified,
-        exitCode: runtimeCheck.ok ? execRes.exitCode : execRes.exitCode || 1,
+        exitCode: runtimeOk ? execRes.exitCode : execRes.exitCode || 1,
         stdout: execRes.stdout,
         stderr: combinedStderr,
         durationMs: Math.round(performance.now() - started),

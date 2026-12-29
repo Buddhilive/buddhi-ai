@@ -2177,6 +2177,8 @@ export class FactoryOrchestratorService {
               files: appFiles,
               command: blueprint.verificationCommand,
               taskTestPaths,
+              targetFilePath: targetFile.path,
+              dependencyPaths: targetFile.dependencies,
               computeMode: project.computeMode,
               signal,
               onChunk: (chunk) => this.appendConsoleChunk(chunk),
@@ -2208,7 +2210,14 @@ export class FactoryOrchestratorService {
         const pauseReason = linkedTask
           ? `[${linkedTask.displayKey}] Dev self-check failed after ${FACTORY_MAX_DEV_SELF_FIX_RETRIES} retries: ${errorPreview || 'App failed to build or render.'}`
           : `Dev self-check failed on ${targetFile.path} after ${FACTORY_MAX_DEV_SELF_FIX_RETRIES} retries: ${errorPreview || 'App failed to build or render.'}`;
-        return { passed: false, status: verifyRes.status, attempts: attempt, pauseReason, lastResult: verifyRes, lessons };
+        return {
+          passed: false,
+          status: verifyRes.status,
+          attempts: attempt,
+          pauseReason,
+          lastResult: verifyRes,
+          lessons: [],
+        };
       }
 
       const pointerTarget = extractFilePointerCandidate(
@@ -2271,7 +2280,7 @@ export class FactoryOrchestratorService {
       await this.llm.flushConversation(signal);
     }
 
-    return { passed: false, attempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES, lastResult, lessons };
+    return { passed: false, attempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES, lastResult, lessons: [] };
   }
 
   private async runDeveloperFixTurn(params: {
@@ -2324,6 +2333,7 @@ export class FactoryOrchestratorService {
       const fixItems = buildDeveloperQaFixPackItems({
         blueprint,
         targetFile,
+        existingFilePaths: allFiles.map((f) => f.path),
         qaComment: failureComment,
         digest,
         fallbackStderr,
@@ -2380,7 +2390,17 @@ export class FactoryOrchestratorService {
       }
 
       if (action.action === 'patch_file') {
-        const fileToPatch = allFiles.find((f) => f.path === action.path) ?? targetFile;
+        if (action.search.trim() === action.replace.trim()) {
+          nudgeMessage = `patch_file was a no-op (search and replace are identical). Provide an actual code change for "${targetFile.path}".`;
+          if (step === 0) continue;
+          return { mutated: false };
+        }
+        const fileToPatch = allFiles.find((f) => f.path === action.path);
+        if (!fileToPatch) {
+          nudgeMessage = `File "${action.path}" does not exist in the workspace. Only edit existing project files (prefer "${targetFile.path}").`;
+          if (step === 0) continue;
+          return { mutated: false };
+        }
         const patchRes = this.fuzzyReplace.replace(
           fileToPatch.content,
           action.search,
@@ -2422,6 +2442,16 @@ export class FactoryOrchestratorService {
       }
 
       if (action.action === 'write_file') {
+        const allowedWritePaths = new Set<string>([
+          ...allFiles.map((f) => f.path),
+          ...blueprint.files.map((f) => f.path),
+          targetFile.path,
+        ]);
+        if (!allowedWritePaths.has(action.path)) {
+          nudgeMessage = `Cannot create unrecognized file "${action.path}". Fix "${targetFile.path}" or an existing project file instead.`;
+          if (step === 0) continue;
+          return { mutated: false };
+        }
         const existing = allFiles.find((f) => f.path === action.path);
         const lang = action.language ?? existing?.language ?? inferLanguageFromPath(action.path);
         const updated = await this.saveFactoryFile(
@@ -3383,6 +3413,7 @@ export class FactoryOrchestratorService {
         const devFixItems = buildDeveloperQaFixPackItems({
           blueprint,
           targetFile,
+          existingFilePaths: files.map((f) => f.path),
           qaComment,
           digest: verifyRes.digest,
           fallbackStderr: verifyRes.stderr || verifyRes.error || '',
@@ -3487,7 +3518,17 @@ export class FactoryOrchestratorService {
         }
 
         if (action.action === 'patch_file') {
-          const fileToPatch = files.find((f) => f.path === action.path) ?? targetFile;
+          if (action.search.trim() === action.replace.trim()) {
+            nudgeMessage = `patch_file was a no-op (search and replace are identical). Provide an actual code change for "${targetFile.path}".`;
+            if (step === 0) continue;
+            break;
+          }
+          const fileToPatch = files.find((f) => f.path === action.path);
+          if (!fileToPatch) {
+            nudgeMessage = `File "${action.path}" does not exist in the workspace. Only edit existing project files (prefer "${targetFile.path}").`;
+            if (step === 0) continue;
+            break;
+          }
           const patchRes = this.fuzzyReplace.replace(
             fileToPatch.content,
             action.search,
@@ -3531,6 +3572,16 @@ export class FactoryOrchestratorService {
         }
 
         if (action.action === 'write_file') {
+          const allowedWritePaths = new Set<string>([
+            ...files.map((f) => f.path),
+            ...blueprint.files.map((f) => f.path),
+            targetFile.path,
+          ]);
+          if (!allowedWritePaths.has(action.path)) {
+            nudgeMessage = `Cannot create unrecognized file "${action.path}". Fix "${targetFile.path}" or an existing project file instead.`;
+            if (step === 0) continue;
+            break;
+          }
           const existing = files.find((f) => f.path === action.path);
           const lang = action.language ?? existing?.language ?? inferLanguageFromPath(action.path);
           const updated = await this.saveFactoryFile(

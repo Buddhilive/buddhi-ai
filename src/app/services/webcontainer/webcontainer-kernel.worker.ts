@@ -5,6 +5,8 @@ import { runBrowserTypecheck } from './browser-ts-compiler';
 import { createNodeRuntime, posixPath } from './node-stdlib-shims';
 import {
   loadWebContainerKernel,
+  resetWorkspace,
+  syncWorkspaceFiles,
   type WebContainerWasmKernelLike,
 } from './webcontainer-wasm-bridge';
 import type {
@@ -336,7 +338,13 @@ async function executeSingleSegment(
 
   // Built-in zero-network Browser TypeScript & Next.js checker
   if (binName === 'tsc') {
-    const res = runBrowserTypecheck(kernel);
+    const scopePaths = binArgs.filter(
+      (arg) => !arg.startsWith('-') && (arg.endsWith('.ts') || arg.endsWith('.tsx')),
+    );
+    const res = runBrowserTypecheck(
+      kernel,
+      scopePaths.length > 0 ? { scopePaths } : undefined,
+    );
     if (res.stdout) emit('stdout', res.stdout);
     if (res.stderr) emit('stderr', res.stderr);
     return res.exitCode;
@@ -381,6 +389,9 @@ self.addEventListener('message', async (event: MessageEvent<WebContainerWorkerRe
     switch (req.type) {
       case 'boot': {
         const kernel = await ensureKernel();
+        if (activeProjectId !== null && activeProjectId !== req.payload.projectId) {
+          resetWorkspace(kernel);
+        }
         activeProjectId = req.payload.projectId;
         postResp({
           id: req.id,
@@ -391,16 +402,18 @@ self.addEventListener('message', async (event: MessageEvent<WebContainerWorkerRe
       }
       case 'syncFiles': {
         const kernel = await ensureKernel();
-        activeProjectId = req.payload.projectId;
-        kernel.mkdir('/workspace', true);
-        for (const file of req.payload.files as readonly WebContainerFileInput[]) {
-          const norm = file.path.replaceAll('\\', '/').replace(/^\/+/, '');
-          kernel.writeFile(`/workspace/${norm}`, textEncoder.encode(file.content));
+        if (activeProjectId !== null && activeProjectId !== req.payload.projectId) {
+          resetWorkspace(kernel);
         }
+        activeProjectId = req.payload.projectId;
+        const { syncedCount } = syncWorkspaceFiles(
+          kernel,
+          req.payload.files as readonly WebContainerFileInput[],
+        );
         postResp({
           id: req.id,
           ok: true,
-          result: { syncedCount: req.payload.files.length },
+          result: { syncedCount },
         });
         break;
       }

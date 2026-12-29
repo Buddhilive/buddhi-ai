@@ -296,3 +296,70 @@ export async function loadWebContainerKernel(
     return new InMemoryFallbackKernel();
   }
 }
+
+const syncTextEncoder = new TextEncoder();
+
+function normalizeWorkspaceRelPath(rawPath: string): string {
+  return rawPath.replaceAll('\\', '/').replace(/^\/+/, '').replace(/^workspace\//, '');
+}
+
+/**
+ * Completely resets `/workspace` (used when switching between projects in a shared worker).
+ */
+export function resetWorkspace(kernel: WebContainerWasmKernelLike): void {
+  if (kernel.exists('/workspace')) {
+    try {
+      kernel.rmdir('/workspace', true);
+    } catch {
+      // Fallback: unlink snapshotted files individually
+      for (const existing of kernel.snapshotWorkspaceFiles()) {
+        try {
+          kernel.unlink(existing.path);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  kernel.mkdir('/workspace', true);
+}
+
+/**
+ * Mirrors the incoming file manifest into `/workspace`, pruning stale non-`node_modules`
+ * files so deleted or prior-run ghost files never pollute TypeScript/test verification.
+ */
+export function syncWorkspaceFiles(
+  kernel: WebContainerWasmKernelLike,
+  files: readonly { readonly path: string; readonly content: string }[],
+): { readonly syncedCount: number; readonly prunedCount: number } {
+  kernel.mkdir('/workspace', true);
+
+  const incoming = new Map<string, string>();
+  for (const file of files) {
+    const norm = normalizeWorkspaceRelPath(file.path);
+    if (!norm) continue;
+    incoming.set(norm, file.content);
+  }
+
+  let prunedCount = 0;
+  for (const existing of kernel.snapshotWorkspaceFiles()) {
+    const norm = normalizeWorkspaceRelPath(existing.path);
+    if (!norm || norm.startsWith('node_modules/') || norm.startsWith('.next/')) {
+      continue;
+    }
+    if (!incoming.has(norm)) {
+      try {
+        kernel.unlink(`/workspace/${norm}`);
+        prunedCount++;
+      } catch {
+        // ignore already removed
+      }
+    }
+  }
+
+  for (const [norm, content] of incoming.entries()) {
+    kernel.writeFile(`/workspace/${norm}`, syncTextEncoder.encode(content));
+  }
+
+  return { syncedCount: incoming.size, prunedCount };
+}

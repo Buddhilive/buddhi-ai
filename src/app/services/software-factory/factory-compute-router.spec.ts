@@ -5,6 +5,7 @@ import {
 } from './factory-capability-graph.service';
 import { inferVerificationCommand } from './factory-compute-router';
 import { buildNextJsStarterFiles } from './factory-nextjs-starter';
+import { buildDeveloperQaFixPackItems, parseBlueprintDag } from './factory-protocol';
 import type { FactoryCapabilityNodeRecord } from './factory.types';
 
 describe('FactoryComputeRouter & Next.js 16 Starter helpers', () => {
@@ -60,5 +61,63 @@ describe('FactoryComputeRouter & Next.js 16 Starter helpers', () => {
     expect(imported.tags).toEqual(['nextjs', 'routing']);
     expect(imported.payload['verify_check']).toBe('npx tsc --noEmit');
     expect(imported.payload['starter_snippet']).toContain('export default function Page');
+  });
+
+  it('normalizes mixed Pages Router entries into canonical App Router paths in parseBlueprintDag', () => {
+    const raw = JSON.stringify({
+      files: [
+        { path: 'src/lib/types.ts', language: 'typescript', purpose: 'Types', dependencies: [] },
+        { path: 'src/pages/index.tsx', language: 'tsx', purpose: 'Home', dependencies: ['src/lib/types.ts'] },
+        { path: 'src/pages/menu.tsx', language: 'tsx', purpose: 'Menu', dependencies: ['src/lib/types.ts'] },
+        { path: 'src/app/layout.tsx', language: 'tsx', purpose: 'Layout', dependencies: [] },
+        { path: 'src/app/menu/page.tsx', language: 'tsx', purpose: 'Menu App Route', dependencies: [] },
+      ],
+      interfaces: [],
+      verificationCommand: 'npx tsc --noEmit',
+      decisions: [],
+    });
+
+    const parsed = parseBlueprintDag(raw);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const paths = parsed.value.files.map((f) => f.path);
+    expect(paths).not.toContain('src/pages/index.tsx');
+    expect(paths).not.toContain('src/pages/menu.tsx');
+    expect(paths).toContain('src/app/page.tsx');
+    expect(paths).toContain('src/app/menu/page.tsx');
+    expect(paths.filter((p) => p === 'src/app/menu/page.tsx').length).toBe(1);
+  });
+
+  it('includes existing project file paths in buildDeveloperQaFixPackItems', () => {
+    const items = buildDeveloperQaFixPackItems({
+      blueprint: {
+        files: [{ path: 'src/lib/types.ts', language: 'typescript', purpose: 'Types', dependencies: [] }],
+        interfaces: [],
+        verificationCommand: 'npx tsc --noEmit',
+        decisions: [],
+      },
+      targetFile: {
+        id: 'f1',
+        projectId: 'p1',
+        path: 'src/lib/types.ts',
+        language: 'typescript',
+        content: 'export interface MenuItem { id: string; }',
+        astStatus: 'valid',
+        verified: false,
+        updatedAt: 1,
+      },
+      existingFilePaths: ['package.json', 'src/lib/types.ts'],
+      qaComment: 'Fix type error',
+      digest: undefined,
+      fallbackStderr: 'TS1005',
+      capabilitiesText: '',
+      episodicText: '',
+      allowRlm: false,
+      attempt: 1,
+    });
+
+    const astItem = items.find((i) => i.id === 'ast:dev_fix_target');
+    expect(astItem?.content).toContain('EXISTING PROJECT FILES: package.json, src/lib/types.ts');
   });
 });

@@ -152,11 +152,22 @@ function checkBalancedDelimiters(source: string): { line: number; message: strin
   return null;
 }
 
+export interface BrowserTypecheckOptions {
+  /**
+   * Optional list of workspace-relative file paths to restrict diagnostics to.
+   * All workspace files are still used for import resolution.
+   */
+  readonly scopePaths?: readonly string[];
+}
+
 /**
  * Zero-network, in-browser TypeScript & Next.js 16 App Router static checker
  * backed directly by the Rust WASM WebContainer VFS.
  */
-export function runBrowserTypecheck(kernel: WebContainerWasmKernelLike): BrowserTypecheckResult {
+export function runBrowserTypecheck(
+  kernel: WebContainerWasmKernelLike,
+  options?: BrowserTypecheckOptions,
+): BrowserTypecheckResult {
   const snapshot = kernel.snapshotWorkspaceFiles();
   const normalizedFiles = snapshot.map((f) => ({
     path: normalizeVfsPath(f.path),
@@ -164,10 +175,16 @@ export function runBrowserTypecheck(kernel: WebContainerWasmKernelLike): Browser
   }));
   const fileSet = new Set(normalizedFiles.map((f) => f.path));
 
+  const scopeSet =
+    options?.scopePaths && options.scopePaths.length > 0
+      ? new Set(options.scopePaths.map((p) => normalizeVfsPath(p)).filter(Boolean))
+      : null;
+
   const tsFiles = normalizedFiles.filter(
     (f) =>
       (f.path.endsWith('.ts') || f.path.endsWith('.tsx')) &&
-      !f.path.startsWith('node_modules/'),
+      !f.path.startsWith('node_modules/') &&
+      (!scopeSet || scopeSet.has(f.path)),
   );
 
   const diagnostics: BrowserTypecheckDiagnostic[] = [];
