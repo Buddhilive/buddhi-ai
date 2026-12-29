@@ -254,4 +254,45 @@ describe('MenuCard', () => {
     expect(res.passed).toBe(1);
     expect(res.failed).toBe(0);
   });
+
+  it('flags hallucinated primitive package imports (TS2307) and duplicate declarations (TS2300)', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          name: 'simply-coffee',
+          dependencies: { react: '^19.0.0', next: '^16.0.0' },
+        }),
+      },
+      {
+        path: 'src/lib/types.ts',
+        content: `
+import { number } from 'number';
+import { fakePkg } from 'fake-uninstalled-pkg';
+export interface MenuItem { id: number; name: string; }
+export interface ShopData { shopName: string; }
+export interface MenuItem { id: number; name: string; }
+`,
+      },
+    ]);
+
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(1);
+    expect(
+      res.diagnostics.some(
+        (d) => d.code === 'TS2307' && d.message.includes("Invalid import from 'number'"),
+      ),
+    ).toBe(true);
+    expect(
+      res.diagnostics.some(
+        (d) => d.code === 'TS2307' && d.message.includes("Cannot find package 'fake-uninstalled-pkg'"),
+      ),
+    ).toBe(true);
+    expect(
+      res.diagnostics.some(
+        (d) => d.code === 'TS2300' && d.message.includes("Duplicate identifier 'MenuItem'"),
+      ),
+    ).toBe(true);
+  });
 });

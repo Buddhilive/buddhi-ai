@@ -287,6 +287,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               (sendPmMessage)="onSendPmMessage($event)"
               (chatAgentChange)="activeChatAgent.set($event)"
               (runPendingTasks)="onRunPendingTasks()"
+              (retryTask)="onRetryBlockedTask($event)"
               (stopBuild)="pauseBuild()"
               (approvePrd)="onApprovePrd($event)"
               (requestPrdChanges)="onRequestPrdChanges($event)"
@@ -426,12 +427,31 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     () => this.effectiveTasks().filter((t) => t.status === 'done').length,
   );
 
-  protected readonly effectivePauseReason = computed<string | null>(() =>
-    this.isThisActiveProject() ? this.orchestrator.pauseReason() : null,
-  );
+  protected readonly effectivePauseReason = computed<string | null>(() => {
+    if (this.isThisActiveProject()) {
+      const live = this.orchestrator.pauseReason();
+      if (live) return live;
+    }
+    const latestState = this.checkpoints()[0]?.state as { readonly pauseReason?: string } | undefined;
+    return typeof latestState?.pauseReason === 'string' && latestState.pauseReason.trim()
+      ? latestState.pauseReason
+      : null;
+  });
 
   protected readonly effectivePausedStage = computed<'dev_self_check' | 'qa_verification' | null>(
-    () => (this.isThisActiveProject() ? this.orchestrator.pausedStage() : null),
+    () => {
+      if (this.isThisActiveProject()) {
+        const live = this.orchestrator.pausedStage();
+        if (live) return live;
+      }
+      const latestState = this.checkpoints()[0]?.state as
+        | { readonly pausedStage?: 'dev_self_check' | 'qa_verification' }
+        | undefined;
+      return latestState?.pausedStage === 'dev_self_check' ||
+        latestState?.pausedStage === 'qa_verification'
+        ? latestState.pausedStage
+        : null;
+    },
   );
 
   protected readonly effectiveFailingTaskLabel = computed<string | null>(() => {
@@ -711,6 +731,20 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
       await this.refreshProjectData(proj.id);
     } catch (err) {
       this.toast.error(err instanceof Error ? err.message : 'Failed to execute pending tasks.');
+    }
+  }
+
+  protected async onRetryBlockedTask(task: FactoryTaskRecord): Promise<void> {
+    const proj = this.project();
+    if (!proj) return;
+    try {
+      this.toast.info(`Retrying ${task.displayKey} (${task.title})…`);
+      await this.orchestrator.retryBlockedTask(proj.id, task.id);
+      await this.refreshProjectData(proj.id);
+    } catch (err) {
+      this.toast.error(
+        err instanceof Error ? err.message : `Failed to retry task ${task.displayKey}.`,
+      );
     }
   }
 

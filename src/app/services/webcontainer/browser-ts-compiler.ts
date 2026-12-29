@@ -23,6 +23,54 @@ const CLIENT_HOOK_RE =
 const IMPORT_SPECIFIER_RE =
   /(?:import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?|export\s+(?:type\s+)?(?:\*|\{[\s\S]*?\})\s+from\s+)['"]([^'"]+)['"]/g;
 
+/** Built-in TS primitive/global type names frequently hallucinated as npm packages by SLMs. */
+const INVALID_PRIMITIVE_PACKAGE_IMPORTS = new Set([
+  'number',
+  'string',
+  'boolean',
+  'object',
+  'symbol',
+  'bigint',
+  'any',
+  'unknown',
+  'never',
+  'void',
+  'null',
+  'undefined',
+  'array',
+  'date',
+  'promise',
+  'record',
+  'map',
+  'set',
+  'error',
+  'function',
+]);
+
+/** Common framework/runtime packages allowed even without an explicit package.json entry. */
+const ALLOWED_BUILTIN_PACKAGES = new Set([
+  'react',
+  'react-dom',
+  'next',
+  'vitest',
+  'lucide-react',
+  '@testing-library/react',
+  '@testing-library/jest-dom',
+  '@testing-library/user-event',
+  'zod',
+  'clsx',
+  'tailwind-merge',
+  'class-variance-authority',
+]);
+
+function getPackageRootName(specifier: string): string {
+  if (specifier.startsWith('@')) {
+    const parts = specifier.split('/');
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
+  }
+  return specifier.split('/')[0];
+}
+
 function normalizeVfsPath(p: string): string {
   return p.replaceAll('\\', '/').replace(/^\/+/, '').replace(/^workspace\//, '');
 }
@@ -189,6 +237,30 @@ export function runBrowserTypecheck(
 
   const diagnostics: BrowserTypecheckDiagnostic[] = [];
 
+  // Parse package.json dependencies (if present) to catch hallucinated npm imports.
+  let declaredPackages: Set<string> | null = null;
+  if (kernel.exists('/workspace/package.json')) {
+    try {
+      const pkg = JSON.parse(textDecoder.decode(kernel.readFile('/workspace/package.json'))) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+        peerDependencies?: Record<string, string>;
+      };
+      declaredPackages = new Set([
+        ...Object.keys(pkg.dependencies ?? {}),
+        ...Object.keys(pkg.devDependencies ?? {}),
+        ...Object.keys(pkg.peerDependencies ?? {}),
+      ]);
+    } catch (err) {
+      diagnostics.push({
+        file: 'package.json',
+        line: 1,
+        code: 'TS5014',
+        message: `Invalid JSON in package.json: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+
   for (const file of tsFiles) {
     const content = file.content;
 
@@ -203,20 +275,46 @@ export function runBrowserTypecheck(
       });
     }
 
-    // 2. Relative & `@/` import resolution check
+    // 2. Relative, `@/`, primitive-type hallucination, & unlisted package import check
     IMPORT_SPECIFIER_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = IMPORT_SPECIFIER_RE.exec(content)) !== null) {
       const specifier = match[1];
+      const line = content.slice(0, match.index).split('\n').length;
       const target = resolveImportTarget(file.path, specifier);
-      if (target && !existsResolvedModule(fileSet, target)) {
-        const line = content.slice(0, match.index).split('\n').length;
+      if (target) {
+        if (!existsResolvedModule(fileSet, target)) {
+          diagnostics.push({
+            file: file.path,
+            line,
+            code: 'TS2307',
+            message: `Cannot find module '${specifier}' or its corresponding type declarations.`,
+          });
+        }
+        continue;
+      }
+
+      if (specifier.startsWith('node:')) continue;
+      if (INVALID_PRIMITIVE_PACKAGE_IMPORTS.has(specifier.toLowerCase())) {
         diagnostics.push({
           file: file.path,
           line,
           code: 'TS2307',
-          message: `Cannot find module '${specifier}' or its corresponding type declarations.`,
+          message: `Invalid import from '${specifier}'. '${specifier}' is a built-in TypeScript type/global, not an npm package. Remove this import line.`,
         });
+        continue;
+      }
+
+      if (declaredPackages && !ALLOWED_BUILTIN_PACKAGES.has(specifier)) {
+        const pkgRoot = getPackageRootName(specifier);
+        if (!declaredPackages.has(pkgRoot) && !ALLOWED_BUILTIN_PACKAGES.has(pkgRoot)) {
+          diagnostics.push({
+            file: file.path,
+            line,
+            code: 'TS2307',
+            message: `Cannot find package '${specifier}' in package.json dependencies. Remove the import or use an installed package.`,
+          });
+        }
       }
     }
 
@@ -303,19 +401,26 @@ export function runBrowserTypecheck(
         }
       }
     }
-  }
 
-  // Verify package.json is valid JSON if present
-  if (kernel.exists('/workspace/package.json')) {
-    try {
-      JSON.parse(textDecoder.decode(kernel.readFile('/workspace/package.json')));
-    } catch (err) {
-      diagnostics.push({
-        file: 'package.json',
-        line: 1,
-        code: 'TS5014',
-        message: `Invalid JSON in package.json: ${err instanceof Error ? err.message : String(err)}`,
-      });
+    // 7. Duplicate top-level declarations (common SLM copy/paste hallucination)
+    const seenTopLevel = new Map<string, number>();
+    const topLevelDeclRe =
+      /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:interface|type|function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)\b/gm;
+    let declMatch: RegExpExecArray | null;
+    while ((declMatch = topLevelDeclRe.exec(content)) !== null) {
+      const name = declMatch[1];
+      const line = content.slice(0, declMatch.index).split('\n').length;
+      const prevLine = seenTopLevel.get(name);
+      if (prevLine !== undefined) {
+        diagnostics.push({
+          file: file.path,
+          line,
+          code: 'TS2300',
+          message: `Duplicate identifier '${name}' (already declared on line ${prevLine}). Remove the duplicate declaration.`,
+        });
+      } else {
+        seenTopLevel.set(name, line);
+      }
     }
   }
 

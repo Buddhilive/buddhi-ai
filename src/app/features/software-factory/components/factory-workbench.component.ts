@@ -167,6 +167,7 @@ export type FactoryWorkbenchTab =
             [isRunning]="isBusy()"
             (fileSelected)="openFileFromBoard($event)"
             (askPmAboutTask)="onAskPmAboutTask($event)"
+            (retryTask)="retryTask.emit($event)"
             (runPendingTasks)="runPendingTasks.emit()"
           />
         }
@@ -496,6 +497,7 @@ export class FactoryWorkbenchComponent {
   readonly sendPmMessage = output<string>();
   readonly chatAgentChange = output<'business_analyst' | 'product_manager'>();
   readonly runPendingTasks = output<void>();
+  readonly retryTask = output<FactoryTaskRecord>();
   readonly stopBuild = output<void>();
   readonly approvePrd = output<FactoryPrdApprovalEvent>();
   readonly requestPrdChanges = output<FactoryMessageRecord>();

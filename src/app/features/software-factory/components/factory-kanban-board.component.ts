@@ -7,6 +7,7 @@ import {
   LucideKanban,
   LucideMessageSquare,
   LucidePlay,
+  LucideRotateCcw,
 } from '@lucide/angular';
 import { LkBadge } from '../../../components/ui/badge';
 import { LkButton } from '../../../components/ui/button';
@@ -188,7 +189,7 @@ const ROLE_DOT_CLASS: Readonly<Record<FactoryRole, string>> = {
                         </div>
                       }
 
-                      <!-- Footer: Assignee + Ask PM -->
+                      <!-- Footer: Assignee + Actions -->
                       <div class="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
                         <span class="inline-flex items-center gap-1.5 text-muted-foreground">
                           <span
@@ -201,14 +202,27 @@ const ROLE_DOT_CLASS: Readonly<Record<FactoryRole, string>> = {
                           }
                         </span>
 
-                        <button
-                          type="button"
-                          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
-                          (click)="askPmAboutTask.emit(task)"
-                        >
-                          <lk-icon [icon]="ChatIcon" size="xs" />
-                          <span>Ask PM</span>
-                        </button>
+                        <div class="flex items-center gap-1">
+                          @if (task.status === 'blocked') {
+                            <button
+                              type="button"
+                              class="inline-flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive hover:bg-destructive/20 disabled:cursor-not-allowed disabled:opacity-50"
+                              [disabled]="isRunning()"
+                              (click)="retryTask.emit(task)"
+                            >
+                              <lk-icon [icon]="RetryIcon" size="xs" />
+                              <span>Retry / Unblock</span>
+                            </button>
+                          }
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                            (click)="askPmAboutTask.emit(task)"
+                          >
+                            <lk-icon [icon]="ChatIcon" size="xs" />
+                            <span>Ask PM</span>
+                          </button>
+                        </div>
                       </div>
                     </li>
                   }
@@ -228,6 +242,7 @@ export class FactoryKanbanBoardComponent {
 
   readonly fileSelected = output<string>();
   readonly askPmAboutTask = output<FactoryTaskRecord>();
+  readonly retryTask = output<FactoryTaskRecord>();
   readonly runPendingTasks = output<void>();
 
   protected readonly AlertIcon = LucideAlertCircle;
@@ -237,6 +252,7 @@ export class FactoryKanbanBoardComponent {
   protected readonly FileIcon = LucideFileCode2;
   protected readonly KanbanIcon = LucideKanban;
   protected readonly PlayIcon = LucidePlay;
+  protected readonly RetryIcon = LucideRotateCcw;
 
   protected readonly roleFilter = signal<string>('all');
 

@@ -341,21 +341,59 @@ export class FactoryOrchestratorService {
     options?: FactoryOrchestratorRunOptions,
   ): Promise<FactoryProject> {
     const project = await this.requireProject(projectId);
-    const [checkpoint, artifacts] = await Promise.all([
+    const [checkpoint, artifacts, tasks] = await Promise.all([
       this.persistence.getLatestCheckpoint(projectId),
       this.persistence.listArtifacts(projectId),
+      typeof this.persistence.listTasks === 'function'
+        ? this.persistence.listTasks(projectId)
+        : Promise.resolve([] as readonly FactoryTaskRecord[]),
     ]);
 
-    const restoredState = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
-    this.syncUiFromProject(project, restoredState);
+    let restoredState = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    this.tasks.set(tasks);
 
     if (project.status === 'completed' || project.currentPhase === 'completed') {
+      this.syncUiFromProject(project, restoredState);
       return project;
     }
 
     if (project.status === 'waiting_plan' || project.currentPhase === 'plan_gate') {
+      this.syncUiFromProject(project, restoredState);
       return project;
     }
+
+    // When resuming after a paused checkpoint (including post-reload), automatically reopen
+    // any blocked tasks and reset retry budgets so the Developer can recover cleanly.
+    const blockedTasks = tasks.filter((t) => t.status === 'blocked');
+    if (blockedTasks.length > 0) {
+      for (const task of blockedTasks) {
+        await this.moveTaskStatus(
+          projectId,
+          task.id,
+          'in_progress',
+          'engineer',
+          'Unblocked on Resume — retrying with fresh attempt budget.',
+          0,
+        );
+      }
+      const nextState: FactoryOrchestratorCheckpointState = {
+        ...restoredState,
+        devFixAttempts: 0,
+        qaAttempts: 0,
+        pendingDeveloperFix: true,
+        activeTaskId: blockedTasks[0].id,
+        pauseReason: undefined,
+        pausedStage: undefined,
+      };
+      restoredState = nextState;
+      const resumePhase: FactoryPhase = 'coding';
+      await this.saveCheckpoint(projectId, resumePhase, this.currentFilePath(), nextState);
+      this.syncUiFromProject(project, nextState);
+      this.activeRole.set('engineer');
+      return this.executeLifecycle(project, resumePhase, nextState, options);
+    }
+
+    this.syncUiFromProject(project, restoredState);
 
     const startPhase: FactoryPhase =
       checkpoint?.phase && checkpoint.phase !== 'idle'
@@ -365,6 +403,79 @@ export class FactoryOrchestratorService {
           : 'requirements';
 
     return this.executeLifecycle(project, startPhase, restoredState, options);
+  }
+
+  /**
+   * Unblocks a specific blocked Kanban task from the board UI, resets its retry budget,
+   * and resumes execution directly into the Developer agent on that task.
+   */
+  async retryBlockedTask(
+    projectId: string,
+    taskId: string,
+    options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    if (this.isRunning()) {
+      throw new Error('Software Factory orchestrator is already running an active project.');
+    }
+    const project = await this.requireProject(projectId);
+    const [checkpoint, artifacts, tasks] = await Promise.all([
+      this.persistence.getLatestCheckpoint(projectId),
+      this.persistence.listArtifacts(projectId),
+      typeof this.persistence.listTasks === 'function'
+        ? this.persistence.listTasks(projectId)
+        : Promise.resolve([] as readonly FactoryTaskRecord[]),
+    ]);
+
+    const target = tasks.find((t) => t.id === taskId);
+    if (!target) {
+      throw new Error(`Task "${taskId}" not found in project "${projectId}".`);
+    }
+
+    await this.moveTaskStatus(
+      projectId,
+      target.id,
+      'in_progress',
+      'engineer',
+      `Unblocked ${target.displayKey} — retrying with fresh attempt budget.`,
+      0,
+    );
+
+    const state = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    let nextFileIndex = state.nextFileIndex;
+    if (state.blueprint && target.linkedFilePaths.length > 0) {
+      const idx = state.blueprint.files.findIndex((f) =>
+        target.linkedFilePaths.includes(f.path),
+      );
+      if (idx >= 0) {
+        nextFileIndex = idx;
+      }
+    }
+
+    const nextState: FactoryOrchestratorCheckpointState = {
+      ...state,
+      nextFileIndex,
+      activeTaskId: target.id,
+      devFixAttempts: 0,
+      qaAttempts: 0,
+      pendingDeveloperFix: true,
+      pauseReason: undefined,
+      pausedStage: undefined,
+    };
+
+    const resumePhase: FactoryPhase = 'coding';
+    await this.saveCheckpoint(projectId, resumePhase, target.linkedFilePaths[0] ?? null, nextState);
+    this.pausedStage.set(null);
+    this.pauseReason.set(null);
+    this.activeRole.set('engineer');
+    this.emitEvent(
+      'role_changed',
+      projectId,
+      resumePhase,
+      'engineer',
+      `Retrying unblocked task ${target.displayKey} (${target.title}).`,
+    );
+
+    return this.executeLifecycle(project, resumePhase, nextState, options);
   }
 
   /**
