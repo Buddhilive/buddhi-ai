@@ -96,7 +96,7 @@ describe('Phase 5 Software Factory UI Components', () => {
       fixture.detectChanges();
 
       const text = fixture.nativeElement.textContent as string;
-      expect(text).toContain('5800 / 8192 tok');
+      expect(text).toContain('5800 / 8000 tok');
       expect(text).toContain('>70% active cap');
       expect(text).toContain('4000 pref');
       expect(text).toContain('20.0 dec tok/s');
@@ -287,11 +287,8 @@ describe('Phase 5 Software Factory UI Components', () => {
       titleInput.value = 'Demo App';
       titleInput.dispatchEvent(new Event('input'));
 
-      const briefInput = fixture.nativeElement.querySelector(
-        '#factory-brief-input',
-      ) as HTMLTextAreaElement;
-      briefInput.value = 'Build a tiny CLI';
-      briefInput.dispatchEvent(new Event('input'));
+      // Initial prompt/brief input should no longer be rendered at project creation
+      expect(fixture.nativeElement.querySelector('#factory-brief-input')).toBeNull();
       fixture.detectChanges();
 
       const form = fixture.nativeElement.querySelector('form') as HTMLFormElement;
@@ -299,10 +296,10 @@ describe('Phase 5 Software Factory UI Components', () => {
       await fixture.whenStable();
 
       expect(persistenceMock.upsertProject).toHaveBeenCalledTimes(1);
-      expect(navSpy).toHaveBeenCalledWith(
-        ['/app/factory/project', expect.any(String)],
-        { queryParams: { autostart: '1' } },
+      expect(persistenceMock.upsertProject).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Demo App', brief: '' }),
       );
+      expect(navSpy).toHaveBeenCalledWith(['/app/factory/project', expect.any(String)]);
     });
   });
 

@@ -46,10 +46,14 @@ export function buildNextJsStarterFiles(projectTitle: string): readonly NextJsSt
             '@electric-sql/pglite': '^0.6.2',
           },
           devDependencies: {
+            '@testing-library/jest-dom': '^6.6.3',
+            '@testing-library/react': '^16.2.0',
             '@types/node': '^22.0.0',
             '@types/react': '^19.0.0',
             '@types/react-dom': '^19.0.0',
+            '@vitejs/plugin-react': '^4.3.4',
             autoprefixer: '^10.4.20',
+            jsdom: '^26.0.0',
             postcss: '^8.4.49',
             tailwindcss: '^3.4.17',
             typescript: '^5.8.0',
@@ -127,6 +131,35 @@ const config: Config = {
 };
 
 export default config;
+`,
+    },
+    {
+      path: 'vitest.config.ts',
+      language: 'typescript',
+      content: `import path from 'node:path';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  plugins: [react()],
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: ['./src/test/setup.ts'],
+    include: ['src/**/*.{test,spec}.{ts,tsx}'],
+  },
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+});
+`,
+    },
+    {
+      path: 'src/test/setup.ts',
+      language: 'typescript',
+      content: `import '@testing-library/jest-dom/vitest';
 `,
     },
     {

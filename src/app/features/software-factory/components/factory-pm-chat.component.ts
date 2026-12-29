@@ -111,7 +111,7 @@ import {
   LkSubagentContent,
   LkSubagentTrigger,
 } from '../../../components/ui/subagent';
-import { LkSuggestion, LkSuggestions } from '../../../components/ui/suggestion';
+import { LkSuggestion } from '../../../components/ui/suggestion';
 import {
   LkTask,
   LkTaskContent,
@@ -164,17 +164,52 @@ export interface FactoryPrdApprovalEvent {
   readonly requirementFolder?: string;
 }
 
-const BA_QUICK_PROMPTS = [
-  'Draft a PRD for this project',
-  'Search Knowledge Base and refine requirements',
-  'Add a dark mode toggle to the header',
-] as const;
+export interface FactoryQuickPromptChip {
+  readonly summary: string;
+  readonly prompt: string;
+}
 
-const PM_QUICK_PROMPTS = [
-  'What is the current project status?',
-  'Which tasks are still pending or blocked?',
-  'Add unit tests for the main data logic',
-] as const;
+const BA_QUICK_PROMPTS: readonly FactoryQuickPromptChip[] = [
+  {
+    summary: 'Draft PRD',
+    prompt: 'Draft a complete PRD for this Next.js 16 project with clear goals, user stories, and testable acceptance criteria.',
+  },
+  {
+    summary: 'Research KB',
+    prompt: 'Search the Knowledge Base for relevant domain guidelines and refine the requirements before drafting the PRD.',
+  },
+  {
+    summary: 'SOLID & TDD Plan',
+    prompt: 'Break down this feature into focused SOLID/SRP modules with Vitest + React Testing Library TDD acceptance criteria.',
+  },
+  {
+    summary: 'Add Dark Mode',
+    prompt: 'Add a persistent dark mode toggle to the application header with accessible keyboard controls.',
+  },
+  {
+    summary: 'Add PGlite CRUD',
+    prompt: 'Add in-browser PGlite SQL persistence with typed repository helpers and unit tests for CRUD operations.',
+  },
+];
+
+const PM_QUICK_PROMPTS: readonly FactoryQuickPromptChip[] = [
+  {
+    summary: 'Project Status',
+    prompt: 'What is the current project status across the Kanban board and active workflow phases?',
+  },
+  {
+    summary: 'Pending / Blocked',
+    prompt: 'Which Kanban tasks are still pending, in review, or blocked, and what should run next?',
+  },
+  {
+    summary: 'Add TDD Tests',
+    prompt: 'Create Kanban tasks to add Vitest + React Testing Library unit and component tests for the core business logic.',
+  },
+  {
+    summary: 'SOLID Refactor',
+    prompt: 'Queue a refactoring task to split large modules into focused Single-Responsibility components and helpers.',
+  },
+];
 
 @Component({
   selector: 'app-factory-pm-chat',
@@ -248,7 +283,6 @@ const PM_QUICK_PROMPTS = [
     LkSubagentContent,
     LkSubagentTrigger,
     LkSuggestion,
-    LkSuggestions,
     LkTask,
     LkTaskContent,
     LkTaskItem,
@@ -889,21 +923,26 @@ const PM_QUICK_PROMPTS = [
     <!-- Composer Footer (mirrors ChatPromptInputComponent) -->
     <footer class="shrink-0 border-t border-border/60 bg-background/95 px-3 pt-2 pb-3 backdrop-blur-xs">
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-2">
-        <!-- Quick Starter Prompt Suggestions -->
-        <lk-suggestions>
-          @for (chip of activeQuickPrompts(); track chip) {
+        <!-- Quick Starter Prompt Suggestions (vertically scrollable, hidden scrollbar) -->
+        <div
+          role="group"
+          aria-label="Suggested prompts"
+          class="flex max-h-[4.25rem] w-full flex-wrap items-center gap-1.5 overflow-y-auto overscroll-y-contain py-1 scrollbar-none"
+        >
+          @for (chip of activeQuickPrompts(); track chip.summary) {
             <button
               lkSuggestion
-              [suggestion]="chip"
+              [suggestion]="chip.prompt"
+              [title]="chip.prompt"
               size="sm"
-              class="h-7 text-[11px]"
+              class="h-7 px-3 text-[11px]"
               [disabled]="isResponding()"
               (suggestionClick)="applyQuickPrompt($event)"
             >
-              {{ chip }}
+              {{ chip.summary }}
             </button>
           }
-        </lk-suggestions>
+        </div>
 
         <!-- Prompt Input -->
         <lk-prompt-input

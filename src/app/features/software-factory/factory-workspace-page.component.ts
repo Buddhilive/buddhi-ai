@@ -225,8 +225,8 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
             <app-factory-simulation-canvas
               [phase]="effectivePhase()"
               [status]="effectiveStatus()"
-              [activeRole]="isThisActiveProject() ? orchestrator.activeRole() : null"
-              [isRunning]="isActiveProjectRunning()"
+              [activeRole]="effectiveActiveRole()"
+              [isRunning]="isActiveProjectRunning() || pmChat.isResponding()"
               [currentFilePath]="isThisActiveProject() ? orchestrator.currentFilePath() : null"
               [sandboxReady]="true"
               [pauseReason]="effectivePauseReason()"
@@ -374,6 +374,14 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected readonly isActiveProjectRunning = computed(
     () => this.isThisActiveProject() && this.orchestrator.isRunning(),
   );
+
+  protected readonly effectiveActiveRole = computed<FactoryRole | null>(() => {
+    if (this.isThisActiveProject()) {
+      const pipelineRole = this.orchestrator.activeRole();
+      if (pipelineRole) return pipelineRole;
+    }
+    return this.pmChat.respondingRole();
+  });
 
   protected readonly effectiveStatus = computed<FactoryProjectStatus>(() => {
     if (this.isThisActiveProject()) return this.orchestrator.status();
@@ -813,10 +821,12 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
       const proj = this.project();
       if (proj && proj.status === 'waiting_plan') {
         this.openPlanTab();
-      } else if (proj && autoStart && proj.status === 'idle' && !this.orchestrator.isRunning()) {
+      } else if (proj && proj.status === 'idle' && !this.orchestrator.isRunning()) {
         this.workbenchOpen.set(true);
         this.activeTab.set('chat');
-        void this.kickoffBaChat(proj);
+        if (autoStart && proj.brief.trim().length > 0) {
+          void this.kickoffBaChat(proj);
+        }
       }
     } catch (err) {
       console.error('[FactoryWorkspacePage] Failed to load project:', err);

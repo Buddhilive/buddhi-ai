@@ -33,17 +33,22 @@ import {
   toPackBudgetView,
 } from './factory-trace.utils';
 import {
+  assertStrictContextBudget,
   buildArchitecturePackItems,
   buildCodingPackItems,
+  buildCodingTddRetryPackItems,
   buildDeveloperQaFixPackItems,
   buildDocumentationPackItems,
   buildKanbanTasksFromBlueprint,
   buildRequirementsPackItems,
   buildSyntaxRepairPackItems,
+  buildTddSpecPackItems,
+  deriveTestPathForSourceFile,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
   FACTORY_MAX_QA_RETRIES,
   FACTORY_MAX_SKILL_LOAD_HOPS,
+  FACTORY_MAX_TDD_DEV_RETRIES,
   extractVerifyChecksFromCapabilities,
   formatActiveTaskForPrompt,
   formatAstSignaturesForPrompt,
@@ -51,6 +56,7 @@ import {
   formatEpisodicNotesForPrompt,
   formatProgressiveCapabilitiesForPrompt,
   inferLanguageFromPath,
+  isTestFilePath,
   parseBlueprintDag,
   parseCodingResponse,
   parsePrdArtifact,
@@ -399,18 +405,21 @@ export class FactoryOrchestratorService {
     const nextState: FactoryOrchestratorCheckpointState = {
       ...state,
       blueprint: approvedDag,
+      nextTestIndex: 0,
+      tddSpecsGenerated: false,
       nextFileIndex: 0,
       qaAttempts: 0,
       pauseReason: undefined,
       lastError: undefined,
     };
 
+    const nextPhase: FactoryPhase = options?.tddEnabled === false ? 'coding' : 'tdd_specs';
     this.blueprint.set(approvedDag);
     await this.syncKanbanTasksFromBlueprint(projectId, approvedDag, nextState.prd);
     this.emitEvent('plan_approved', projectId, 'plan_gate', 'product_manager', 'Blueprint plan approved by user.');
-    await this.saveCheckpoint(projectId, 'coding', null, nextState);
+    await this.saveCheckpoint(projectId, nextPhase, null, nextState);
 
-    return this.executeLifecycle(project, 'coding', nextState, options);
+    return this.executeLifecycle(project, nextPhase, nextState, options);
   }
 
   /**
@@ -851,15 +860,18 @@ export class FactoryOrchestratorService {
         await this.llm.flushConversation(controller.signal);
 
         if (options?.autoApprovePlanGate) {
+          const nextPhase: FactoryPhase = options?.tddEnabled === false ? 'coding' : 'tdd_specs';
           this.emitEvent(
             'plan_approved',
             project.id,
             'plan_gate',
             'product_manager',
-            `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting Developer.`,
+            nextPhase === 'tdd_specs'
+              ? `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting QA TDD Specs.`
+              : `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting Developer.`,
           );
-          currentPhase = 'coding';
-          await this.saveCheckpoint(project.id, 'coding', null, state);
+          currentPhase = nextPhase;
+          await this.saveCheckpoint(project.id, nextPhase, null, state);
         } else {
           project = await this.updateProjectState(project, 'waiting_plan', 'plan_gate');
           this.emitEvent(
@@ -873,7 +885,19 @@ export class FactoryOrchestratorService {
         }
       }
 
-      // Phase 3: Isolated Per-File Coding (ChatDev Chat-Chain + Optional Depth-1 RLM)
+      // Phase 2.8: QA-in-the-Loop TDD Test Specification Authoring (Red Phase)
+      if (currentPhase === 'tdd_specs') {
+        this.setPhaseAndRole('tdd_specs', 'qa_engineer', project.id);
+        if (!state.blueprint) {
+          throw new Error('Cannot run TDD Specs phase without an approved Blueprint DAG.');
+        }
+        state = await this.runTddSpecsPhase(project, state, controller.signal);
+        currentPhase = 'coding';
+        await this.saveCheckpoint(project.id, 'coding', null, state);
+        await this.llm.flushConversation(controller.signal);
+      }
+
+      // Phase 3: Isolated Per-File Coding (SOLID + TDD Green-Refactor + Optional Depth-1 RLM)
       if (currentPhase === 'coding') {
         this.setPhaseAndRole('coding', 'engineer', project.id);
         if (!state.blueprint) {
@@ -885,6 +909,7 @@ export class FactoryOrchestratorService {
           controller.signal,
           options?.enablePrefixCache === true,
           options?.rlmEnabled ?? true,
+          options?.tddEnabled ?? true,
         );
         const codedFiles = (await this.persistence.listFiles(project.id)).filter(
           (f) => !isBuddhiDocPath(f.path),
@@ -1189,7 +1214,169 @@ export class FactoryOrchestratorService {
   }
 
   // ============================================================================
-  // Phase 3: Isolated Per-File Coding (Chat-Chain + Optional Depth-1 RLM)
+  // Phase 2.8: QA-in-the-Loop TDD Test Specification Authoring (Red Phase)
+  // ============================================================================
+  private async runTddSpecsPhase(
+    project: FactoryProject,
+    initialState: FactoryOrchestratorCheckpointState,
+    signal: AbortSignal,
+  ): Promise<FactoryOrchestratorCheckpointState> {
+    const blueprint = initialState.blueprint!;
+    let state = { ...initialState };
+    const startIndex = Math.max(0, state.nextTestIndex ?? 0);
+
+    // Collect TDD spec targets: explicit blueprint test files + derived colocated specs for core source modules
+    const explicitTestPaths = new Set(
+      blueprint.files.filter((f) => isTestFilePath(f.path)).map((f) => f.path),
+    );
+    const tddTargets: { readonly testPath: string; readonly sourceNode: FactoryBlueprintFileNode }[] = [];
+
+    for (const node of blueprint.files) {
+      if (isTestFilePath(node.path)) {
+        const linkedSource =
+          blueprint.files.find(
+            (candidate) =>
+              !isTestFilePath(candidate.path) &&
+              (node.dependencies.includes(candidate.path) ||
+                deriveTestPathForSourceFile(candidate.path) === node.path),
+          ) ?? node;
+        tddTargets.push({ testPath: node.path, sourceNode: linkedSource });
+      } else {
+        const derivedTestPath = deriveTestPathForSourceFile(node.path);
+        if (derivedTestPath && !explicitTestPaths.has(derivedTestPath) && tddTargets.length < 4) {
+          tddTargets.push({ testPath: derivedTestPath, sourceNode: node });
+        }
+      }
+    }
+
+    const writtenSpecs: FactoryMessageFileArtifact[] = [];
+
+    for (let i = startIndex; i < tddTargets.length; i++) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted during TDD specs phase.', 'AbortError');
+      }
+
+      const { testPath, sourceNode } = tddTargets[i];
+      this.currentFilePath.set(testPath);
+
+      const linkedTask = this.tasks().find((t) => t.linkedFilePaths.includes(testPath));
+      if (linkedTask) {
+        await this.moveTaskStatus(
+          project.id,
+          linkedTask.id,
+          'in_progress',
+          'qa_engineer',
+          `Authoring TDD spec ${testPath}`,
+        );
+      }
+
+      const testLang = inferLanguageFromPath(testPath);
+      const [capText, episodicNotes] = await Promise.all([
+        this.hydrateCapabilityText({
+          query: `tdd vitest rtl test spec ${sourceNode.path} ${sourceNode.purpose}`,
+          phase: 'tdd_specs',
+          role: 'qa_engineer',
+          language: testLang,
+          computeMode: project.computeMode,
+        }),
+        this.fetchTopEpisodicNotes(project.id, `${sourceNode.path} ${sourceNode.purpose}`, 3),
+      ]);
+
+      const items = buildTddSpecPackItems({
+        project,
+        prd: state.prd,
+        blueprint,
+        targetSourceFile: sourceNode,
+        targetTestPath: testPath,
+        capabilitiesText: capText,
+        episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+      });
+
+      const raw = await this.runPackedTurn({
+        project,
+        phase: 'tdd_specs',
+        role: 'qa_engineer',
+        items,
+        rlmDepth: 0,
+        signal,
+      });
+
+      const parsed = parseCodingResponse(raw, false, false);
+      if (parsed.ok && parsed.value.kind === 'code') {
+        let testRecord = await this.saveFactoryFile(
+          project.id,
+          testPath,
+          testLang,
+          parsed.value.content,
+          'pending',
+          false,
+        );
+        const astRes = await this.harness.indexFileAst(project.id, testRecord);
+        const hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+        testRecord = await this.saveFactoryFile(
+          project.id,
+          testPath,
+          testLang,
+          parsed.value.content,
+          hasSyntaxError ? 'syntax_error' : 'valid',
+          false,
+        );
+
+        writtenSpecs.push({
+          path: testPath,
+          language: testLang,
+          astStatus: testRecord.astStatus,
+          verified: false,
+          action: 'created',
+        });
+
+        this.emitEvent(
+          'file_written',
+          project.id,
+          'tdd_specs',
+          'qa_engineer',
+          `QA authored failing TDD spec ${testPath} (${testRecord.astStatus})`,
+          testPath,
+          { index: i, total: tddTargets.length, astStatus: testRecord.astStatus },
+        );
+
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'done',
+            'qa_engineer',
+            `TDD spec ready (${testRecord.astStatus})`,
+          );
+        }
+      }
+
+      state = { ...state, nextTestIndex: i + 1 };
+      await this.saveCheckpoint(project.id, 'tdd_specs', testPath, state);
+      await this.llm.flushConversation(signal);
+    }
+
+    if (writtenSpecs.length > 0) {
+      await this.appendAgentMessage({
+        projectId: project.id,
+        sender: 'qa_engineer',
+        intent: 'tdd_specs',
+        content: `Authored **${writtenSpecs.length} failing Vitest/RTL TDD spec(s)** from the SOLID blueprint. Handing off to Engineer for Red → Green → Refactor implementation.`,
+        meta: {
+          fileArtifacts: writtenSpecs,
+          requirementFolder: state.requirementFolder,
+          traceId: this.activePhaseTrace?.id,
+          modelId: project.modelId,
+        },
+      });
+    }
+
+    this.currentFilePath.set(null);
+    return { ...state, tddSpecsGenerated: true };
+  }
+
+  // ============================================================================
+  // Phase 3: Isolated Per-File Coding (SOLID + TDD Green-Refactor + Optional Depth-1 RLM)
   // ============================================================================
   private async runCodingPhase(
     project: FactoryProject,
@@ -1197,6 +1384,7 @@ export class FactoryOrchestratorService {
     signal: AbortSignal,
     enablePrefixCache: boolean,
     rlmEnabled = true,
+    tddEnabled = true,
   ): Promise<FactoryOrchestratorCheckpointState> {
     const blueprint = initialState.blueprint!;
     let state = { ...initialState };
@@ -1211,6 +1399,28 @@ export class FactoryOrchestratorService {
       const targetFile = blueprint.files[i];
       this.currentFilePath.set(targetFile.path);
 
+      // Skip test files already authored by QA in Phase 2.8 (tdd_specs)
+      const existingFiles = await this.persistence.listFiles(project.id);
+      if (tddEnabled && isTestFilePath(targetFile.path)) {
+        const existingSpec = existingFiles.find((f) => f.path === targetFile.path);
+        if (existingSpec && existingSpec.content.trim().length > 0) {
+          state = { ...state, nextFileIndex: i + 1 };
+          await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+          continue;
+        }
+      }
+
+      // Locate paired QA TDD test spec for this target source module (if any)
+      const derivedTestPath = deriveTestPathForSourceFile(targetFile.path);
+      const pairedTestFile = tddEnabled
+        ? existingFiles.find(
+            (f) =>
+              isTestFilePath(f.path) &&
+              (f.path === derivedTestPath ||
+                (derivedTestPath !== null && f.path.endsWith(derivedTestPath))),
+          )
+        : undefined;
+
       const linkedTask = this.tasks().find((t) => t.linkedFilePaths.includes(targetFile.path));
       if (linkedTask) {
         await this.moveTaskStatus(
@@ -1218,13 +1428,15 @@ export class FactoryOrchestratorService {
           linkedTask.id,
           'in_progress',
           'engineer',
-          `Writing ${targetFile.path}`,
+          pairedTestFile
+            ? `Implementing ${targetFile.path} against TDD spec ${pairedTestFile.path}`
+            : `Writing ${targetFile.path}`,
         );
       }
 
       const [capText, episodicNotes, depSignaturesText] = await Promise.all([
         this.hydrateCapabilityText({
-          query: `implement ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
+          query: `implement solid tdd ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
           phase: 'coding',
           role: 'engineer',
           language: targetFile.language,
@@ -1249,6 +1461,7 @@ export class FactoryOrchestratorService {
         episodicText: formatEpisodicNotesForPrompt(episodicNotes),
         dependencySignaturesText: depSignaturesText,
         allowRlm,
+        failingTestSpecText: pairedTestFile?.content,
       });
 
       const firstRaw = await this.runPackedTurn({
@@ -1462,16 +1675,89 @@ export class FactoryOrchestratorService {
         false,
       );
 
+      // Bounded TDD Red -> Green -> Refactor verification loop against QA spec (max 3 retries)
+      let tddPassed = true;
+      if (tddEnabled && pairedTestFile && !hasSyntaxError) {
+        for (let tddAttempt = 1; tddAttempt <= FACTORY_MAX_TDD_DEV_RETRIES; tddAttempt++) {
+          if (signal.aborted) {
+            throw new DOMException('Aborted during TDD retry loop.', 'AbortError');
+          }
+          const currentFiles = await this.persistence.listFiles(project.id);
+          const tddVerify = await this.computeRouter.verifyProject({
+            projectId: project.id,
+            files: currentFiles,
+            command: `npx vitest run ${pairedTestFile.path}`,
+            computeMode: project.computeMode,
+            signal,
+          });
+          if (tddVerify.verified || tddVerify.exitCode === 0) {
+            tddPassed = true;
+            break;
+          }
+          tddPassed = false;
+          if (tddAttempt === FACTORY_MAX_TDD_DEV_RETRIES) {
+            await this.harness
+              .upsertEpisodicNote({
+                projectId: project.id,
+                kind: 'bug_lesson',
+                summary: `TDD spec ${pairedTestFile.path} still failing for ${targetFile.path} after ${FACTORY_MAX_TDD_DEV_RETRIES} Dev-fix cycles; escalated to QA.`,
+                importance: 8.5,
+              })
+              .catch(() => undefined);
+            break;
+          }
+
+          const retryRaw = await this.runPackedTurn({
+            project,
+            phase: 'coding',
+            role: 'engineer',
+            items: buildCodingTddRetryPackItems({
+              targetFile,
+              currentContent: codeContent,
+              testPath: pairedTestFile.path,
+              testContent: pairedTestFile.content,
+              testFailureOutput: tddVerify.digest?.digest || tddVerify.stderr || tddVerify.stdout,
+              attempt: tddAttempt,
+            }),
+            rlmDepth: 0,
+            prefixCacheKey,
+            signal,
+          });
+          const retryParsed = parseCodingResponse(retryRaw, false, false);
+          if (retryParsed.ok && retryParsed.value.kind === 'code') {
+            codeContent = retryParsed.value.content;
+            fileRecord = await this.saveFactoryFile(
+              project.id,
+              targetFile.path,
+              targetFile.language,
+              codeContent,
+              'pending',
+              false,
+            );
+            astResult = await this.harness.indexFileAst(project.id, fileRecord);
+            hasSyntaxError = astResult.syntaxErrorFiles.includes(targetFile.path);
+            fileRecord = await this.saveFactoryFile(
+              project.id,
+              targetFile.path,
+              targetFile.language,
+              codeContent,
+              hasSyntaxError ? 'syntax_error' : 'valid',
+              false,
+            );
+          }
+        }
+      }
+
       this.emitEvent(
         'file_written',
         project.id,
         'coding',
         'engineer',
         linkedTask
-          ? `[${linkedTask.displayKey}] Wrote ${targetFile.path} (${fileRecord.astStatus})`
+          ? `[${linkedTask.displayKey}] Wrote ${targetFile.path} (${fileRecord.astStatus}${pairedTestFile ? (tddPassed ? ', TDD green' : ', TDD escalated to QA') : ''})`
           : `Wrote ${targetFile.path} (${fileRecord.astStatus})`,
         targetFile.path,
-        { index: i, total: blueprint.files.length, astStatus: fileRecord.astStatus },
+        { index: i, total: blueprint.files.length, astStatus: fileRecord.astStatus, tddPassed },
       );
 
       if (linkedTask) {
@@ -1480,7 +1766,11 @@ export class FactoryOrchestratorService {
           linkedTask.id,
           'in_review',
           'engineer',
-          `AST ${fileRecord.astStatus} — awaiting QA`,
+          pairedTestFile
+            ? tddPassed
+              ? `AST ${fileRecord.astStatus} · TDD green — awaiting QA`
+              : `AST ${fileRecord.astStatus} · TDD still red after ${FACTORY_MAX_TDD_DEV_RETRIES} retries — escalated to QA`
+            : `AST ${fileRecord.astStatus} — awaiting QA`,
         );
       }
 
@@ -2124,11 +2414,7 @@ export class FactoryOrchestratorService {
       max_tokens: FACTORY_MAX_ACTIVE_INPUT_TOKENS,
       items: params.items,
     });
-    if (packResult.total_tokens > FACTORY_MAX_ACTIVE_INPUT_TOKENS) {
-      throw new Error(
-        `Packed input (${packResult.total_tokens} tokens) exceeded hard active budget (${FACTORY_MAX_ACTIVE_INPUT_TOKENS}).`,
-      );
-    }
+    assertStrictContextBudget(packResult, `${params.phase}/${params.role}`);
     this.lastPackResult.set(packResult);
     this.streamingText.set('');
     this.isTurnActive.set(true);

@@ -216,6 +216,8 @@ function stationForPhase(phase: FactoryPhase): FactoryStationId {
       return 'product_desk';
     case 'architecture':
       return 'architecture_board';
+    case 'tdd_specs':
+      return 'sandbox_lab';
     case 'coding':
       return 'coding_cubicles';
     case 'verification':
@@ -269,30 +271,33 @@ function stationForPhase(phase: FactoryPhase): FactoryStationId {
         }
       </div>
 
-      <!-- Bottom Agent Selector Legend -->
+      <!-- Bottom Active Agent Status Chips (read-only; click agent sprites on canvas to inspect) -->
       <div
-        class="absolute right-3 bottom-2.5 left-3 z-10 flex flex-wrap items-center justify-center gap-1.5"
+        class="pointer-events-none absolute right-3 bottom-2.5 left-3 z-10 flex flex-wrap items-center justify-center gap-1.5"
+        role="status"
+        aria-live="polite"
+        aria-label="Active factory agent indicator"
       >
         @for (role of roleOrder; track role) {
-          <button
-            type="button"
-            class="flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur-sm transition-colors"
+          <span
+            class="flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur-sm transition-all"
+            [attr.data-active]="activeRole() === role ? 'true' : 'false'"
             [class]="
-              selectedRole() === role
-                ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-border/70 bg-background/85 text-foreground hover:bg-accent'
+              activeRole() === role
+                ? 'border-primary bg-primary text-primary-foreground ring-2 ring-primary/30'
+                : 'border-border/50 bg-background/70 text-muted-foreground opacity-75'
             "
-            (click)="selectRole(role)"
           >
             <span
               class="inline-block size-2 shrink-0 rounded-full"
+              [class.animate-pulse]="activeRole() === role"
               [style.background-color]="appearances[role].accentHex"
             ></span>
             <span>{{ roleLabels[role] }}</span>
             @if (activeRole() === role) {
-              <span class="ml-0.5 animate-pulse text-[10px]">●</span>
+              <span class="ml-0.5 text-[10px] font-semibold">●</span>
             }
-          </button>
+          </span>
         }
       </div>
     </div>

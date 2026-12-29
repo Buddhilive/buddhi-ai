@@ -58,15 +58,16 @@ const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
           </a>
         </div>
 
-        <form lkCard (submit)="onSubmit($event, true)">
+        <form lkCard (submit)="onSubmit($event)">
           <div lkCardHeader>
             <div class="flex items-center gap-2">
               <lk-icon [icon]="FactoryIcon" class="size-5 text-primary" />
               <h1 lkCardTitle class="text-xl">Create Software Factory Project</h1>
             </div>
             <p lkCardDescription>
-              Saved in an isolated PGlite database (<code>idb://buddhi-factory</code>). Runs with a
-              strict 8K WebGPU context ceiling (<code>≤ 5,600</code> active input tokens).
+              Initializes a Next.js 16 + Vitest/RTL starter in an isolated PGlite database
+              (<code>idb://buddhi-factory</code>) with a strict 8,000-token context window
+              (<code>≤ 5,600</code> active input). Start describing what to build directly in chat.
             </p>
           </div>
 
@@ -82,19 +83,6 @@ const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
                 (input)="title.set($any($event.target).value)"
                 required
               />
-            </div>
-
-            <div class="space-y-1.5">
-              <label lkLabel for="factory-brief-input">Project Brief</label>
-              <textarea
-                id="factory-brief-input"
-                rows="5"
-                placeholder="Describe what the Software Factory should design, build, and verify…"
-                class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                [value]="brief()"
-                (input)="brief.set($any($event.target).value)"
-                required
-              ></textarea>
             </div>
 
             <div class="space-y-1.5">
@@ -163,18 +151,9 @@ const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
 
           <div lkCardFooter class="flex flex-wrap items-center justify-end gap-2">
             <a lkButton routerLink="/app/factory" variant="ghost">Cancel</a>
-            <button
-              lkButton
-              type="button"
-              variant="outline"
-              [disabled]="isSaving()"
-              (click)="onSubmit($event, false)"
-            >
-              Create Only
-            </button>
             <button lkButton type="submit" class="gap-1.5" [disabled]="isSaving()">
               <lk-icon [icon]="PlayIcon" size="xs" />
-              <span>{{ isSaving() ? 'Creating…' : 'Create & Chat with BA' }}</span>
+              <span>{{ isSaving() ? 'Initializing…' : 'Create Project' }}</span>
             </button>
           </div>
         </form>
@@ -195,7 +174,6 @@ export class FactoryNewProjectPageComponent {
   protected readonly e2bModelId = FACTORY_E2B_MODEL_ID;
 
   protected readonly title = signal('');
-  protected readonly brief = signal('');
   protected readonly modelId = signal<string>(FACTORY_DEFAULT_MODEL_ID);
   protected readonly preset = signal<FactoryPreset>('quick');
   protected readonly computeMode = signal<FactoryComputeMode>('auto');
@@ -204,12 +182,11 @@ export class FactoryNewProjectPageComponent {
 
   protected readonly isE2bSelected = computed(() => this.modelId() === FACTORY_E2B_MODEL_ID);
 
-  protected async onSubmit(event: Event, autoStart: boolean): Promise<void> {
+  protected async onSubmit(event: Event): Promise<void> {
     event.preventDefault();
     const cleanTitle = this.title().trim();
-    const cleanBrief = this.brief().trim();
-    if (!cleanTitle || !cleanBrief) {
-      this.error.set('Please enter both a project title and brief.');
+    if (!cleanTitle) {
+      this.error.set('Please enter a project title.');
       return;
     }
 
@@ -220,7 +197,7 @@ export class FactoryNewProjectPageComponent {
     const project: FactoryProject = {
       id: nanoid(12),
       title: cleanTitle,
-      brief: cleanBrief,
+      brief: '',
       preset: this.preset(),
       modelId: this.modelId(),
       computeMode: this.computeMode(),
@@ -236,10 +213,8 @@ export class FactoryNewProjectPageComponent {
       for (const file of starterFiles) {
         await this.persistence.upsertFile(file);
       }
-      this.toast.success(`Created "${project.title}" with Next.js 16.x starter.`);
-      await this.router.navigate(['/app/factory/project', project.id], {
-        queryParams: autoStart ? { autostart: '1' } : undefined,
-      });
+      this.toast.success(`Initialized "${project.title}" with Next.js 16 + Vitest/RTL starter.`);
+      await this.router.navigate(['/app/factory/project', project.id]);
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to create project.');
     } finally {

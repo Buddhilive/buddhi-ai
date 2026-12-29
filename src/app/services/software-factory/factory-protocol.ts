@@ -20,13 +20,32 @@ import type {
 } from './factory.types';
 
 export const FACTORY_MAX_ACTIVE_INPUT_TOKENS = 5600;
-export const FACTORY_MAX_CONTEXT_WINDOW = 8192;
+export const FACTORY_MAX_CONTEXT_WINDOW = 8000;
+export const FACTORY_MAX_OUTPUT_TOKENS =
+  FACTORY_MAX_CONTEXT_WINDOW - FACTORY_MAX_ACTIVE_INPUT_TOKENS;
 export const FACTORY_MAX_RLM_DEPTH = 1;
 export const FACTORY_MAX_SKILL_LOAD_HOPS = 2;
 export const FACTORY_MAX_QA_RETRIES = 3;
+export const FACTORY_MAX_TDD_DEV_RETRIES = 3;
 export const FACTORY_CHAT_RECENT_WINDOW = 4;
 export const FACTORY_CHAT_COMPACT_THRESHOLD = 6;
 export const FACTORY_CHAT_COMPACT_MAX_TOKENS = 2400;
+
+/**
+ * Enforces the strict 8,000-token context window ceiling (<= 5,600 active input tokens,
+ * reserving 2,400 tokens for model output) before any Software Factory LLM call.
+ */
+export function assertStrictContextBudget(
+  pack: { readonly total_tokens: number; readonly max_tokens?: number },
+  contextLabel = 'Factory turn',
+): void {
+  const cap = Math.min(pack.max_tokens ?? FACTORY_MAX_ACTIVE_INPUT_TOKENS, FACTORY_MAX_ACTIVE_INPUT_TOKENS);
+  if (pack.total_tokens > cap) {
+    throw new Error(
+      `${contextLabel} packed input (${pack.total_tokens} tokens) exceeded strict ${FACTORY_MAX_CONTEXT_WINDOW}-token context window active budget (${cap} input + ${FACTORY_MAX_OUTPUT_TOKENS} output).`,
+    );
+  }
+}
 
 export type ParseResult<T> =
   | { readonly ok: true; readonly value: T }
@@ -818,6 +837,112 @@ export function buildArchitecturePackItems(params: {
   return items;
 }
 
+export function isTestFilePath(path: string): boolean {
+  return /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs)$/i.test(path);
+}
+
+/**
+ * Derives a colocated Vitest/RTL test path for a testable Next.js source file
+ * (skipping styles, config, layout, and already-test files).
+ */
+export function deriveTestPathForSourceFile(sourcePath: string): string | null {
+  if (isTestFilePath(sourcePath)) return null;
+  if (!sourcePath.startsWith('src/')) return null;
+  if (sourcePath.endsWith('/layout.tsx') || sourcePath.endsWith('/globals.css')) return null;
+  if (/\.tsx$/i.test(sourcePath)) {
+    return sourcePath.replace(/\.tsx$/i, '.test.tsx');
+  }
+  if (/\.ts$/i.test(sourcePath)) {
+    return sourcePath.replace(/\.ts$/i, '.test.ts');
+  }
+  return null;
+}
+
+export function buildTddSpecPackItems(params: {
+  readonly project: FactoryProject;
+  readonly prd: FactoryPrdArtifact | undefined;
+  readonly blueprint: FactoryBlueprintDag;
+  readonly targetSourceFile: FactoryBlueprintFileNode;
+  readonly targetTestPath: string;
+  readonly capabilitiesText: string;
+  readonly episodicText: string;
+}): FactoryPackItem[] {
+  const testLang = targetTestPathToLang(params.targetTestPath);
+  const items: FactoryPackItem[] = [
+    {
+      id: 'sop:qa_tdd_specs',
+      bucket: 'sop',
+      required: true,
+      priority: 100,
+      content: [
+        'ROLE: QA Engineer (Software Factory Phase 2.8 — TDD Test Specification Authoring).',
+        'Write a focused, deterministic failing Vitest + React Testing Library test file BEFORE implementation begins.',
+        'Verify the target module exports, SOLID/SRP contract, and PRD acceptance criteria using pure unit/component assertions (no external network calls or real timers).',
+        `Output ONLY the complete test file inside a single fenced code block (\`\`\`${testLang} ... \`\`\`). Do not emit prose.`,
+      ].join('\n'),
+    },
+  ];
+  if (params.capabilitiesText) {
+    items.push({
+      id: 'cap:tdd_specs',
+      bucket: 'capabilities',
+      priority: 80,
+      content: params.capabilitiesText,
+    });
+  }
+  if (params.episodicText) {
+    items.push({
+      id: 'epi:tdd_specs',
+      bucket: 'episodic',
+      priority: 70,
+      content: `EPISODIC NOTES:\n${params.episodicText}`,
+    });
+  }
+
+  const acceptanceText = params.prd?.acceptanceCriteria?.length
+    ? `PRD ACCEPTANCE CRITERIA:\n${params.prd.acceptanceCriteria.map((c) => `- ${c}`).join('\n')}`
+    : '';
+  items.push({
+    id: 'ast:tdd_contract',
+    bucket: 'ast_blueprint',
+    required: true,
+    priority: 90,
+    content: [
+      `SHARED INTERFACES:\n${params.blueprint.interfaces.join('\n') || '(none)'}`,
+      acceptanceText,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  });
+
+  items.push({
+    id: 'work:tdd_target',
+    bucket: 'working',
+    required: true,
+    priority: 100,
+    content: [
+      `PROJECT: ${params.project.title}`,
+      `TEST FILE TO WRITE: ${params.targetTestPath} (${testLang})`,
+      `TARGET MODULE UNDER TEST: ${params.targetSourceFile.path} (${params.targetSourceFile.language})`,
+      `MODULE PURPOSE: ${params.targetSourceFile.purpose}`,
+      params.targetSourceFile.exports && params.targetSourceFile.exports.length > 0
+        ? `REQUIRED EXPORTS TO TEST: ${params.targetSourceFile.exports.join(', ')}`
+        : '',
+      params.targetSourceFile.dependencies.length > 0
+        ? `MODULE DEPENDENCIES: ${params.targetSourceFile.dependencies.join(', ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  });
+
+  return items;
+}
+
+function targetTestPathToLang(path: string): string {
+  return path.endsWith('.tsx') ? 'tsx' : 'typescript';
+}
+
 export function buildCodingPackItems(params: {
   readonly project: FactoryProject;
   readonly blueprint: FactoryBlueprintDag;
@@ -827,6 +952,7 @@ export function buildCodingPackItems(params: {
   readonly dependencySignaturesText: string;
   readonly allowRlm: boolean;
   readonly rlmSliceText?: string;
+  readonly failingTestSpecText?: string;
 }): FactoryPackItem[] {
   const rlmInstruction = params.allowRlm
     ? 'If you MUST inspect an implementation detail of an already-written dependency before coding, you may emit ONE JSON object: {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}}. Otherwise output ONLY the complete file inside a single fenced code block.'
@@ -839,7 +965,8 @@ export function buildCodingPackItems(params: {
       required: true,
       priority: 100,
       content: [
-        'ROLE: Software Engineer (Software Factory Phase 3 — Per-File Implementation).',
+        'ROLE: Software Engineer (Software Factory Phase 3 — SOLID + TDD Per-File Implementation).',
+        'Apply SOLID principles (Single-Responsibility Principle, explicit typed contracts) and implement clean Next.js 16 code that turns the QA-authored TDD spec green.',
         rlmInstruction,
       ].join('\n'),
     },
@@ -892,6 +1019,9 @@ export function buildCodingPackItems(params: {
     params.targetFile.exports && params.targetFile.exports.length > 0
       ? `REQUIRED EXPORTS: ${params.targetFile.exports.join(', ')}`
       : '',
+    params.failingTestSpecText
+      ? `QA TDD TEST SPEC (MUST PASS):\n${params.failingTestSpecText.slice(0, 2400)}`
+      : '',
     params.rlmSliceText ? `RLM DEPTH-1 INSPECTION RESULT:\n${params.rlmSliceText}` : '',
   ].filter(Boolean);
 
@@ -904,6 +1034,47 @@ export function buildCodingPackItems(params: {
   });
 
   return items;
+}
+
+export function buildCodingTddRetryPackItems(params: {
+  readonly targetFile: FactoryBlueprintFileNode;
+  readonly currentContent: string;
+  readonly testPath: string;
+  readonly testContent: string;
+  readonly testFailureOutput: string;
+  readonly attempt: number;
+}): FactoryPackItem[] {
+  return [
+    {
+      id: 'sop:tdd_green_retry',
+      bucket: 'sop',
+      required: true,
+      priority: 100,
+      content: [
+        `ROLE: Software Engineer (TDD Green-Refactor Fix ${params.attempt}/${FACTORY_MAX_TDD_DEV_RETRIES}).`,
+        'The QA-authored Vitest/RTL test failed against your implementation. Fix the implementation cleanly while keeping SOLID/SRP boundaries.',
+        `Output ONLY the complete fixed source for ${params.targetFile.path} inside a single fenced code block (\`\`\`${params.targetFile.language} ... \`\`\`).`,
+      ].join('\n'),
+    },
+    {
+      id: 'ast:tdd_spec',
+      bucket: 'ast_blueprint',
+      required: true,
+      priority: 95,
+      content: `QA TDD SPEC (${params.testPath}):\n\`\`\`\n${params.testContent.slice(0, 2000)}\n\`\`\``,
+    },
+    {
+      id: 'work:tdd_failure',
+      bucket: 'working',
+      required: true,
+      priority: 100,
+      content: [
+        `TARGET FILE: ${params.targetFile.path} (${params.targetFile.language})`,
+        `CURRENT IMPLEMENTATION:\n\`\`\`${params.targetFile.language}\n${params.currentContent.slice(0, 2200)}\n\`\`\``,
+        `VITEST FAILURE OUTPUT:\n${params.testFailureOutput.slice(0, 1200)}`,
+      ].join('\n\n'),
+    },
+  ];
 }
 
 export function buildSyntaxRepairPackItems(params: {
@@ -1113,16 +1284,17 @@ export function buildKanbanTasksFromBlueprint(params: {
         ? 'high'
         : 'medium';
 
+    const isTestFile = isTestFilePath(file.path);
     tasks.push({
       id,
       projectId: params.projectId,
       displayKey,
-      title: existing?.title ?? `Implement ${file.path}`,
+      title: existing?.title ?? (isTestFile ? `Author TDD Spec ${file.path}` : `Implement ${file.path}`),
       description: file.purpose,
       status: existing?.status ?? 'todo',
       priority: existing?.priority ?? priority,
-      assigneeRole: existing?.assigneeRole ?? 'engineer',
-      phase: 'coding',
+      assigneeRole: existing?.assigneeRole ?? (isTestFile ? 'qa_engineer' : 'engineer'),
+      phase: isTestFile ? 'tdd_specs' : 'coding',
       linkedFilePaths: [file.path],
       dependsOnTaskIds: file.dependencies
         .map((dep) => fileToTaskId.get(dep))

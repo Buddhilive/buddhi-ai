@@ -148,12 +148,12 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
     label: 'Engineer',
     shortLabel: 'ENG',
     description:
-      'Implements each Blueprint file in topological order, performs depth-1 AST inspections, repairs immediate tree-sitter syntax errors, and resolves QA-rejected tasks.',
-    stage: 'Phase 3 — Per-File Implementation & QA Fix Cycles',
+      'Implements each Blueprint file in topological order using SOLID/SRP + TDD (Green-Refactor against QA specs), repairs AST syntax errors, and resolves QA-rejected tasks.',
+    stage: 'Phase 3 — SOLID + TDD Per-File Implementation & Fix Cycles',
     handoffs: [
-      'Architect & PM (Receives Blueprint DAG & Kanban tasks)',
-      'AST Indexer (Immediate syntax verification)',
-      'QA Engineer (Hands off implemented files for verification)',
+      'QA Engineer (Receives failing TDD test specs before coding)',
+      'AST Indexer & Vitest Runner (Immediate syntax + TDD green verification)',
+      'QA Engineer (Hands off green implementation for full verification)',
     ],
     defaultModelId: FACTORY_DEFAULT_MODEL_ID,
     maxContextTokens: FACTORY_MAX_CONTEXT_WINDOW,
@@ -162,11 +162,12 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
     prompts: [
       {
         id: 'sop:engineer_coding',
-        title: 'Per-File Implementation SOP',
+        title: 'SOLID + TDD Per-File Implementation SOP',
         phase: 'coding',
-        description: 'Generates complete source files in topological order with optional depth-1 AST inspection and on-demand load_skill.',
+        description: 'Generates complete SOLID/SRP source files that turn QA-written TDD specs green.',
         prompt: [
-          'ROLE: Software Engineer (Software Factory Phase 3 — Per-File Implementation).',
+          'ROLE: Software Engineer (Software Factory Phase 3 — SOLID + TDD Per-File Implementation).',
+          'Follow SOLID principles (especially Single-Responsibility Principle & Dependency Inversion) and implement clean, typed Next.js 16 code that passes the QA-authored TDD test spec without weakening tests.',
           'If you need full instructions for an indexed skill before coding, you may emit: {"action":"load_skill","skillIds":["skill:..."]} (max 2 hops).',
           'If you MUST inspect an implementation detail of an already-written dependency before coding, you may emit ONE JSON object: {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}}.',
           'Otherwise output ONLY the complete file inside a single fenced code block (```<lang> ... ```). Do not emit prose.',
@@ -207,11 +208,11 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
     label: 'QA Engineer',
     shortLabel: 'QA',
     description:
-      'Executes browser WebContainer verification (tsc, Vitest, runtime checks), digests failure logs, and produces root-cause patches or rejection reviews.',
-    stage: 'Phase 4 — Verification, Testing & Root-Cause QA',
+      'Authors failing Vitest + React Testing Library TDD specs before coding, then executes browser WebContainer verification (tsc, Vitest, iframe runtime verifier) and root-cause QA.',
+    stage: 'Phase 2.8 & 4 — TDD Test Specs & Full Verification',
     handoffs: [
-      'Engineer (Receives implemented files; sends back QA review on failure)',
-      'WebContainer / Compute Router (Runs tsc, Vitest & runtime checks)',
+      'Architect & PM (Receives Blueprint DAG & PRD acceptance criteria)',
+      'Engineer (Hands off failing TDD specs; loops on QA rejections up to 3 cycles)',
       'Business Analyst (Hands off verified build for README.md)',
     ],
     defaultModelId: FACTORY_DEFAULT_MODEL_ID,
@@ -220,18 +221,30 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
     capabilityTokenBudget: 1200,
     prompts: [
       {
+        id: 'sop:qa_tdd_specs',
+        title: 'TDD Test Specification Authoring SOP (Red Phase)',
+        phase: 'tdd_specs',
+        description: 'Writes deterministic failing Vitest + React Testing Library specs from the SOLID blueprint before coding begins.',
+        prompt: [
+          'ROLE: QA Engineer (Software Factory Phase 2.8 — TDD Test Specification Authoring).',
+          'Write a concise, deterministic Vitest + React Testing Library test file verifying the target module exports, SOLID boundaries, and PRD acceptance criteria BEFORE implementation begins.',
+          'Keep tests strictly unit/component-focused with zero external network calls or real timers so they run cleanly in browser WebContainer Vitest.',
+          'Output ONLY the complete test file inside a single fenced code block (```typescript ... ``` or ```tsx ... ```). Do not emit prose.',
+        ].join('\n'),
+      },
+      {
         id: 'sop:qa_debugger',
         title: 'Verification & Root-Cause QA Debugger SOP',
         phase: 'verification',
-        description: `Diagnoses pruned build/test failure digests and emits surgical fixes (up to ${FACTORY_MAX_QA_RETRIES} attempts).`,
+        description: `Diagnoses pruned build/test failure digests and emits surgical SOLID fixes (up to ${FACTORY_MAX_QA_RETRIES} attempts).`,
         prompt: [
           `ROLE: QA Engineer (Software Factory Phase 4 — Verification Fix Attempt 1..${FACTORY_MAX_QA_RETRIES}).`,
+          'Preserve SOLID/SRP boundaries and never delete or weaken TDD test assertions; fix the underlying root cause.',
           'Return ONLY valid JSON choosing one action:',
           '1. {"action":"patch_file","path":"...","search":"unique existing block","replace":"fixed block","bugLesson":"short lesson"}',
           '2. {"action":"write_file","path":"...","language":"...","content":"full fixed file","bugLesson":"short lesson"}',
           '3. {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} (at most once per attempt)',
           '4. {"action":"load_skill","skillIds":["skill:..."]} (on-demand skill playbook lookup)',
-          'Fix the root cause; never delete or weaken tests.',
         ].join('\n'),
       },
     ],

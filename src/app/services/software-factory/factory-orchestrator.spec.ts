@@ -451,8 +451,8 @@ describe('FactoryOrchestratorService state machine', () => {
     expect(store.episodicNotes.some((n) => n.kind === 'decision')).toBe(true);
     expect(store.episodicNotes.some((n) => n.kind === 'constraint')).toBe(true);
 
-    // Approve plan -> Phases 3, 4, 5
-    const completed = await orchestrator.approvePlan(project.id);
+    // Approve plan -> Phases 3, 4, 5 (non-TDD baseline)
+    const completed = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
     expect(completed.status).toBe('completed');
     expect(completed.currentPhase).toBe('completed');
 
@@ -504,7 +504,7 @@ describe('FactoryOrchestratorService state machine', () => {
     });
 
     await orchestrator.startProject(project.id);
-    const done = await orchestrator.approvePlan(project.id);
+    const done = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
 
     expect(done.status).toBe('completed');
     expect(harness.executeRlmQuery).toHaveBeenCalledTimes(1);
@@ -548,7 +548,7 @@ describe('FactoryOrchestratorService state machine', () => {
     });
 
     await orchestrator.startProject(project.id);
-    const paused = await orchestrator.approvePlan(project.id);
+    const paused = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
     expect(paused.status).toBe('paused');
     expect(paused.currentPhase).toBe('coding');
     expect(store.files.has('proj-1:src/math.ts')).toBe(true);
@@ -618,7 +618,7 @@ describe('FactoryOrchestratorService state machine', () => {
     });
 
     await orchestrator.startProject(project.id);
-    const done = await orchestrator.approvePlan(project.id);
+    const done = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
     expect(done.status).toBe('completed');
     expect(verifyCount).toBe(2);
     expect(store.files.get('proj-1:src/math.ts')?.content).toContain('return a + b;');
@@ -680,7 +680,7 @@ describe('FactoryOrchestratorService state machine', () => {
     });
 
     await orchestrator.startProject(project.id);
-    const paused = await orchestrator.approvePlan(project.id);
+    const paused = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
     expect(paused.status).toBe('paused');
     expect(paused.currentPhase).toBe('verification');
     // 1 initial check + 3 post-repair checks = 4 verify invocations
@@ -717,11 +717,51 @@ describe('FactoryOrchestratorService state machine', () => {
     });
 
     await orchestrator.startProject(project.id);
-    const done = await orchestrator.approvePlan(project.id);
+    const done = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
     expect(done.status).toBe('completed');
     expect(orchestrator.qaReport()?.status).toBe('ast_only');
     expect(store.files.get('proj-1:src/math.ts')?.astStatus).toBe('valid');
     expect(store.files.get('proj-1:src/math.ts')?.verified).toBe(false);
+  });
+
+  it('runs QA-in-the-loop TDD (Plan Gate -> tdd_specs -> coding -> verification -> completed)', async () => {
+    const project = makeProject();
+    const { orchestrator, store } = setupOrchestrator({
+      project,
+      responses: [
+        PRD_JSON,
+        BLUEPRINT_JSON,
+        // Phase 2.8: QA writes failing TDD specs first
+        '```ts\nimport { describe, expect, it } from "vitest";\nimport { add } from "./math";\ndescribe("add", () => { it("adds", () => { expect(add(2, 3)).toBe(5); }); });\n```',
+        '```ts\nimport { describe, expect, it } from "vitest";\nimport { demo } from "./index";\ndescribe("demo", () => { it("is 5", () => { expect(demo).toBe(5); }); });\n```',
+        // Phase 3: Engineer implements modules to pass QA specs
+        '```ts\nexport function add(a: number, b: number): number { return a + b; }\n```',
+        '```ts\nimport { add } from "./math";\nexport const demo = add(2, 3);\n```',
+        // Phase 5: Docs
+        '# Math Lib (TDD Verified)\n',
+      ],
+      verifyFn: async () => ({
+        tier: 'webcontainer',
+        status: 'verified',
+        verified: true,
+        exitCode: 0,
+        stdout: '2 passed',
+        stderr: '',
+        durationMs: 40,
+        syntaxErrorFiles: [],
+      }),
+    });
+
+    const waiting = await orchestrator.startProject(project.id);
+    expect(waiting.currentPhase).toBe('plan_gate');
+
+    const completed = await orchestrator.approvePlan(project.id);
+    expect(completed.status).toBe('completed');
+    expect(completed.currentPhase).toBe('completed');
+    expect(store.files.has('proj-1:src/math.test.ts')).toBe(true);
+    expect(store.files.has('proj-1:src/index.test.ts')).toBe(true);
+    expect(store.metrics.some((m) => m.phase === 'tdd_specs' && m.role === 'qa_engineer')).toBe(true);
+    expect(store.metrics.every((m) => m.inputTokens <= 5600)).toBe(true);
   });
 
   it('supports Plan Gate revisePlan() re-running Architect with feedback', async () => {

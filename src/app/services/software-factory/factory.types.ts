@@ -14,6 +14,7 @@ export type FactoryPhase =
   | 'requirements'
   | 'architecture'
   | 'plan_gate'
+  | 'tdd_specs'
   | 'coding'
   | 'verification'
   | 'documentation'
@@ -104,6 +105,7 @@ export type FactoryMessageIntent =
   | 'prd_revision'
   | 'architecture_plan'
   | 'task_breakdown'
+  | 'tdd_specs'
   | 'code_update'
   | 'qa_report'
   | 'checkpoint';
@@ -227,6 +229,7 @@ export const FACTORY_PHASE_LABELS: Readonly<Record<FactoryPhase, string>> = {
   requirements: 'Requirements (PRD)',
   architecture: 'Architecture Blueprint',
   plan_gate: 'Plan Review Gate',
+  tdd_specs: 'TDD Test Specs',
   coding: 'Coding',
   verification: 'Verification & QA',
   documentation: 'Documentation',
@@ -397,6 +400,8 @@ export interface FactoryOrchestratorCheckpointState {
   readonly prd?: FactoryPrdArtifact;
   readonly blueprint?: FactoryBlueprintDag;
   readonly requirementFolder?: string;
+  readonly nextTestIndex?: number;
+  readonly tddSpecsGenerated?: boolean;
   readonly nextFileIndex: number;
   readonly qaAttempts: number;
   readonly qaReport?: FactoryQaReportArtifact;
@@ -447,6 +452,8 @@ export interface FactoryOrchestratorRunOptions {
   readonly autoApprovePlanGate?: boolean;
   /** Toggle guarded Depth-1 RLM inspection (true for FULL, false for V3 ablation arm). Defaults to true. */
   readonly rlmEnabled?: boolean;
+  /** Toggle QA-in-the-loop TDD spec generation & per-module Red-Green-Refactor retries. Defaults to true. */
+  readonly tddEnabled?: boolean;
   /** Optional per-turn inference timeout in ms to detect WebGPU hangs. */
   readonly turnTimeoutMs?: number;
   /** Max WebGPU/worker crash auto-recovery attempts per run. Defaults to 2. */

@@ -412,11 +412,52 @@ describe('domain logic', () => {
       verify_check: 'npx tsc --noEmit && npx vitest run',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['tdd_specs', 'coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-tdd-rtl',
+    kind: 'skill',
+    name: 'nextjs-tdd-rtl',
+    description: 'Test-Driven Development (Red-Green-Refactor) for Next.js 16 with Vitest + React Testing Library.',
+    tags: ['nextjs', 'tdd', 'vitest', 'rtl', 'testing'],
+    payload: {
+      playbook: [
+        '1. Red phase (QA): Write focused Vitest + React Testing Library specs before implementation covering exported functions, route handlers, and client UI behavior.',
+        '2. Green phase (Engineer): Implement minimal, SOLID/SRP-compliant code to pass the failing spec without modifying or weakening assertions.',
+        '3. Refactor phase: Keep modules cohesive and dependencies injected so tests remain deterministic with zero network or timer flakiness.',
+      ].join('\n'),
+      starter_snippet: `import { describe, expect, it } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { ExampleCard } from './ExampleCard';
+
+describe('ExampleCard', () => {
+  it('renders the provided title', () => {
+    render(<ExampleCard title="Tasks" />);
+    expect(screen.getByText('Tasks')).toBeInTheDocument();
+  });
+});`,
+      verify_check: 'npx vitest run',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['tdd_specs', 'coding', 'verification'] },
     ],
   },
 
-  // ---- Scoped Rules (7) ----
+  // ---- Scoped Rules (8) ----
+  {
+    id: 'rule:solid-srp-clean-code',
+    kind: 'rule',
+    name: 'solid-srp-clean-code',
+    description: 'Enforce SOLID principles (SRP, Open/Closed, Dependency Inversion) across architecture, coding, and QA fixes.',
+    tags: ['solid', 'srp', 'architecture', 'coding', 'rule'],
+    payload: {
+      rule: 'Each module must have a single clear responsibility, small focused exports, and explicit typed dependencies so it is independently testable with Vitest + RTL within an 8,000-token context window.',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'tdd_specs', 'coding', 'verification'] },
+    ],
+  },
   {
     id: 'rule:ts-strict-types',
     kind: 'rule',
@@ -509,6 +550,7 @@ export const FACTORY_BUILTIN_CAPABILITY_EDGES: readonly FactoryCapabilitySeedEdg
   { sourceId: 'skill:nextjs-tailwind-ui', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.9 },
   { sourceId: 'skill:nextjs-pglite-data', targetId: 'skill:nextjs-route-handlers', relation: 'DEPENDS_ON', weight: 0.9 },
   { sourceId: 'skill:nextjs-testing-verify', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.9 },
+  { sourceId: 'skill:nextjs-tdd-rtl', targetId: 'skill:nextjs-testing-verify', relation: 'DEPENDS_ON', weight: 1.0 },
 
   // Skill -> Tool REQUIRES edges
   { sourceId: 'skill:nextjs-app-router', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
@@ -518,6 +560,8 @@ export const FACTORY_BUILTIN_CAPABILITY_EDGES: readonly FactoryCapabilitySeedEdg
   { sourceId: 'skill:nextjs-tailwind-ui', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
   { sourceId: 'skill:nextjs-pglite-data', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
   { sourceId: 'skill:nextjs-testing-verify', targetId: 'tool:run_sandbox_cmd', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-tdd-rtl', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-tdd-rtl', targetId: 'tool:run_sandbox_cmd', relation: 'REQUIRES', weight: 1.0 },
 
   // Rule -> Skill / Tool APPLIES_TO edges
   { sourceId: 'rule:ts-strict-types', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
@@ -531,6 +575,10 @@ export const FACTORY_BUILTIN_CAPABILITY_EDGES: readonly FactoryCapabilitySeedEdg
   { sourceId: 'rule:qa-root-cause-fix', targetId: 'tool:run_sandbox_cmd', relation: 'APPLIES_TO', weight: 0.95 },
   { sourceId: 'rule:prd-json-only', targetId: 'skill:prd-contract-writer', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:dag-acyclic-order', targetId: 'skill:blueprint-dag-architect', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:solid-srp-clean-code', targetId: 'skill:blueprint-dag-architect', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:solid-srp-clean-code', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:solid-srp-clean-code', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:solid-srp-clean-code', targetId: 'skill:nextjs-tdd-rtl', relation: 'APPLIES_TO', weight: 0.95 },
 ];
 
 /**
@@ -556,6 +604,7 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-app-router',
     'skill:nextjs-route-handlers',
     'skill:nextjs-pglite-data',
+    'rule:solid-srp-clean-code',
     'rule:dag-acyclic-order',
     'rule:nextjs-webpack-wasm-compat',
   ],
@@ -571,6 +620,8 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-tailwind-ui',
     'skill:nextjs-pglite-data',
     'skill:nextjs-testing-verify',
+    'skill:nextjs-tdd-rtl',
+    'rule:solid-srp-clean-code',
     'rule:ts-strict-types',
     'rule:nextjs-webpack-wasm-compat',
     'rule:minimal-diff-patch',
@@ -582,10 +633,12 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'tool:write_file',
     'tool:inspect_ast',
     'skill:nextjs-testing-verify',
+    'skill:nextjs-tdd-rtl',
     'skill:nextjs-app-router',
     'skill:nextjs-rsc-vs-client',
     'skill:nextjs-route-handlers',
     'skill:nextjs-pglite-data',
+    'rule:solid-srp-clean-code',
     'rule:qa-root-cause-fix',
     'rule:minimal-diff-patch',
     'rule:ts-strict-types',

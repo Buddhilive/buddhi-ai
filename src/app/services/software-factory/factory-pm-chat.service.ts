@@ -14,6 +14,7 @@ import { FactoryHarnessService } from './factory-harness.service';
 import { FACTORY_LLM_ADAPTER, FactoryOrchestratorService } from './factory-orchestrator.service';
 import { FactoryPersistenceService } from './factory-persistence.service';
 import {
+  assertStrictContextBudget,
   buildBaChatPackItems,
   buildChatCompactionPackItems,
   buildDeterministicChatSummary,
@@ -105,28 +106,14 @@ export class FactoryPmChatService {
   private readonly openAlex = inject(OpenAlexSearchService, { optional: true });
 
   readonly isResponding = signal<boolean>(false);
+  readonly respondingRole = signal<'business_analyst' | 'product_manager' | null>(null);
   readonly activeToolStatus = signal<string | null>(null);
   readonly lastError = signal<string | null>(null);
   readonly kbEnabled = signal<boolean>(true);
   readonly openAlexEnabled = signal<boolean>(true);
 
   async loadMessages(project: FactoryProject): Promise<readonly FactoryMessageRecord[]> {
-    const existing = await this.persistence.listMessages(project.id);
-    if (existing.length > 0) {
-      return existing;
-    }
-    const seedMsg: FactoryMessageRecord = {
-      id: `msg:${project.id}:brief`,
-      projectId: project.id,
-      channel: 'business_analyst',
-      sender: 'customer',
-      intent: 'brief',
-      content: project.brief,
-      linkedTaskIds: [],
-      createdAt: project.createdAt,
-    };
-    await this.persistence.appendMessage(seedMsg);
-    return [seedMsg];
+    return this.persistence.listMessages(project.id);
   }
 
   /**
@@ -138,7 +125,7 @@ export class FactoryPmChatService {
     readonly prd: FactoryPrdArtifact | null;
     readonly blueprint: FactoryBlueprintDag | null;
   }): Promise<PmChatSendResult | null> {
-    if (this.orchestrator.isRunning() || this.isResponding()) {
+    if (this.orchestrator.isRunning() || this.isResponding() || !params.project.brief.trim()) {
       return null;
     }
     const existing = await this.loadMessages(params.project);
@@ -149,7 +136,19 @@ export class FactoryPmChatService {
       return null;
     }
 
-    const briefMsg = existing[0];
+    const briefMsg: FactoryMessageRecord = existing[0] ?? {
+      id: `msg:${params.project.id}:brief`,
+      projectId: params.project.id,
+      channel: 'business_analyst',
+      sender: 'customer',
+      intent: 'brief',
+      content: params.project.brief,
+      linkedTaskIds: [],
+      createdAt: params.project.createdAt,
+    };
+    if (existing.length === 0) {
+      await this.persistence.appendMessage(briefMsg);
+    }
     return this.runBaResponseTurn({
       project: params.project,
       customerMessage: briefMsg,
@@ -176,12 +175,28 @@ export class FactoryPmChatService {
     const agent = params.targetAgent ?? 'business_analyst';
     this.lastError.set(null);
     const now = params.createdAt ?? Date.now();
+
+    // Auto-capture the user's first chat message as project.brief when initialized without one
+    let activeProject = params.project;
+    if (!activeProject.brief.trim()) {
+      activeProject = {
+        ...activeProject,
+        brief: trimmed,
+        updatedAt: now,
+      };
+      await this.persistence.upsertProject(activeProject);
+    }
+
     const customerMessage: FactoryMessageRecord = {
       id: params.customerMessageId ?? makeFactoryMsgId('msg-cust'),
-      projectId: params.project.id,
+      projectId: activeProject.id,
       channel: agent,
       sender: 'customer',
-      intent: agent === 'product_manager' ? 'status' : 'change_request',
+      intent: !params.project.brief.trim()
+        ? 'brief'
+        : agent === 'product_manager'
+          ? 'status'
+          : 'change_request',
       content: trimmed,
       linkedTaskIds: [],
       createdAt: now,
@@ -192,7 +207,7 @@ export class FactoryPmChatService {
     if (this.orchestrator.isRunning()) {
       const deferredMsg: FactoryMessageRecord = {
         id: makeFactoryMsgId(agent === 'product_manager' ? 'msg-pm' : 'msg-ba'),
-        projectId: params.project.id,
+        projectId: activeProject.id,
         channel: agent,
         sender: agent,
         intent: 'status',
@@ -215,7 +230,7 @@ export class FactoryPmChatService {
 
     if (agent === 'product_manager') {
       return this.runPmResponseTurn({
-        project: params.project,
+        project: activeProject,
         customerMessage,
         promptText: trimmed,
         prd: params.prd,
@@ -224,7 +239,7 @@ export class FactoryPmChatService {
     }
 
     return this.runBaResponseTurn({
-      project: params.project,
+      project: activeProject,
       customerMessage,
       promptText: trimmed,
       prd: params.prd,
@@ -256,6 +271,7 @@ export class FactoryPmChatService {
     readonly blueprint: FactoryBlueprintDag | null;
   }): Promise<PmChatSendResult> {
     this.isResponding.set(true);
+    this.respondingRole.set('product_manager');
     this.activeToolStatus.set(null);
     try {
       const [tasks, recentMessages, episodicHits, capRes] = await Promise.all([
@@ -307,6 +323,7 @@ export class FactoryPmChatService {
           capabilitiesText: capRes ? formatCapabilitiesForPrompt(capRes.nodes) : '',
         }),
       });
+      assertStrictContextBudget(packResult, 'pm_chat/product_manager');
 
       const rawReply = await this.completeBaTurn(params.project.modelId, packResult.prompt);
       const parsed = parsePmChatResponse(rawReply);
@@ -407,6 +424,7 @@ export class FactoryPmChatService {
     } finally {
       this.activeToolStatus.set(null);
       this.isResponding.set(false);
+      this.respondingRole.set(null);
     }
   }
 
@@ -418,6 +436,7 @@ export class FactoryPmChatService {
     readonly blueprint: FactoryBlueprintDag | null;
   }): Promise<PmChatSendResult> {
     this.isResponding.set(true);
+    this.respondingRole.set('business_analyst');
     this.activeToolStatus.set(null);
     const turnStartedMs = Date.now();
     const trace = this.traceStore.startTrace({
@@ -512,6 +531,7 @@ export class FactoryPmChatService {
           allowResearchTools: kbOn || openAlexOn,
         }),
       });
+      assertStrictContextBudget(firstPack, 'ba_chat/business_analyst');
       this.traceStore.appendSpan(params.project.id, trace.id, {
         id: makeFactoryTraceId('span-pack'),
         kind: 'context_pack',
@@ -602,6 +622,7 @@ export class FactoryPmChatService {
             allowResearchTools: false,
           }),
         });
+        assertStrictContextBudget(secondPack, 'ba_chat_synthesis/business_analyst');
         const llm2StartMs = Date.now();
         const llm2SpanId = makeFactoryTraceId('span-llm2');
         this.traceStore.appendSpan(params.project.id, trace.id, {
@@ -800,6 +821,7 @@ export class FactoryPmChatService {
     } finally {
       this.activeToolStatus.set(null);
       this.isResponding.set(false);
+      this.respondingRole.set(null);
     }
   }
 
