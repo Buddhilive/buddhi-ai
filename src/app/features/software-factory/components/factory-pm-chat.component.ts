@@ -156,6 +156,7 @@ import {
   type FactoryRole,
 } from '../../../services/software-factory/factory.types';
 import { formatFactoryDuration } from '../../../services/software-factory/factory-trace.utils';
+import { resolveFactoryMessageChannel } from '../../../services/software-factory/factory-pm-chat.service';
 
 export interface FactoryPrdApprovalEvent {
   readonly message: FactoryMessageRecord;
@@ -163,10 +164,16 @@ export interface FactoryPrdApprovalEvent {
   readonly requirementFolder?: string;
 }
 
-const QUICK_PROMPTS = [
+const BA_QUICK_PROMPTS = [
   'Draft a PRD for this project',
   'Search Knowledge Base and refine requirements',
   'Add a dark mode toggle to the header',
+] as const;
+
+const PM_QUICK_PROMPTS = [
+  'What is the current project status?',
+  'Which tasks are still pending or blocked?',
+  'Add unit tests for the main data logic',
 ] as const;
 
 @Component({
@@ -288,6 +295,50 @@ const QUICK_PROMPTS = [
       </div>
 
       <div class="flex shrink-0 items-center gap-1.5">
+        <!-- Direct BA / PM Chat Channel Switcher -->
+        <div
+          class="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-[10px] font-medium"
+          role="group"
+          aria-label="Select chat agent thread"
+        >
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-sm px-2 py-0.5 transition-colors"
+            [class]="
+              activeAgent() === 'business_analyst'
+                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                : 'text-muted-foreground hover:text-foreground'
+            "
+            [attr.aria-pressed]="activeAgent() === 'business_analyst'"
+            (click)="activeAgentChange.emit('business_analyst')"
+          >
+            <span>BA</span>
+            @if (baMessageCount() > 0) {
+              <span class="rounded-full bg-current/10 px-1 text-[9px] tabular-nums">
+                {{ baMessageCount() }}
+              </span>
+            }
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-sm px-2 py-0.5 transition-colors"
+            [class]="
+              activeAgent() === 'product_manager'
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                : 'text-muted-foreground hover:text-foreground'
+            "
+            [attr.aria-pressed]="activeAgent() === 'product_manager'"
+            (click)="activeAgentChange.emit('product_manager')"
+          >
+            <span>PM</span>
+            @if (pmMessageCount() > 0) {
+              <span class="rounded-full bg-current/10 px-1 text-[9px] tabular-nums">
+                {{ pmMessageCount() }}
+              </span>
+            }
+          </button>
+        </div>
+
         @if (pendingTaskCount() > 0 && !isBuildRunning()) {
           <button
             lkButton
@@ -314,17 +365,25 @@ const QUICK_PROMPTS = [
       </div>
     </div>
 
-    <!-- Conversation Viewport (mirrors Main Chat UI) -->
+    <!-- Conversation Viewport (mirrors Main Chat UI, isolated per BA / PM channel) -->
     <lk-conversation class="flex-1">
       <lk-conversation-content class="mx-auto w-full max-w-3xl gap-5 px-3 py-4">
-        @if (messages().length === 0) {
+        @if (visibleMessages().length === 0) {
           <lk-conversation-empty-state
             class="min-h-60 py-6"
-            title="Start building with the Factory team"
-            description="Describe requirements to the Business Analyst to research KB/OpenAlex, draft a PRD, and trigger the Architect, PM, Engineer, and QA pipeline."
+            [title]="
+              activeAgent() === 'product_manager'
+                ? 'Direct thread with the Project Manager'
+                : 'Start building with the Business Analyst'
+            "
+            [description]="
+              activeAgent() === 'product_manager'
+                ? 'Ask about task status, blocked Kanban cards, or queue quick changes without interrupting your BA PRD thread.'
+                : 'Describe requirements to the Business Analyst to research KB/OpenAlex, draft a PRD, and trigger the Architect, PM, Engineer, and QA pipeline.'
+            "
           />
         } @else {
-          @for (msg of messages(); track msg.id; let idx = $index) {
+          @for (msg of visibleMessages(); track msg.id; let idx = $index) {
             @if (msg.intent === 'checkpoint') {
               <!-- Phase Checkpoint Divider -->
               <lk-checkpoint [restored]="false" class="my-1">
@@ -837,7 +896,7 @@ const QUICK_PROMPTS = [
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-2">
         <!-- Quick Starter Prompt Suggestions -->
         <lk-suggestions>
-          @for (chip of quickPrompts; track chip) {
+          @for (chip of activeQuickPrompts(); track chip) {
             <button
               lkSuggestion
               [suggestion]="chip"
@@ -862,46 +921,61 @@ const QUICK_PROMPTS = [
           <lk-prompt-input-body>
             <textarea
               lkPromptInputTextarea
-              aria-label="Message Software Factory agents"
-              placeholder="Describe requirements, ask BA to research KB/OpenAlex, or request a change…"
+              [attr.aria-label]="
+                activeAgent() === 'business_analyst'
+                  ? 'Message Business Analyst'
+                  : 'Message Project Manager'
+              "
+              [placeholder]="
+                activeAgent() === 'business_analyst'
+                  ? 'Describe requirements, ask BA to research KB/OpenAlex, or request a change…'
+                  : 'Ask PM about task status, progress, or request a Kanban update…'
+              "
             ></textarea>
           </lk-prompt-input-body>
 
           <lk-prompt-input-footer>
             <lk-prompt-input-tools>
-              <lk-tooltip>
-                <span lkTooltipTrigger class="inline-flex">
-                  <button
-                    lkPromptInputButton
-                    size="icon-sm"
-                    [pressed]="kbEnabled()"
-                    aria-label="Toggle Knowledge Base RAG search for Business Analyst"
-                    (click)="kbEnabledChange.emit(!kbEnabled())"
-                  >
-                    <lk-icon [icon]="KbIcon" size="xs" class="size-3.5" />
-                  </button>
-                </span>
-                <lk-tooltip-content>
-                  Knowledge Base RAG ({{ kbEnabled() ? 'On' : 'Off' }})
-                </lk-tooltip-content>
-              </lk-tooltip>
+              @if (activeAgent() === 'business_analyst') {
+                <lk-tooltip>
+                  <span lkTooltipTrigger class="inline-flex">
+                    <button
+                      lkPromptInputButton
+                      size="icon-sm"
+                      [pressed]="kbEnabled()"
+                      aria-label="Toggle Knowledge Base RAG search for Business Analyst"
+                      (click)="kbEnabledChange.emit(!kbEnabled())"
+                    >
+                      <lk-icon [icon]="KbIcon" size="xs" class="size-3.5" />
+                    </button>
+                  </span>
+                  <lk-tooltip-content>
+                    Knowledge Base RAG ({{ kbEnabled() ? 'On' : 'Off' }})
+                  </lk-tooltip-content>
+                </lk-tooltip>
 
-              <lk-tooltip>
-                <span lkTooltipTrigger class="inline-flex">
-                  <button
-                    lkPromptInputButton
-                    size="icon-sm"
-                    [pressed]="openAlexEnabled()"
-                    aria-label="Toggle OpenAlex academic search for Business Analyst"
-                    (click)="openAlexEnabledChange.emit(!openAlexEnabled())"
-                  >
-                    <lk-icon [icon]="OpenAlexIcon" size="xs" class="size-3.5" />
-                  </button>
+                <lk-tooltip>
+                  <span lkTooltipTrigger class="inline-flex">
+                    <button
+                      lkPromptInputButton
+                      size="icon-sm"
+                      [pressed]="openAlexEnabled()"
+                      aria-label="Toggle OpenAlex academic search for Business Analyst"
+                      (click)="openAlexEnabledChange.emit(!openAlexEnabled())"
+                    >
+                      <lk-icon [icon]="OpenAlexIcon" size="xs" class="size-3.5" />
+                    </button>
+                  </span>
+                  <lk-tooltip-content>
+                    OpenAlex Literature Search ({{ openAlexEnabled() ? 'On' : 'Off' }})
+                  </lk-tooltip-content>
+                </lk-tooltip>
+              } @else {
+                <span class="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  <lk-icon [icon]="KanbanIcon" size="xs" class="size-3" />
+                  <span>Direct to PM</span>
                 </span>
-                <lk-tooltip-content>
-                  OpenAlex Literature Search ({{ openAlexEnabled() ? 'On' : 'Off' }})
-                </lk-tooltip-content>
-              </lk-tooltip>
+              }
             </lk-prompt-input-tools>
 
             <div class="flex items-center gap-1.5">
@@ -931,6 +1005,7 @@ const QUICK_PROMPTS = [
 })
 export class FactoryPmChatComponent {
   readonly messages = input<readonly FactoryMessageRecord[]>([]);
+  readonly activeAgent = input<'business_analyst' | 'product_manager'>('business_analyst');
   readonly isResponding = input<boolean>(false);
   readonly activeToolStatus = input<string | null>(null);
   readonly isBuildRunning = input<boolean>(false);
@@ -942,6 +1017,7 @@ export class FactoryPmChatComponent {
   readonly activeRole = input<FactoryRole | null>(null);
   readonly phase = input<FactoryPhase>('idle');
 
+  readonly activeAgentChange = output<'business_analyst' | 'product_manager'>();
   readonly sendMessage = output<string>();
   readonly openBoard = output<void>();
   readonly openFile = output<string>();
@@ -973,7 +1049,19 @@ export class FactoryPmChatComponent {
   protected readonly PlayIcon = LucidePlay;
   protected readonly ShieldIcon = LucideShieldCheck;
   protected readonly SparklesIcon = LucideSparkles;
-  protected readonly quickPrompts = QUICK_PROMPTS;
+  protected readonly activeQuickPrompts = computed(() =>
+    this.activeAgent() === 'product_manager' ? PM_QUICK_PROMPTS : BA_QUICK_PROMPTS,
+  );
+  protected readonly visibleMessages = computed(() => {
+    const channel = this.activeAgent();
+    return this.messages().filter((m) => resolveFactoryMessageChannel(m) === channel);
+  });
+  protected readonly baMessageCount = computed(
+    () => this.messages().filter((m) => resolveFactoryMessageChannel(m) === 'business_analyst').length,
+  );
+  protected readonly pmMessageCount = computed(
+    () => this.messages().filter((m) => resolveFactoryMessageChannel(m) === 'product_manager').length,
+  );
 
   protected readonly copiedMessageId = signal<string | null>(null);
 
@@ -993,7 +1081,11 @@ export class FactoryPmChatComponent {
   });
 
   protected readonly liveActivityTitle = computed(() => {
-    if (this.isResponding()) return 'Business Analyst is working';
+    if (this.isResponding()) {
+      return this.activeAgent() === 'product_manager'
+        ? 'Project Manager is working'
+        : 'Business Analyst is working';
+    }
     const role = this.activeRole();
     const p = this.phase();
     if (role) return `${FACTORY_ROLE_LABELS[role]} · ${FACTORY_PHASE_LABELS[p]}`;
@@ -1001,7 +1093,11 @@ export class FactoryPmChatComponent {
   });
 
   protected readonly liveStepLabel = computed(() => {
-    if (this.isResponding()) return 'Analyzing requirements and drafting response…';
+    if (this.isResponding()) {
+      return this.activeAgent() === 'product_manager'
+        ? 'Checking Kanban task status and preparing update…'
+        : 'Analyzing requirements and drafting response…';
+    }
     const p = this.phase();
     return `Executing ${FACTORY_PHASE_LABELS[p]}…`;
   });

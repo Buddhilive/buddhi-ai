@@ -134,6 +134,7 @@ export type FactoryWorkbenchTab =
         @case ('chat') {
           <app-factory-pm-chat
             [messages]="messages()"
+            [activeAgent]="chatAgent()"
             [isResponding]="isPmResponding()"
             [activeToolStatus]="activeToolStatus()"
             [isBuildRunning]="isBusy()"
@@ -144,6 +145,7 @@ export type FactoryWorkbenchTab =
             [packResult]="packResult()"
             [activeRole]="activeRole()"
             [phase]="phase()"
+            (activeAgentChange)="chatAgentChange.emit($event)"
             (sendMessage)="sendPmMessage.emit($event)"
             (openBoard)="tabChange.emit('board')"
             (openFile)="openFileFromBoard($event)"
@@ -458,6 +460,7 @@ export class FactoryWorkbenchComponent {
   readonly tasks = input<readonly FactoryTaskRecord[]>([]);
   readonly activeTaskId = input<string | null>(null);
   readonly messages = input<readonly FactoryMessageRecord[]>([]);
+  readonly chatAgent = input<'business_analyst' | 'product_manager'>('business_analyst');
   readonly isPmResponding = input<boolean>(false);
   readonly activeToolStatus = input<string | null>(null);
   readonly kbEnabled = input<boolean>(true);
@@ -485,6 +488,7 @@ export class FactoryWorkbenchComponent {
   readonly resumeRequested = output<void>();
   readonly continueToDocsRequested = output<void>();
   readonly sendPmMessage = output<string>();
+  readonly chatAgentChange = output<'business_analyst' | 'product_manager'>();
   readonly runPendingTasks = output<void>();
   readonly stopBuild = output<void>();
   readonly approvePrd = output<FactoryPrdApprovalEvent>();
@@ -573,6 +577,7 @@ export class FactoryWorkbenchComponent {
   }
 
   protected onAskPmAboutTask(task: FactoryTaskRecord): void {
+    this.chatAgentChange.emit('product_manager');
     this.chatPrefill.set(`Regarding ${task.displayKey} (${task.title}): `);
     this.tabChange.emit('chat');
   }

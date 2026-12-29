@@ -183,6 +183,7 @@ describe('Software Factory Revamp (PM Chat, Kanban, Side-Panel Plan Gate & Next.
         createdAt: 1000,
       },
     ];
+    fixture.componentRef.setInput('activeAgent', 'product_manager');
     fixture.componentRef.setInput('messages', messages);
     fixture.detectChanges();
 

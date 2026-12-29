@@ -26,6 +26,7 @@ import type {
   FactoryCapabilityPredicate,
   FactoryCapabilityRelation,
   FactoryCapabilitySource,
+  FactoryChatChannel,
   FactoryCheckpointRecord,
   FactoryComputeMode,
   FactoryDepthGateRequest,
@@ -1596,11 +1597,22 @@ function mapTaskRow(row: Record<string, unknown>): FactoryTaskRecord {
 
 function mapMessageRow(row: Record<string, unknown>): FactoryMessageRecord {
   const rawMeta = parseJsonObject(row['meta_json']);
+  const sender = String(row['sender'] ?? 'customer') as FactoryMessageSender;
+  const intent =
+    row['intent'] == null ? undefined : (String(row['intent']) as FactoryMessageIntent);
+  const rawChannel = row['channel'] == null ? '' : String(row['channel']);
+  const channel: FactoryChatChannel =
+    rawChannel === 'product_manager' || rawChannel === 'business_analyst'
+      ? rawChannel
+      : sender === 'product_manager' && intent !== 'task_breakdown'
+        ? 'product_manager'
+        : 'business_analyst';
   return {
     id: String(row['id']),
     projectId: String(row['project_id']),
-    sender: String(row['sender'] ?? 'customer') as FactoryMessageSender,
-    intent: row['intent'] == null ? undefined : (String(row['intent']) as FactoryMessageIntent),
+    channel,
+    sender,
+    intent,
     content: String(row['content'] ?? ''),
     linkedTaskIds: parseJsonStringArray(row['linked_task_ids']),
     ...(Object.keys(rawMeta).length > 0 ? { meta: rawMeta as FactoryMessageRecord['meta'] } : {}),
@@ -1727,11 +1739,14 @@ export async function handleFactoryAppendMessage(
   db: PGlite,
   message: FactoryMessageRecord,
 ): Promise<FactoryMessageRecord> {
+  const channel: FactoryChatChannel =
+    message.channel ?? (message.sender === 'product_manager' ? 'product_manager' : 'business_analyst');
   await db.query(
     `INSERT INTO factory_messages (
-      id, project_id, sender, intent, content, linked_task_ids, meta_json, created_at
-    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
+      id, project_id, channel, sender, intent, content, linked_task_ids, meta_json, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9)
     ON CONFLICT (id) DO UPDATE SET
+      channel = EXCLUDED.channel,
       content = EXCLUDED.content,
       intent = EXCLUDED.intent,
       linked_task_ids = EXCLUDED.linked_task_ids,
@@ -1739,6 +1754,7 @@ export async function handleFactoryAppendMessage(
     [
       message.id,
       message.projectId,
+      channel,
       message.sender,
       message.intent ?? null,
       message.content,
@@ -1747,15 +1763,29 @@ export async function handleFactoryAppendMessage(
       message.createdAt,
     ],
   );
-  return message;
+  return { ...message, channel };
 }
 
 export async function handleFactoryListMessages(
   db: PGlite,
   projectId: string,
   limit = 100,
+  channel?: FactoryChatChannel,
 ): Promise<readonly FactoryMessageRecord[]> {
   const safeLimit = Math.max(1, Math.min(500, Math.floor(limit || 100)));
+  if (channel) {
+    const res = await db.query<Record<string, unknown>>(
+      `SELECT * FROM (
+         SELECT * FROM factory_messages
+         WHERE project_id = $1 AND channel = $2
+         ORDER BY created_at DESC
+         LIMIT $3
+       ) sub
+       ORDER BY created_at ASC`,
+      [projectId, channel, safeLimit],
+    );
+    return res.rows.map(mapMessageRow);
+  }
   const res = await db.query<Record<string, unknown>>(
     `SELECT * FROM (
        SELECT * FROM factory_messages

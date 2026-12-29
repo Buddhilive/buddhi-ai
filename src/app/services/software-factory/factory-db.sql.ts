@@ -216,10 +216,11 @@ CREATE TABLE IF NOT EXISTS factory_benchmark_results (
 CREATE INDEX IF NOT EXISTS idx_factory_benchmark_results_run
   ON factory_benchmark_results (run_id, completed_at ASC);
 
--- 8. Customer <-> Project Manager Chat Messages
+-- 8. Customer <-> Agent Chat Messages (isolated BA & PM channels)
 CREATE TABLE IF NOT EXISTS factory_messages (
   id              TEXT PRIMARY KEY,
   project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  channel         TEXT NOT NULL DEFAULT 'business_analyst',
   sender          TEXT NOT NULL,
   intent          TEXT,
   content         TEXT NOT NULL,
@@ -229,9 +230,13 @@ CREATE TABLE IF NOT EXISTS factory_messages (
 );
 
 ALTER TABLE factory_messages ADD COLUMN IF NOT EXISTS meta_json JSONB;
+ALTER TABLE factory_messages ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'business_analyst';
 
 CREATE INDEX IF NOT EXISTS idx_factory_messages_project_created
   ON factory_messages (project_id, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_factory_messages_project_channel_created
+  ON factory_messages (project_id, channel, created_at ASC);
 
 -- 9. PM-Maintained Kanban Task Board
 CREATE TABLE IF NOT EXISTS factory_tasks (

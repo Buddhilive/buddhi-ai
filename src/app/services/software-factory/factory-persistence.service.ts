@@ -6,6 +6,7 @@ import type {
   FactoryArtifactRecord,
   FactoryBenchmarkResultRecord,
   FactoryBenchmarkRunRecord,
+  FactoryChatChannel,
   FactoryCheckpointRecord,
   FactoryFileRecord,
   FactoryMessageRecord,
@@ -369,12 +370,16 @@ export class FactoryPersistenceService {
     });
   }
 
-  async listMessages(projectId: string, limit = 100): Promise<readonly FactoryMessageRecord[]> {
+  async listMessages(
+    projectId: string,
+    limit = 100,
+    channel?: FactoryChatChannel,
+  ): Promise<readonly FactoryMessageRecord[]> {
     if (!this.isBrowser) return [];
     return this.harness.executeWorkerRpc<readonly FactoryMessageRecord[]>({
       id: 0,
       type: 'factoryListMessages',
-      payload: { projectId, limit },
+      payload: { projectId, limit, ...(channel ? { channel } : {}) },
     });
   }
 }

@@ -4,6 +4,7 @@ import type {
   FactoryBlueprintDag,
   FactoryBlueprintFileNode,
   FactoryCapabilityHydratedNode,
+  FactoryChatChannel,
   FactoryEpisodicNote,
   FactoryFileRecord,
   FactoryLogDigestResult,
@@ -21,6 +22,9 @@ export const FACTORY_MAX_ACTIVE_INPUT_TOKENS = 5600;
 export const FACTORY_MAX_CONTEXT_WINDOW = 8192;
 export const FACTORY_MAX_RLM_DEPTH = 1;
 export const FACTORY_MAX_QA_RETRIES = 3;
+export const FACTORY_CHAT_RECENT_WINDOW = 4;
+export const FACTORY_CHAT_COMPACT_THRESHOLD = 6;
+export const FACTORY_CHAT_COMPACT_MAX_TOKENS = 2400;
 
 export type ParseResult<T> =
   | { readonly ok: true; readonly value: T }
@@ -1136,12 +1140,71 @@ export interface BaChatParsedResponse {
   readonly shouldRunPendingTasks: boolean;
 }
 
+export function buildChatCompactionPackItems(params: {
+  readonly channel: FactoryChatChannel;
+  readonly previousSummary?: string;
+  readonly messagesToCompact: readonly FactoryMessageRecord[];
+}): FactoryPackItem[] {
+  const channelLabel =
+    params.channel === 'product_manager'
+      ? 'Customer <-> Project Manager (Task Status & Kanban)'
+      : 'Customer <-> Business Analyst (Requirements & PRDs)';
+  const transcript = params.messagesToCompact
+    .map((m) => `${m.sender.toUpperCase()}: ${m.content.replace(/\s+/g, ' ').trim().slice(0, 320)}`)
+    .join('\n');
+
+  return [
+    {
+      id: 'sop:chat_compaction',
+      bucket: 'sop',
+      required: true,
+      priority: 100,
+      content: [
+        `ROLE: Conversation Compactor for ${channelLabel}.`,
+        'Merge the prior summary (if any) and the newly aged-out turns into a crisp bulleted summary (<= 8 bullets, <= 180 words).',
+        'Preserve: concrete requirements, approved/rejected decisions, task keys (T-XX), constraints, and open questions.',
+        'Drop greetings and filler. Output plain markdown bullets only — no JSON wrapper.',
+      ].join('\n'),
+    },
+    {
+      id: 'work:chat_compaction_input',
+      bucket: 'working',
+      required: true,
+      priority: 100,
+      content: [
+        params.previousSummary ? `PREVIOUS SUMMARY:\n${params.previousSummary}` : '',
+        `TURNS TO COMPACT:\n${transcript}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+    },
+  ];
+}
+
+export function buildDeterministicChatSummary(params: {
+  readonly previousSummary?: string;
+  readonly messagesToCompact: readonly FactoryMessageRecord[];
+}): string {
+  const lines: string[] = [];
+  if (params.previousSummary?.trim()) {
+    lines.push(params.previousSummary.trim());
+  }
+  for (const m of params.messagesToCompact) {
+    const clean = m.content.replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (clean) {
+      lines.push(`- ${m.sender.toUpperCase()}: ${clean}`);
+    }
+  }
+  return lines.join('\n').slice(-1200);
+}
+
 export function buildBaChatPackItems(params: {
   readonly project: FactoryProject;
   readonly prd: FactoryPrdArtifact | null;
   readonly blueprint: FactoryBlueprintDag | null;
   readonly tasks: readonly FactoryTaskRecord[];
   readonly recentMessages: readonly FactoryMessageRecord[];
+  readonly conversationSummary?: string;
   readonly customerMessage: string;
   readonly episodicText: string;
   readonly capabilitiesText: string;
@@ -1192,6 +1255,15 @@ export function buildBaChatPackItems(params: {
     });
   }
 
+  if (params.conversationSummary?.trim()) {
+    items.push({
+      id: 'comp:ba_chat_summary',
+      bucket: 'episodic',
+      priority: 85,
+      content: `COMPACTED EARLIER BA CONVERSATION:\n${params.conversationSummary.trim()}`,
+    });
+  }
+
   if (params.episodicText) {
     items.push({
       id: 'epi:ba_chat',
@@ -1220,7 +1292,7 @@ export function buildBaChatPackItems(params: {
   });
 
   const history = params.recentMessages
-    .slice(-4)
+    .slice(-FACTORY_CHAT_RECENT_WINDOW)
     .map((m) => `${m.sender.toUpperCase()}: ${m.content}`)
     .join('\n');
 
@@ -1393,6 +1465,7 @@ export function buildPmChatPackItems(params: {
   readonly blueprint: FactoryBlueprintDag | null;
   readonly tasks: readonly FactoryTaskRecord[];
   readonly recentMessages: readonly FactoryMessageRecord[];
+  readonly conversationSummary?: string;
   readonly customerMessage: string;
   readonly episodicText: string;
   readonly capabilitiesText: string;
@@ -1419,6 +1492,15 @@ export function buildPmChatPackItems(params: {
       bucket: 'capabilities',
       priority: 75,
       content: params.capabilitiesText,
+    });
+  }
+
+  if (params.conversationSummary?.trim()) {
+    items.push({
+      id: 'comp:pm_chat_summary',
+      bucket: 'episodic',
+      priority: 85,
+      content: `COMPACTED EARLIER PM CONVERSATION:\n${params.conversationSummary.trim()}`,
     });
   }
 
@@ -1449,7 +1531,7 @@ export function buildPmChatPackItems(params: {
   });
 
   const history = params.recentMessages
-    .slice(-4)
+    .slice(-FACTORY_CHAT_RECENT_WINDOW)
     .map((m) => `${m.sender.toUpperCase()}: ${m.content}`)
     .join('\n');
 

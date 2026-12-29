@@ -276,4 +276,330 @@ describe('Software Factory BA / SOLID / QA-Dev Workflow Fixes', () => {
     expect(res.runtimeCheck?.ok).toBe(false);
     expect(res.stderr).toContain('ReferenceError: foo is not defined');
   });
+
+  it('routes direct PM chat (Ask PM) to product_manager for task status & Kanban updates', async () => {
+    const savedMessages: FactoryMessageRecord[] = [];
+    const existingTasks: FactoryTaskRecord[] = [
+      {
+        id: 't1',
+        projectId: 'proj-pm',
+        displayKey: 'T-01',
+        title: 'Build Header',
+        description: 'Header component',
+        status: 'in_review',
+        priority: 'high',
+        assigneeRole: 'engineer',
+        phase: 'coding',
+        linkedFilePaths: ['src/components/Header.tsx'],
+        dependsOnTaskIds: [],
+        acceptanceCriteria: ['Renders nav'],
+        qaAttempts: 1,
+        position: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+
+    const mockPersistence = {
+      listMessages: vi.fn(async () => savedMessages),
+      appendMessage: vi.fn(async (m: FactoryMessageRecord) => {
+        savedMessages.push(m);
+        return m;
+      }),
+      listTasks: vi.fn(async () => existingTasks),
+      updateTaskStatus: vi.fn(async ({ id, status }: { id: string; status: string }) => ({
+        ...existingTasks[0],
+        id,
+        status,
+      })),
+    };
+
+    const mockHarness = {
+      searchEpisodicNotes: vi.fn(async () => []),
+      hydrateCapabilities: vi.fn(async () => ({ nodes: [] })),
+      packContext: vi.fn(async (req: { items: readonly { content: string }[] }) => ({
+        prompt: req.items.map((i) => i.content).join('\n\n'),
+        sections: [],
+        total_tokens: 180,
+        max_tokens: 5600,
+        bucket_tokens: {},
+        dropped_ids: [],
+        truncated_ids: [],
+      })),
+      upsertEpisodicNote: vi.fn(async () => undefined),
+    };
+
+    const mockLlm = {
+      ensureModelReady: vi.fn(async () => undefined),
+      complete: vi.fn(async () => ({
+        id: 'resp',
+        object: 'chat.completion',
+        created: Date.now(),
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                reply: 'T-01 is currently in review. I reopened it for updates.',
+                intent: 'status',
+                newTasks: [],
+                reopenTaskKeys: ['T-01'],
+              }),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+      })),
+      flushConversation: vi.fn(async () => undefined),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        FactoryPmChatService,
+        { provide: FactoryPersistenceService, useValue: mockPersistence },
+        { provide: FactoryHarnessService, useValue: mockHarness },
+        { provide: FactoryOrchestratorService, useValue: { isRunning: () => false, tasks: { set: vi.fn() } } },
+        { provide: FACTORY_LLM_ADAPTER, useValue: mockLlm },
+      ],
+    });
+
+    const service = TestBed.inject(FactoryPmChatService);
+    const project: FactoryProject = {
+      id: 'proj-pm',
+      title: 'Demo',
+      brief: 'Demo app',
+      preset: 'quick',
+      modelId: 'test-model',
+      computeMode: 'auto',
+      status: 'running',
+      currentPhase: 'coding',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const res = await service.sendCustomerMessage({
+      project,
+      text: 'Regarding T-01 (Build Header): what is the status?',
+      prd: null,
+      blueprint: null,
+      targetAgent: 'product_manager',
+    });
+
+    expect(res.pmMessage.sender).toBe('product_manager');
+    expect(res.pmMessage.channel).toBe('product_manager');
+    expect(res.customerMessage.channel).toBe('product_manager');
+    expect(res.pmMessage.intent).toBe('status');
+    expect(res.reopenedTasks.length).toBe(1);
+    expect(res.pmMessage.linkedTaskIds).toEqual(['T-01']);
+  });
+
+  it('isolates BA and PM chat history and auto-compacts older turns into a rolling summary', async () => {
+    const savedMessages: FactoryMessageRecord[] = [
+      {
+        id: 'ba-1',
+        projectId: 'proj-compact',
+        channel: 'business_analyst',
+        sender: 'customer',
+        content: 'BA_SECRET_REQUIREMENT: Must support offline IndexedDB sync.',
+        linkedTaskIds: [],
+        createdAt: 1,
+      },
+      {
+        id: 'pm-1',
+        projectId: 'proj-compact',
+        channel: 'product_manager',
+        sender: 'customer',
+        content: 'PM turn 1: Check T-01 priority.',
+        linkedTaskIds: [],
+        createdAt: 2,
+      },
+      {
+        id: 'pm-2',
+        projectId: 'proj-compact',
+        channel: 'product_manager',
+        sender: 'product_manager',
+        content: 'PM reply 1: T-01 is high priority.',
+        linkedTaskIds: [],
+        createdAt: 3,
+      },
+      {
+        id: 'pm-3',
+        projectId: 'proj-compact',
+        channel: 'product_manager',
+        sender: 'customer',
+        content: 'PM turn 2: Mark T-02 blocked until API ready.',
+        linkedTaskIds: [],
+        createdAt: 4,
+      },
+      {
+        id: 'pm-4',
+        projectId: 'proj-compact',
+        channel: 'product_manager',
+        sender: 'product_manager',
+        content: 'PM reply 2: Noted T-02 dependency.',
+        linkedTaskIds: [],
+        createdAt: 5,
+      },
+      {
+        id: 'pm-5',
+        projectId: 'proj-compact',
+        channel: 'product_manager',
+        sender: 'customer',
+        content: 'PM turn 3: Keep T-03 in backlog.',
+        linkedTaskIds: [],
+        createdAt: 6,
+      },
+      {
+        id: 'pm-6',
+        projectId: 'proj-compact',
+        channel: 'product_manager',
+        sender: 'product_manager',
+        content: 'PM reply 3: T-03 remains in backlog.',
+        linkedTaskIds: [],
+        createdAt: 7,
+      },
+    ];
+    const savedArtifacts: Array<{
+      id: string;
+      projectId: string;
+      kind: string;
+      version: number;
+      content: Record<string, unknown>;
+      createdAt: number;
+    }> = [];
+
+    const mockPersistence = {
+      listMessages: vi.fn(
+        async (_projectId: string, _limit?: number, channel?: 'business_analyst' | 'product_manager') =>
+          channel ? savedMessages.filter((m) => m.channel === channel) : savedMessages,
+      ),
+      appendMessage: vi.fn(async (m: FactoryMessageRecord) => {
+        savedMessages.push(m);
+        return m;
+      }),
+      listTasks: vi.fn(async () => []),
+      listArtifacts: vi.fn(async () => savedArtifacts),
+      upsertArtifact: vi.fn(async (art: (typeof savedArtifacts)[number]) => {
+        const idx = savedArtifacts.findIndex((a) => a.id === art.id);
+        if (idx >= 0) savedArtifacts[idx] = art;
+        else savedArtifacts.push(art);
+        return art;
+      }),
+    };
+
+    const packedPrompts: string[] = [];
+    const mockHarness = {
+      searchEpisodicNotes: vi.fn(async () => []),
+      hydrateCapabilities: vi.fn(async () => ({ nodes: [] })),
+      packContext: vi.fn(async (req: { items: readonly { content: string }[] }) => {
+        const prompt = req.items.map((i) => i.content).join('\n\n');
+        packedPrompts.push(prompt);
+        return {
+          prompt,
+          sections: [],
+          total_tokens: 200,
+          max_tokens: 5600,
+          bucket_tokens: {},
+          dropped_ids: [],
+          truncated_ids: [],
+        };
+      }),
+      upsertEpisodicNote: vi.fn(async () => undefined),
+    };
+
+    let llmCall = 0;
+    const mockLlm = {
+      ensureModelReady: vi.fn(async () => undefined),
+      complete: vi.fn(async () => {
+        llmCall++;
+        // Call 1: auto-compaction turn for aged-out pm-1 & pm-2
+        if (llmCall === 1) {
+          return {
+            id: 'compact-1',
+            object: 'chat.completion',
+            created: Date.now(),
+            model: 'test-model',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: '- T-01 confirmed high priority by PM.',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          };
+        }
+        // Call 2: actual PM response turn
+        return {
+          id: 'pm-resp',
+          object: 'chat.completion',
+          created: Date.now(),
+          model: 'test-model',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: JSON.stringify({
+                  reply: 'All tasks tracked.',
+                  intent: 'status',
+                  newTasks: [],
+                  reopenTaskKeys: [],
+                }),
+              },
+              finish_reason: 'stop',
+            },
+          ],
+        };
+      }),
+      flushConversation: vi.fn(async () => undefined),
+    };
+
+    TestBed.configureTestingModule({
+      providers: [
+        FactoryPmChatService,
+        { provide: FactoryPersistenceService, useValue: mockPersistence },
+        { provide: FactoryHarnessService, useValue: mockHarness },
+        { provide: FactoryOrchestratorService, useValue: { isRunning: () => false, tasks: { set: vi.fn() } } },
+        { provide: FACTORY_LLM_ADAPTER, useValue: mockLlm },
+      ],
+    });
+
+    const service = TestBed.inject(FactoryPmChatService);
+    const project: FactoryProject = {
+      id: 'proj-compact',
+      title: 'Compact Demo',
+      brief: 'Demo app',
+      preset: 'quick',
+      modelId: 'test-model',
+      computeMode: 'auto',
+      status: 'running',
+      currentPhase: 'coding',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    await service.sendCustomerMessage({
+      project,
+      text: 'Give me an update',
+      prd: null,
+      blueprint: null,
+      targetAgent: 'product_manager',
+    });
+
+    // Compaction artifact was persisted for the PM channel
+    expect(savedArtifacts.length).toBe(1);
+    expect(savedArtifacts[0].kind).toBe('chat_compaction_pm');
+    expect(savedArtifacts[0].content['summary']).toContain('T-01 confirmed high priority');
+
+    // PM prompt received the compacted summary and did NOT leak BA channel messages
+    const pmPrompt = packedPrompts[packedPrompts.length - 1];
+    expect(pmPrompt).toContain('COMPACTED EARLIER PM CONVERSATION:');
+    expect(pmPrompt).toContain('T-01 confirmed high priority');
+    expect(pmPrompt).not.toContain('BA_SECRET_REQUIREMENT');
+  });
 });

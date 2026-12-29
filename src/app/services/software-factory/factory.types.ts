@@ -31,7 +31,23 @@ export type FactoryProjectStatus =
   | 'completed'
   | 'error';
 
-export type FactoryArtifactKind = 'prd' | 'blueprint_dag' | 'qa_report' | 'readme';
+export type FactoryArtifactKind =
+  | 'prd'
+  | 'blueprint_dag'
+  | 'qa_report'
+  | 'readme'
+  | 'chat_compaction_ba'
+  | 'chat_compaction_pm';
+
+export type FactoryChatChannel = 'business_analyst' | 'product_manager';
+
+export interface FactoryChatCompactionArtifact {
+  readonly channel: FactoryChatChannel;
+  readonly summary: string;
+  readonly compactedUpToMessageId: string;
+  readonly compactedCount: number;
+  readonly updatedAt: number;
+}
 
 export type FactoryAstStatus = 'pending' | 'valid' | 'syntax_error';
 
@@ -189,6 +205,7 @@ export interface FactoryTrace {
 export interface FactoryMessageRecord {
   readonly id: string;
   readonly projectId: string;
+  readonly channel?: FactoryChatChannel;
   readonly sender: FactoryMessageSender;
   readonly intent?: FactoryMessageIntent;
   readonly content: string;
@@ -1223,7 +1240,11 @@ export type FactoryWorkerRequest =
   | {
       readonly id: number;
       readonly type: 'factoryListMessages';
-      readonly payload: { readonly projectId: string; readonly limit?: number };
+      readonly payload: {
+        readonly projectId: string;
+        readonly limit?: number;
+        readonly channel?: FactoryChatChannel;
+      };
     };
 
 export type FactoryAblationArm = 'B1' | 'B2' | 'V3' | 'FULL';

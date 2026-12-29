@@ -227,7 +227,12 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
     case 'factoryAppendMessage':
       return handleFactoryAppendMessage(db, req.payload.message);
     case 'factoryListMessages':
-      return handleFactoryListMessages(db, req.payload.projectId, req.payload.limit);
+      return handleFactoryListMessages(
+        db,
+        req.payload.projectId,
+        req.payload.limit,
+        req.payload.channel,
+      );
   }
 }
 

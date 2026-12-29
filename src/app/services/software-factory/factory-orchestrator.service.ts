@@ -2508,6 +2508,7 @@ export class FactoryOrchestratorService {
       const msg: FactoryMessageRecord = {
         id: makeId(`msg-${params.sender}`),
         projectId: params.projectId,
+        channel: 'business_analyst',
         sender: params.sender,
         intent: params.intent,
         content: params.content,

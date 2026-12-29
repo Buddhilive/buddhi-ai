@@ -15,11 +15,18 @@ import { FACTORY_LLM_ADAPTER, FactoryOrchestratorService } from './factory-orche
 import { FactoryPersistenceService } from './factory-persistence.service';
 import {
   buildBaChatPackItems,
+  buildChatCompactionPackItems,
+  buildDeterministicChatSummary,
+  buildPmChatPackItems,
+  FACTORY_CHAT_COMPACT_MAX_TOKENS,
+  FACTORY_CHAT_COMPACT_THRESHOLD,
+  FACTORY_CHAT_RECENT_WINDOW,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
   formatCapabilitiesForPrompt,
   formatEpisodicNotesForPrompt,
   parseBaChatResponse,
+  parsePmChatResponse,
 } from './factory-protocol';
 import { FactoryTraceStoreService } from './factory-trace-store.service';
 import {
@@ -28,7 +35,10 @@ import {
   toPackBudgetView,
 } from './factory-trace.utils';
 import type {
+  FactoryArtifactKind,
   FactoryBlueprintDag,
+  FactoryChatChannel,
+  FactoryChatCompactionArtifact,
   FactoryMessageRecord,
   FactoryMessageTaskSummary,
   FactoryMessageToolCall,
@@ -36,6 +46,16 @@ import type {
   FactoryProject,
   FactoryTaskRecord,
 } from './factory.types';
+
+export function resolveFactoryMessageChannel(msg: FactoryMessageRecord): FactoryChatChannel {
+  if (msg.channel === 'product_manager' || msg.channel === 'business_analyst') {
+    return msg.channel;
+  }
+  if (msg.sender === 'product_manager' && msg.intent !== 'task_breakdown') {
+    return 'product_manager';
+  }
+  return 'business_analyst';
+}
 
 export function makeFactoryMsgId(prefix: string): string {
   return `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
@@ -85,6 +105,7 @@ export class FactoryPmChatService {
     const seedMsg: FactoryMessageRecord = {
       id: `msg:${project.id}:brief`,
       projectId: project.id,
+      channel: 'business_analyst',
       sender: 'customer',
       intent: 'brief',
       content: project.brief,
@@ -130,6 +151,7 @@ export class FactoryPmChatService {
     readonly text: string;
     readonly prd: FactoryPrdArtifact | null;
     readonly blueprint: FactoryBlueprintDag | null;
+    readonly targetAgent?: 'business_analyst' | 'product_manager';
     readonly customerMessageId?: string;
     readonly createdAt?: number;
   }): Promise<PmChatSendResult> {
@@ -138,13 +160,15 @@ export class FactoryPmChatService {
       throw new Error('Message cannot be empty.');
     }
 
+    const agent = params.targetAgent ?? 'business_analyst';
     this.lastError.set(null);
     const now = params.createdAt ?? Date.now();
     const customerMessage: FactoryMessageRecord = {
       id: params.customerMessageId ?? makeFactoryMsgId('msg-cust'),
       projectId: params.project.id,
+      channel: agent,
       sender: 'customer',
-      intent: 'change_request',
+      intent: agent === 'product_manager' ? 'status' : 'change_request',
       content: trimmed,
       linkedTaskIds: [],
       createdAt: now,
@@ -154,12 +178,15 @@ export class FactoryPmChatService {
     // WebGPU contention guard: if a build turn is actively running, defer LLM inference
     if (this.orchestrator.isRunning()) {
       const deferredMsg: FactoryMessageRecord = {
-        id: makeFactoryMsgId('msg-ba'),
+        id: makeFactoryMsgId(agent === 'product_manager' ? 'msg-pm' : 'msg-ba'),
         projectId: params.project.id,
-        sender: 'business_analyst',
+        channel: agent,
+        sender: agent,
         intent: 'status',
         content:
-          'Received your message! A WebGPU build turn is currently active — pause or wait for the current phase to finish, then resend or click "Run Pending" so I can update the PRD or board.',
+          agent === 'product_manager'
+            ? 'Received your question! A WebGPU build turn is currently active — you can check live task progress on the Kanban board, or resend once the current phase finishes.'
+            : 'Received your message! A WebGPU build turn is currently active — pause or wait for the current phase to finish, then resend or click "Run Pending" so I can update the PRD or board.',
         linkedTaskIds: [],
         createdAt: Date.now(),
       };
@@ -171,6 +198,16 @@ export class FactoryPmChatService {
         reopenedTasks: [],
         queuedForBuild: true,
       };
+    }
+
+    if (agent === 'product_manager') {
+      return this.runPmResponseTurn({
+        project: params.project,
+        customerMessage,
+        promptText: trimmed,
+        prd: params.prd,
+        blueprint: params.blueprint,
+      });
     }
 
     return this.runBaResponseTurn({
@@ -198,6 +235,168 @@ export class FactoryPmChatService {
     return updated;
   }
 
+  private async runPmResponseTurn(params: {
+    readonly project: FactoryProject;
+    readonly customerMessage: FactoryMessageRecord;
+    readonly promptText: string;
+    readonly prd: FactoryPrdArtifact | null;
+    readonly blueprint: FactoryBlueprintDag | null;
+  }): Promise<PmChatSendResult> {
+    this.isResponding.set(true);
+    this.activeToolStatus.set(null);
+    try {
+      const [tasks, recentMessages, episodicHits, capRes] = await Promise.all([
+        this.persistence.listTasks(params.project.id),
+        this.persistence.listMessages(params.project.id, 40, 'product_manager'),
+        this.harness
+          .searchEpisodicNotes({
+            projectId: params.project.id,
+            query: params.promptText,
+            limit: 3,
+          })
+          .catch(() => []),
+        this.harness
+          .hydrateCapabilities({
+            query: `pm chat task status kanban ${params.promptText}`,
+            context: {
+              phase: 'requirements',
+              role: 'product_manager',
+              compute_mode: params.project.computeMode,
+              flags: ['pm_chat'],
+            },
+            tokenBudget: 700,
+          })
+          .catch(() => null),
+      ]);
+
+      const channelHistory = recentMessages.filter(
+        (m) =>
+          m.id !== params.customerMessage.id &&
+          resolveFactoryMessageChannel(m) === 'product_manager',
+      );
+      const conversationSummary = await this.maybeCompactChannelHistory({
+        project: params.project,
+        channel: 'product_manager',
+        historyMessages: channelHistory,
+      });
+
+      const packResult = await this.harness.packContext({
+        max_tokens: FACTORY_MAX_ACTIVE_INPUT_TOKENS,
+        items: buildPmChatPackItems({
+          project: params.project,
+          prd: params.prd,
+          blueprint: params.blueprint,
+          tasks,
+          recentMessages: channelHistory,
+          conversationSummary,
+          customerMessage: params.promptText,
+          episodicText: formatEpisodicNotesForPrompt(episodicHits.map((h) => h.note)),
+          capabilitiesText: capRes ? formatCapabilitiesForPrompt(capRes.nodes) : '',
+        }),
+      });
+
+      const rawReply = await this.completeBaTurn(params.project.modelId, packResult.prompt);
+      const parsed = parsePmChatResponse(rawReply);
+
+      if (parsed.customerInstruction) {
+        await this.harness
+          .upsertEpisodicNote({
+            projectId: params.project.id,
+            kind: 'customer_instruction',
+            summary: parsed.customerInstruction,
+            importance: 9.0,
+          })
+          .catch(() => undefined);
+      }
+
+      let nextTaskNum = tasks.reduce((max, t) => {
+        const m = /^T-(\d+)$/.exec(t.displayKey);
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 0);
+
+      const createdTasks: FactoryTaskRecord[] = [];
+      for (const spec of parsed.newTasks) {
+        const displayKey = `T-${String(++nextTaskNum).padStart(2, '0')}`;
+        const created: FactoryTaskRecord = {
+          id: makeFactoryMsgId(`task-${params.project.id}`),
+          projectId: params.project.id,
+          displayKey,
+          title: spec.title,
+          description: spec.description,
+          status: 'todo',
+          priority: spec.priority,
+          assigneeRole: 'engineer',
+          phase: 'coding',
+          linkedFilePaths: [spec.filePath],
+          dependsOnTaskIds: [],
+          acceptanceCriteria:
+            spec.acceptanceCriteria.length > 0
+              ? spec.acceptanceCriteria
+              : [`Implement ${spec.title} in ${spec.filePath}`],
+          qaAttempts: 0,
+          lastAgentNote: 'Created by PM from customer chat',
+          position: tasks.length + createdTasks.length,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        await this.persistence.upsertTask(created);
+        createdTasks.push(created);
+      }
+
+      const reopenedTasks: FactoryTaskRecord[] = [];
+      for (const key of parsed.reopenTaskKeys) {
+        const match = tasks.find(
+          (t) => t.displayKey.toLowerCase() === key.trim().toLowerCase(),
+        );
+        if (match) {
+          const updated = await this.persistence.updateTaskStatus({
+            id: match.id,
+            status: 'todo',
+            assigneeRole: 'engineer',
+            lastAgentNote: `Reopened by PM: ${params.promptText.slice(0, 100)}`,
+          });
+          if (updated) reopenedTasks.push(updated);
+        }
+      }
+
+      if (createdTasks.length > 0 || reopenedTasks.length > 0) {
+        const refreshed = await this.persistence.listTasks(params.project.id);
+        this.orchestrator.tasks.set(refreshed);
+      }
+
+      const linkedTaskIds = [
+        ...createdTasks.map((t) => t.displayKey),
+        ...reopenedTasks.map((t) => t.displayKey),
+      ];
+
+      const pmMessage: FactoryMessageRecord = {
+        id: makeFactoryMsgId('msg-pm'),
+        projectId: params.project.id,
+        channel: 'product_manager',
+        sender: 'product_manager',
+        intent: parsed.intent,
+        content: parsed.reply,
+        linkedTaskIds,
+        createdAt: Date.now(),
+      };
+      await this.persistence.appendMessage(pmMessage);
+
+      return {
+        customerMessage: params.customerMessage,
+        pmMessage,
+        createdTasks,
+        reopenedTasks,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError.set(msg);
+      throw err;
+    } finally {
+      this.activeToolStatus.set(null);
+      this.isResponding.set(false);
+    }
+  }
+
   private async runBaResponseTurn(params: {
     readonly project: FactoryProject;
     readonly customerMessage: FactoryMessageRecord;
@@ -221,7 +420,7 @@ export class FactoryPmChatService {
       const capStartMs = Date.now();
       const [tasks, recentMessages, episodicHits, capRes] = await Promise.all([
         this.persistence.listTasks(params.project.id),
-        this.persistence.listMessages(params.project.id, 12),
+        this.persistence.listMessages(params.project.id, 40, 'business_analyst'),
         this.harness
           .searchEpisodicNotes({
             projectId: params.project.id,
@@ -271,7 +470,16 @@ export class FactoryPmChatService {
       const openAlexOn = this.openAlexEnabled();
       const episodicText = formatEpisodicNotesForPrompt(episodicHits.map((h) => h.note));
       const capabilitiesText = capRes ? formatCapabilitiesForPrompt(capRes.nodes) : '';
-      const historyMessages = recentMessages.filter((m) => m.id !== params.customerMessage.id);
+      const historyMessages = recentMessages.filter(
+        (m) =>
+          m.id !== params.customerMessage.id &&
+          resolveFactoryMessageChannel(m) === 'business_analyst',
+      );
+      const conversationSummary = await this.maybeCompactChannelHistory({
+        project: params.project,
+        channel: 'business_analyst',
+        historyMessages,
+      });
 
       const packStartMs = Date.now();
       const firstPack = await this.harness.packContext({
@@ -282,6 +490,7 @@ export class FactoryPmChatService {
           blueprint: params.blueprint,
           tasks,
           recentMessages: historyMessages,
+          conversationSummary,
           customerMessage: params.promptText,
           episodicText,
           capabilitiesText,
@@ -370,6 +579,7 @@ export class FactoryPmChatService {
             blueprint: params.blueprint,
             tasks,
             recentMessages: historyMessages,
+            conversationSummary,
             customerMessage: params.promptText,
             episodicText,
             capabilitiesText,
@@ -526,6 +736,7 @@ export class FactoryPmChatService {
       const baMessage: FactoryMessageRecord = {
         id: makeFactoryMsgId('msg-ba'),
         projectId: params.project.id,
+        channel: 'business_analyst',
         sender: 'business_analyst',
         intent: parsed.prdDraft ? 'prd_draft' : parsed.intent,
         content: parsed.reply,
@@ -577,6 +788,102 @@ export class FactoryPmChatService {
       this.activeToolStatus.set(null);
       this.isResponding.set(false);
     }
+  }
+
+  private async maybeCompactChannelHistory(params: {
+    readonly project: FactoryProject;
+    readonly channel: FactoryChatChannel;
+    readonly historyMessages: readonly FactoryMessageRecord[];
+  }): Promise<string | undefined> {
+    const artifactKind: FactoryArtifactKind =
+      params.channel === 'product_manager' ? 'chat_compaction_pm' : 'chat_compaction_ba';
+    const artifactId = `chat-compaction:${params.project.id}:${params.channel}`;
+
+    let existing: FactoryChatCompactionArtifact | null = null;
+    if (typeof this.persistence.listArtifacts === 'function') {
+      try {
+        const artifacts = await this.persistence.listArtifacts(params.project.id);
+        const match = artifacts
+          .filter((a) => a.kind === artifactKind)
+          .sort((a, b) => b.version - a.version || b.createdAt - a.createdAt)[0];
+        if (match?.content && typeof match.content['summary'] === 'string') {
+          existing = match.content as unknown as FactoryChatCompactionArtifact;
+        }
+      } catch {
+        existing = null;
+      }
+    }
+
+    if (params.historyMessages.length < FACTORY_CHAT_COMPACT_THRESHOLD) {
+      return existing?.summary;
+    }
+
+    const olderMessages = params.historyMessages.slice(0, -FACTORY_CHAT_RECENT_WINDOW);
+    if (olderMessages.length === 0) {
+      return existing?.summary;
+    }
+
+    let newlyAgedOut = olderMessages;
+    if (existing?.compactedUpToMessageId) {
+      const idx = olderMessages.findIndex((m) => m.id === existing.compactedUpToMessageId);
+      if (idx >= 0) {
+        newlyAgedOut = olderMessages.slice(idx + 1);
+      }
+    }
+
+    if (newlyAgedOut.length < 2 && existing?.summary) {
+      return existing.summary;
+    }
+
+    this.activeToolStatus.set('Compacting older chat history…');
+    let nextSummary = '';
+    try {
+      const compactPack = await this.harness.packContext({
+        max_tokens: FACTORY_CHAT_COMPACT_MAX_TOKENS,
+        items: buildChatCompactionPackItems({
+          channel: params.channel,
+          previousSummary: existing?.summary,
+          messagesToCompact: newlyAgedOut,
+        }),
+      });
+      const rawSummary = await this.completeBaTurn(params.project.modelId, compactPack.prompt);
+      nextSummary = rawSummary.trim().slice(0, 1400);
+    } catch {
+      nextSummary = '';
+    } finally {
+      this.activeToolStatus.set(null);
+    }
+
+    if (!nextSummary) {
+      nextSummary = buildDeterministicChatSummary({
+        previousSummary: existing?.summary,
+        messagesToCompact: newlyAgedOut,
+      });
+    }
+
+    const lastCompacted = olderMessages[olderMessages.length - 1];
+    const nextArtifact: FactoryChatCompactionArtifact = {
+      channel: params.channel,
+      summary: nextSummary,
+      compactedUpToMessageId: lastCompacted.id,
+      compactedCount: (existing?.compactedCount ?? 0) + newlyAgedOut.length,
+      updatedAt: Date.now(),
+    };
+
+    if (typeof this.persistence.upsertArtifact === 'function') {
+      await this.persistence
+        .upsertArtifact({
+          id: artifactId,
+          projectId: params.project.id,
+          kind: artifactKind,
+          version: (existing?.compactedCount ?? 0) + 1,
+          content: nextArtifact as unknown as Record<string, unknown>,
+          createdAt: nextArtifact.updatedAt,
+        })
+        .catch(() => undefined);
+    }
+
+    return nextSummary;
   }
 
   private async executeResearchTool(call: {

@@ -251,6 +251,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [tasks]="effectiveTasks()"
               [activeTaskId]="isThisActiveProject() ? (orchestrator.activeTask()?.id ?? null) : null"
               [messages]="messages()"
+              [chatAgent]="activeChatAgent()"
               [isPmResponding]="pmChat.isResponding()"
               [activeToolStatus]="pmChat.activeToolStatus()"
               [kbEnabled]="pmChat.kbEnabled()"
@@ -277,6 +278,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               (resumeRequested)="resumeBuild()"
               (continueToDocsRequested)="onContinueToDocs()"
               (sendPmMessage)="onSendPmMessage($event)"
+              (chatAgentChange)="activeChatAgent.set($event)"
               (runPendingTasks)="onRunPendingTasks()"
               (stopBuild)="pauseBuild()"
               (approvePrd)="onApprovePrd($event)"
@@ -356,6 +358,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
 
   protected readonly workbenchOpen = signal<boolean>(true);
   protected readonly activeTab = signal<FactoryWorkbenchTab>('chat');
+  protected readonly activeChatAgent = signal<'business_analyst' | 'product_manager'>('business_analyst');
   protected readonly selectedRole = signal<FactoryRole>('business_analyst');
   protected readonly leaveDialogOpen = signal<boolean>(false);
 
@@ -599,14 +602,16 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     const trimmed = text.trim();
     if (!trimmed) return;
 
+    const targetAgent = this.activeChatAgent();
     // Optimistic UI update: display the customer's message immediately before LLM inference
     const customerMessageId = makeFactoryMsgId('msg-cust');
     const createdAt = Date.now();
     const optimisticMessage: FactoryMessageRecord = {
       id: customerMessageId,
       projectId: proj.id,
+      channel: targetAgent,
       sender: 'customer',
-      intent: 'change_request',
+      intent: targetAgent === 'product_manager' ? 'status' : 'change_request',
       content: trimmed,
       linkedTaskIds: [],
       createdAt,
@@ -619,6 +624,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
         text: trimmed,
         prd: this.effectivePrd(),
         blueprint: this.effectiveBlueprint(),
+        targetAgent,
         customerMessageId,
         createdAt,
       });
@@ -626,12 +632,14 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
       if (res.prdDraft) {
         this.toast.info('Business Analyst drafted a PRD — click Approve PRD to start Architect & PM.');
       } else if (res.createdTasks.length > 0 || res.reopenedTasks.length > 0) {
+        const label = targetAgent === 'product_manager' ? 'PM' : 'BA';
         this.toast.success(
-          `Updated the Kanban board (${res.createdTasks.length} new, ${res.reopenedTasks.length} reopened).`,
+          `${label} updated the Kanban board (${res.createdTasks.length} new, ${res.reopenedTasks.length} reopened).`,
         );
       }
     } catch (err) {
-      this.toast.error(err instanceof Error ? err.message : 'Business Analyst failed to respond.');
+      const label = targetAgent === 'product_manager' ? 'Project Manager' : 'Business Analyst';
+      this.toast.error(err instanceof Error ? err.message : `${label} failed to respond.`);
     }
   }
 
@@ -693,10 +701,12 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     this.workbenchOpen.set(true);
     switch (role) {
       case 'business_analyst':
+        this.activeChatAgent.set('business_analyst');
         this.activeTab.set('chat');
         break;
       case 'product_manager':
-        this.activeTab.set('board');
+        this.activeChatAgent.set('product_manager');
+        this.activeTab.set('chat');
         break;
       case 'architect':
         this.activeTab.set('plan');
@@ -715,6 +725,7 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     switch (station) {
       case 'product_desk':
         this.selectedRole.set('product_manager');
+        this.activeChatAgent.set('product_manager');
         this.activeTab.set('chat');
         break;
       case 'architecture_board':
