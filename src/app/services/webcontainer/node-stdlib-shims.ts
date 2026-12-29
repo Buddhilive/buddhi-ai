@@ -1,3 +1,4 @@
+import { transpileTsEsmToCjs } from './browser-ts-transpiler';
 import type { WebContainerDirEntry, WebContainerStat } from './webcontainer.types';
 
 /**
@@ -37,6 +38,8 @@ export interface NodeRuntimeOptions {
     port: number,
     handler: (req: unknown, res: unknown) => void,
   ) => void;
+  /** Optional virtual modules (e.g. `vitest`, `react`, `next/link`) resolved before `node_modules`. */
+  readonly virtualModules?: Readonly<Record<string, unknown>>;
 }
 
 const textEncoder = new TextEncoder();
@@ -568,11 +571,21 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   const moduleCache = new Map<string, { exports: unknown }>();
 
   const tryResolveFile = (candidate: string): string | null => {
-    const extensions = ['', '.js', '.cjs', '.mjs', '.json'];
+    const extensions = ['', '.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs', '.json'];
     for (const ext of extensions) {
       const p = `${candidate}${ext}`;
       if (options.vfs.exists(p) && options.vfs.stat(p).kind === 'file') {
         return p;
+      }
+    }
+    // Support ESM TypeScript convention where imports reference `.js`/`.mjs` for `.ts`/`.tsx` files
+    if (/\.(?:m?js|cjs)$/i.test(candidate)) {
+      const stem = candidate.replace(/\.(?:m?js|cjs)$/i, '');
+      for (const ext of ['.ts', '.tsx', '.jsx']) {
+        const p = `${stem}${ext}`;
+        if (options.vfs.exists(p) && options.vfs.stat(p).kind === 'file') {
+          return p;
+        }
       }
     }
     if (options.vfs.exists(candidate) && options.vfs.stat(candidate).kind === 'directory') {
@@ -590,7 +603,7 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
           // ignore malformed package.json
         }
       }
-      for (const idx of ['index.js', 'index.cjs', 'index.json']) {
+      for (const idx of ['index.ts', 'index.tsx', 'index.js', 'index.jsx', 'index.cjs', 'index.json']) {
         const idxPath = `${candidate}/${idx}`;
         if (options.vfs.exists(idxPath) && options.vfs.stat(idxPath).kind === 'file') {
           return idxPath;
@@ -601,8 +614,25 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   };
 
   const resolveModulePath = (specifier: string, fromDir: string): string => {
+    if (options.virtualModules && Object.prototype.hasOwnProperty.call(options.virtualModules, specifier)) {
+      return `virtual:${specifier}`;
+    }
+
     const clean = specifier.startsWith('node:') ? specifier.slice(5) : specifier;
     if (clean in builtins) return `node:${clean}`;
+
+    // Ignore CSS/style side-effect imports inside Node/Vitest worker runtime
+    if (/\.(?:css|scss|sass|less)$/i.test(clean)) {
+      return `style:${clean}`;
+    }
+
+    // Next.js / tsconfig `@/` alias -> `/workspace/src/`
+    if (clean.startsWith('@/')) {
+      const aliasTarget = posixPath.join('/workspace/src', clean.slice(2));
+      const found = tryResolveFile(aliasTarget);
+      if (found) return found;
+      throw new Error(`MODULE_NOT_FOUND: Cannot find module '${specifier}' from '${fromDir}'`);
+    }
 
     // Phase 2 hook: map native @next/swc-* bindings to @next/swc-wasm-nodejs
     if (clean.startsWith('@next/swc-') && clean !== '@next/swc-wasm-nodejs') {
@@ -633,18 +663,34 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   const createRequire = (fromDir: string) => {
     const req = (specifier: string): unknown => {
       const resolved = resolveModulePath(specifier, fromDir);
+      if (resolved.startsWith('virtual:')) {
+        return options.virtualModules?.[resolved.slice(8)];
+      }
       if (resolved.startsWith('node:')) {
         return builtins[resolved.slice(5)];
+      }
+      if (resolved.startsWith('style:')) {
+        return new Proxy<Record<string, string>>(
+          {},
+          { get: (_target, prop) => (typeof prop === 'string' ? prop : '') },
+        );
       }
       const cached = moduleCache.get(resolved);
       if (cached) return cached.exports;
 
-      const source = textDecoder.decode(options.vfs.readFile(resolved));
+      const rawSource = textDecoder.decode(options.vfs.readFile(resolved));
       if (resolved.endsWith('.json')) {
-        const parsed = JSON.parse(source);
+        const parsed = JSON.parse(rawSource);
         moduleCache.set(resolved, { exports: parsed });
         return parsed;
       }
+
+      const needsTranspile =
+        /\.(?:ts|tsx|mts|cts|mjs|jsx)$/i.test(resolved) ||
+        /^\s*(?:import|export)\s/m.test(rawSource);
+      const source = needsTranspile
+        ? transpileTsEsmToCjs(rawSource, { filename: resolved })
+        : rawSource;
 
       const mod: { exports: unknown } = { exports: {} };
       moduleCache.set(resolved, mod);
@@ -701,8 +747,10 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
 
   const runCode = (code: string, filename = '/workspace/__eval__.cjs'): number => {
     try {
+      const resolvedFilename = resolveFsPath(filename);
+      const codeDir = posixPath.dirname(resolvedFilename);
       const mod: { exports: unknown } = { exports: {} };
-      const req = createRequire(currentCwd);
+      const req = createRequire(codeDir);
       const fn = new Function(
         'exports',
         'require',
@@ -714,7 +762,7 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
         'console',
         code,
       );
-      fn(mod.exports, req, mod, filename, currentCwd, processObj, NodeBuffer, nodeConsole);
+      fn(mod.exports, req, mod, resolvedFilename, codeDir, processObj, NodeBuffer, nodeConsole);
       return 0;
     } catch (err) {
       if (err instanceof ProcessExitSignal) {

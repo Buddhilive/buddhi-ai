@@ -1,3 +1,4 @@
+import { transpileTsEsmToCjs } from './browser-ts-transpiler';
 import { createNodeRuntime } from './node-stdlib-shims';
 import type { WebContainerWasmKernelLike } from './webcontainer-wasm-bridge';
 
@@ -7,6 +8,76 @@ export interface BrowserTestRunResult {
   readonly stderr: string;
   readonly passed: number;
   readonly failed: number;
+}
+
+function createTestVirtualModules(): Record<string, unknown> {
+  const createElement = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
+    $$typeof: Symbol.for('react.element'),
+    type,
+    props: {
+      ...(props ?? {}),
+      children: children.length === 0 ? props?.['children'] : children.length === 1 ? children[0] : children,
+    },
+  });
+  const Fragment = (props: { children?: unknown }) => props?.children ?? null;
+  const ReactShim = {
+    __esModule: true,
+    createElement,
+    Fragment,
+    useState: <T,>(init: T | (() => T)) => [typeof init === 'function' ? (init as () => T)() : init, () => undefined],
+    useEffect: () => undefined,
+    useLayoutEffect: () => undefined,
+    useRef: <T,>(init: T) => ({ current: init }),
+    useMemo: <T,>(fn: () => T) => fn(),
+    useCallback: <T,>(fn: T) => fn,
+    useContext: (ctx: { _currentValue?: unknown }) => ctx?._currentValue,
+    createContext: (defaultValue: unknown) => ({
+      _currentValue: defaultValue,
+      Provider: (props: { children?: unknown }) => props?.children ?? null,
+    }),
+    memo: <T,>(c: T) => c,
+    forwardRef: <T,>(fn: T) => fn,
+    StrictMode: Fragment,
+  };
+  (ReactShim as Record<string, unknown>)['default'] = ReactShim;
+
+  const jsxRuntime = {
+    __esModule: true,
+    jsx: (type: unknown, props: Record<string, unknown> | null) => createElement(type, props),
+    jsxs: (type: unknown, props: Record<string, unknown> | null) => createElement(type, props),
+    jsxDEV: (type: unknown, props: Record<string, unknown> | null) => createElement(type, props),
+    Fragment,
+  };
+
+  const Link = (props: Record<string, unknown>) => createElement('a', props, props?.['children']);
+  const Image = (props: Record<string, unknown>) => createElement('img', props);
+  const lucideProxy = new Proxy<Record<string, unknown>>(
+    { __esModule: true },
+    {
+      get(_target, prop) {
+        if (prop === '__esModule') return true;
+        if (typeof prop !== 'string') return undefined;
+        return (props: Record<string, unknown>) => createElement('svg', { 'data-icon': prop, ...props });
+      },
+    },
+  );
+
+  return {
+    react: ReactShim,
+    'react/jsx-runtime': jsxRuntime,
+    'react/jsx-dev-runtime': jsxRuntime,
+    'next/link': { __esModule: true, default: Link },
+    'next/image': { __esModule: true, default: Image },
+    'next/navigation': {
+      __esModule: true,
+      useRouter: () => ({ push: () => undefined, replace: () => undefined, back: () => undefined }),
+      usePathname: () => '/',
+      useSearchParams: () => new URLSearchParams(),
+    },
+    'lucide-react': lucideProxy,
+    '@testing-library/jest-dom': {},
+    '@testing-library/jest-dom/vitest': {},
+  };
 }
 
 function normalizePath(p: string): string {
@@ -188,6 +259,62 @@ function expect(actual) {
       const ok = Number(actual) < n;
       if (negate ? ok : !ok) throw new Error(\`Expected \${actual} \${negate ? 'not ' : ''}to be < \${n}\`);
     },
+    toBeLessThanOrEqual(n) {
+      const ok = Number(actual) <= n;
+      if (negate ? ok : !ok) throw new Error(\`Expected \${actual} \${negate ? 'not ' : ''}to be <= \${n}\`);
+    },
+    toBeCloseTo(n, digits = 2) {
+      const ok = Math.abs(Number(actual) - n) < Math.pow(10, -digits) / 2;
+      if (negate ? ok : !ok) throw new Error(\`Expected \${actual} \${negate ? 'not ' : ''}to be close to \${n}\`);
+    },
+    toBeNaN() {
+      const ok = Number.isNaN(actual);
+      if (negate ? ok : !ok) throw new Error(\`Expected \${actual} \${negate ? 'not ' : ''}to be NaN\`);
+    },
+    toBeInstanceOf(ctor) {
+      const ok = actual instanceof ctor;
+      if (negate ? ok : !ok) throw new Error(\`Expected value \${negate ? 'not ' : ''}to be instance of \${ctor && ctor.name}\`);
+    },
+    toHaveProperty(keyPath, expectedVal) {
+      const keys = Array.isArray(keyPath) ? keyPath : String(keyPath).split('.');
+      let cur = actual;
+      let has = cur != null;
+      for (const k of keys) {
+        if (cur != null && (typeof cur === 'object' || typeof cur === 'function') && k in cur) {
+          cur = cur[k];
+        } else {
+          has = false;
+          break;
+        }
+      }
+      const ok = has && (arguments.length < 2 || JSON.stringify(cur) === JSON.stringify(expectedVal));
+      if (negate ? ok : !ok) {
+        throw new Error(\`Expected object \${negate ? 'not ' : ''}to have property "\${String(keyPath)}"\${arguments.length >= 2 ? ' with value ' + JSON.stringify(expectedVal) : ''}\`);
+      }
+    },
+    toMatchObject(expected) {
+      const matches = (a, b) => {
+        if (b == null || typeof b !== 'object') return Object.is(a, b);
+        if (a == null || typeof a !== 'object') return false;
+        for (const [k, v] of Object.entries(b)) {
+          if (!(k in a) || !matches(a[k], v)) return false;
+        }
+        return true;
+      };
+      const ok = matches(actual, expected);
+      if (negate ? ok : !ok) throw new Error(\`Expected \${JSON.stringify(actual)} \${negate ? 'not ' : ''}to match object \${JSON.stringify(expected)}\`);
+    },
+    toContainEqual(item) {
+      const itemJson = JSON.stringify(item);
+      const ok = Array.isArray(actual) && actual.some((el) => JSON.stringify(el) === itemJson);
+      if (negate ? ok : !ok) throw new Error(\`Expected array \${negate ? 'not ' : ''}to contain equal \${itemJson}\`);
+    },
+    toHaveAttribute(attr, expectedVal) {
+      const attrs = actual && actual.props ? actual.props : actual;
+      const has = attrs != null && typeof attrs === 'object' && attr in attrs;
+      const ok = has && (arguments.length < 2 || String(attrs[attr]) === String(expectedVal));
+      if (negate ? ok : !ok) throw new Error(\`Expected element \${negate ? 'not ' : ''}to have attribute "\${attr}"\`);
+    },
     toHaveBeenCalled() {
       const count = actual && actual.mock && Array.isArray(actual.mock.calls) ? actual.mock.calls.length : 0;
       const ok = count > 0;
@@ -197,6 +324,12 @@ function expect(actual) {
       const count = actual && actual.mock && Array.isArray(actual.mock.calls) ? actual.mock.calls.length : 0;
       const ok = count === n;
       if (negate ? ok : !ok) throw new Error(\`Expected spy to have been called \${n} times, got \${count}\`);
+    },
+    toHaveBeenCalledWith(...expectedArgs) {
+      const calls = actual && actual.mock && Array.isArray(actual.mock.calls) ? actual.mock.calls : [];
+      const target = JSON.stringify(expectedArgs);
+      const ok = calls.some((c) => JSON.stringify(c) === target);
+      if (negate ? ok : !ok) throw new Error(\`Expected spy \${negate ? 'not ' : ''}to have been called with \${target}\`);
     },
     toThrow() {
       let threw = false;
@@ -221,16 +354,18 @@ function expect(actual) {
       continue;
     }
 
-    // Strip vitest & RTL imports since describe/it/expect/render/screen are injected globally
+    // Strip vitest & RTL imports since describe/it/expect/render/screen are injected globally,
+    // then transpile remaining TypeScript, JSX, and ESM imports/exports to CommonJS.
     const cleaned = source
-      .replace(/^\s*import\s+\{[^}]*\}\s+from\s+['"]vitest['"];?\s*$/gm, '')
-      .replace(/^\s*import\s+\{[^}]*\}\s+from\s+['"]@testing-library\/react['"];?\s*$/gm, '')
+      .replace(/^\s*import\s+\{[\s\S]*?\}\s+from\s+['"]vitest['"];?\s*$/gm, '')
+      .replace(/^\s*import\s+\{[\s\S]*?\}\s+from\s+['"]@testing-library\/react['"];?\s*$/gm, '')
       .replace(/^\s*import\s+['"]@testing-library\/jest-dom(?:\/vitest)?['"];?\s*$/gm, '')
       .replace(/^\s*import\s+test\s+from\s+['"]node:test['"];?\s*$/gm, '')
       .replace(/^\s*import\s+assert\s+from\s+['"]node:assert(?:\/strict)?['"];?\s*$/gm, 'const assert = { equal: (a,b) => expect(a).toBe(b), deepEqual: (a,b) => expect(a).toEqual(b), ok: (v) => expect(v).toBeTruthy() };');
+    const transpiled = transpileTsEsmToCjs(cleaned, { filename: absPath });
 
     const runnerScript = `${harnessPreamble}
-${cleaned}
+${transpiled}
 let __p = 0, __f = 0;
 for (const __t of __tests) {
   try {
@@ -257,6 +392,7 @@ if (__f > 0) process.exit(1);
       cwd,
       env,
       argv: [absPath],
+      virtualModules: createTestVirtualModules(),
       onStdout: (c) => {
         fileOut += c;
       },
@@ -265,7 +401,7 @@ if (__f > 0) process.exit(1);
       },
     });
 
-    const code = runtime.runCode(runnerScript);
+    const code = runtime.runCode(runnerScript, absPath);
     if (code === 0) {
       passed++;
       stdout += `PASS ${relPath}\n${fileOut}`;

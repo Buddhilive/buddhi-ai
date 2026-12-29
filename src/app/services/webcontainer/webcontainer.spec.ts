@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { runBrowserTestRunner } from './browser-test-runner';
 import { runBrowserTypecheck } from './browser-ts-compiler';
 import { createNodeRuntime } from './node-stdlib-shims';
 import {
@@ -126,5 +127,131 @@ describe('WebContainer Node stdlib shims', () => {
     expect(scopedRes.exitCode).toBe(0);
     expect(scopedRes.diagnostics).toEqual([]);
     expect(scopedRes.checkedFiles).toBe(2);
+  });
+
+  it('flags TS2693 when type-only interfaces are exported in export default object', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/lib/types.ts',
+        content: `
+export interface MenuItem { id: string; name: string; }
+export interface ShopData { title: string; }
+export default { MenuItem, ShopData };
+`,
+      },
+    ]);
+
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(1);
+    expect(res.diagnostics.some((d) => d.code === 'TS2693' && d.message.includes('MenuItem'))).toBe(
+      true,
+    );
+  });
+
+  it('runs TypeScript Vitest tests with ESM imports, relative paths, and toHaveProperty', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/lib/types.ts',
+        content: `
+export interface MenuItem {
+  id: string;
+  name: string;
+  price: number;
+}
+export interface ShopData {
+  name: string;
+  items: MenuItem[];
+}
+export interface NavItem {
+  label: string;
+  href: string;
+}
+`,
+      },
+      {
+        path: 'src/lib/types.test.ts',
+        content: `
+import { describe, it, expect } from 'vitest';
+import { MenuItem, ShopData, NavItem } from '../lib/types';
+
+describe('src/lib/types', () => {
+  it('validates MenuItem and ShopData shapes', () => {
+    const item: MenuItem = { id: '1', name: 'Espresso', price: 3.5 };
+    const shop: ShopData = { name: 'Simply Coffee', items: [item] };
+    const nav: NavItem = { label: 'Menu', href: '/menu' };
+    expect(item).toHaveProperty('name', 'Espresso');
+    expect(shop).toHaveProperty('items');
+    expect(nav).toMatchObject({ href: '/menu' });
+  });
+});
+`,
+      },
+    ]);
+
+    const res = runBrowserTestRunner(kernel, ['run', 'src/lib/types.test.ts'], '/workspace', {});
+    expect(res.stderr).toBe('');
+    expect(res.exitCode).toBe(0);
+    expect(res.passed).toBe(1);
+    expect(res.failed).toBe(0);
+  });
+
+  it('runs TSX component tests importing @/ alias modules, next/link, and lucide-react', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/lib/format.ts',
+        content: `export function formatPrice(n: number): string { return '$' + n.toFixed(2); }\n`,
+      },
+      {
+        path: 'src/components/MenuCard.tsx',
+        content: `
+import Link from 'next/link';
+import { Coffee } from 'lucide-react';
+import { formatPrice } from '@/lib/format';
+
+export interface MenuCardProps {
+  name: string;
+  price: number;
+}
+
+export default function MenuCard({ name, price }: MenuCardProps) {
+  return (
+    <div>
+      <Coffee />
+      <Link href="/menu">{name} - {formatPrice(price)}</Link>
+    </div>
+  );
+}
+`,
+      },
+      {
+        path: 'src/components/MenuCard.test.tsx',
+        content: `
+import { describe, it, expect } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import MenuCard from '@/components/MenuCard';
+
+describe('MenuCard', () => {
+  it('renders formatted coffee item', () => {
+    render(<MenuCard name="Cortado" price={4.25} />);
+    expect(screen.getByText('Cortado - $4.25')).toBeInTheDocument();
+  });
+});
+`,
+      },
+    ]);
+
+    const res = runBrowserTestRunner(
+      kernel,
+      ['run', 'src/components/MenuCard.test.tsx'],
+      '/workspace',
+      {},
+    );
+    expect(res.stderr).toBe('');
+    expect(res.exitCode).toBe(0);
+    expect(res.passed).toBe(1);
+    expect(res.failed).toBe(0);
   });
 });

@@ -263,6 +263,46 @@ export function runBrowserTypecheck(
         });
       }
     }
+
+    // 6. Type-only declaration (`interface` / `type`) exported as a runtime value in `export default`
+    const typeOnlyNames = new Set<string>();
+    const valueNames = new Set<string>();
+    for (const m of content.matchAll(/^\s*(?:export\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)\b/gm)) {
+      typeOnlyNames.add(m[1]);
+    }
+    for (const m of content.matchAll(/^\s*(?:export\s+)?(?:async\s+)?(?:function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)\b/gm)) {
+      valueNames.add(m[1]);
+    }
+    for (const v of valueNames) typeOnlyNames.delete(v);
+
+    if (typeOnlyNames.size > 0) {
+      const defaultObjMatch = /\bexport\s+default\s*\{([\s\S]*?)\}/.exec(content);
+      if (defaultObjMatch) {
+        const line = content.slice(0, defaultObjMatch.index).split('\n').length;
+        for (const entry of defaultObjMatch[1].split(',')) {
+          const ident = entry.trim().split(/[\s:]/)[0];
+          if (ident && typeOnlyNames.has(ident)) {
+            diagnostics.push({
+              file: file.path,
+              line,
+              code: 'TS2693',
+              message: `'${ident}' only refers to a type, but is being used as a value here. Remove type-only exports from 'export default'.`,
+            });
+          }
+        }
+      } else {
+        const defaultIdentMatch = /\bexport\s+default\s+([A-Za-z_$][\w$]*)\s*;?/.exec(content);
+        if (defaultIdentMatch && typeOnlyNames.has(defaultIdentMatch[1])) {
+          const line = content.slice(0, defaultIdentMatch.index).split('\n').length;
+          diagnostics.push({
+            file: file.path,
+            line,
+            code: 'TS2693',
+            message: `'${defaultIdentMatch[1]}' only refers to a type, but is being used as a value here. Remove type-only default export.`,
+          });
+        }
+      }
+    }
   }
 
   // Verify package.json is valid JSON if present
