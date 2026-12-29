@@ -1,6 +1,7 @@
 import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID } from '@angular/core';
 import type {
+  FactoryAgentCapabilityGraphSnapshot,
   FactoryAstIndexResult,
   FactoryAstSearchHit,
   FactoryCapabilityEdgeRecord,
@@ -12,6 +13,7 @@ import type {
   FactoryCapabilitySeedEdge,
   FactoryCapabilitySeedNode,
   FactoryCapabilitySeedResult,
+  FactoryCapabilitySource,
   FactoryDepthGateRequest,
   FactoryDocChunkInput,
   FactoryDocRecord,
@@ -21,11 +23,13 @@ import type {
   FactoryEpisodicSearchHit,
   FactoryFileRecord,
   FactoryGateContext,
+  FactoryLoadedSkillResult,
   FactoryLogDigestRequest,
   FactoryLogDigestResult,
   FactoryPackRequest,
   FactoryPackResult,
   FactoryRlmExecResult,
+  FactoryRole,
   FactoryTokenizerInfo,
   FactoryWorkerRequest,
   FactoryWorkerResponse,
@@ -251,6 +255,90 @@ export class FactoryHarnessService {
       id: 0,
       type: 'factoryResetBuiltinCapabilities',
       payload: nodeId ? { nodeId } : undefined,
+    });
+  }
+
+  async listAgentCapabilities(role: FactoryRole): Promise<FactoryAgentCapabilityGraphSnapshot> {
+    return this.executeWorkerRpc<FactoryAgentCapabilityGraphSnapshot>({
+      id: 0,
+      type: 'factoryListAgentCapabilities',
+      payload: { role },
+    });
+  }
+
+  async attachCapabilityToAgent(params: {
+    readonly role: FactoryRole;
+    readonly nodeId: string;
+    readonly enabled?: boolean;
+    readonly source?: FactoryCapabilitySource;
+  }): Promise<boolean> {
+    return this.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryAttachCapabilityToAgent',
+      payload: params,
+    });
+  }
+
+  async detachCapabilityFromAgent(role: FactoryRole, nodeId: string): Promise<boolean> {
+    return this.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryDetachCapabilityFromAgent',
+      payload: { role, nodeId },
+    });
+  }
+
+  async toggleAgentCapability(
+    role: FactoryRole,
+    nodeId: string,
+    enabled: boolean,
+  ): Promise<boolean> {
+    return this.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryToggleAgentCapability',
+      payload: { role, nodeId, enabled },
+    });
+  }
+
+  async upsertAgentCapabilityEdge(
+    role: FactoryRole,
+    edge: FactoryCapabilityEdgeRecord,
+  ): Promise<FactoryCapabilityEdgeRecord> {
+    return this.executeWorkerRpc<FactoryCapabilityEdgeRecord>({
+      id: 0,
+      type: 'factoryUpsertAgentCapabilityEdge',
+      payload: { role, edge },
+    });
+  }
+
+  async deleteAgentCapabilityEdge(
+    role: FactoryRole,
+    sourceId: string,
+    targetId: string,
+    relation: FactoryCapabilityRelation,
+  ): Promise<boolean> {
+    return this.executeWorkerRpc<boolean>({
+      id: 0,
+      type: 'factoryDeleteAgentCapabilityEdge',
+      payload: { role, sourceId, targetId, relation },
+    });
+  }
+
+  async resetAgentCapabilities(role: FactoryRole): Promise<FactoryCapabilitySeedResult> {
+    return this.executeWorkerRpc<FactoryCapabilitySeedResult>({
+      id: 0,
+      type: 'factoryResetAgentCapabilities',
+      payload: { role },
+    });
+  }
+
+  async loadAgentSkills(
+    role: FactoryRole,
+    skillIds: readonly string[],
+  ): Promise<FactoryLoadedSkillResult> {
+    return this.executeWorkerRpc<FactoryLoadedSkillResult>({
+      id: 0,
+      type: 'factoryLoadAgentSkills',
+      payload: { role, skillIds },
     });
   }
 

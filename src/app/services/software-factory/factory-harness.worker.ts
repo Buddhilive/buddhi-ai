@@ -3,12 +3,18 @@
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { indexProjectFilesAst } from './factory-ast-indexer';
-import { resetBuiltinCapabilities, seedFactoryCapabilities } from './factory-capability-seed';
+import {
+  resetAgentCapabilities,
+  resetBuiltinCapabilities,
+  seedFactoryCapabilities,
+} from './factory-capability-seed';
 import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
   handleFactoryAppendMessage,
+  handleFactoryAttachCapabilityToAgent,
+  handleFactoryDeleteAgentCapabilityEdge,
   handleFactoryDeleteBenchmarkRun,
   handleFactoryDeleteCapabilityEdge,
   handleFactoryDeleteCapabilityNode,
@@ -16,11 +22,13 @@ import {
   handleFactoryDeleteFile,
   handleFactoryDeleteProject,
   handleFactoryDeleteTask,
+  handleFactoryDetachCapabilityFromAgent,
   handleFactoryExecuteRlmQuery,
   handleFactoryGetBenchmarkRun,
   handleFactoryGetLatestCheckpoint,
   handleFactoryGetProject,
   handleFactoryHydrateCapabilities,
+  handleFactoryListAgentCapabilities,
   handleFactoryListArtifacts,
   handleFactoryListBenchmarkResults,
   handleFactoryListBenchmarkRuns,
@@ -33,14 +41,17 @@ import {
   handleFactoryListProjects,
   handleFactoryListTasks,
   handleFactoryListTurnMetrics,
+  handleFactoryLoadAgentSkills,
   handleFactoryRecordTurnMetric,
   handleFactorySaveCheckpoint,
   handleFactorySearchAstHybrid,
   handleFactorySearchDocsHybrid,
   handleFactorySearchEpisodicNotes,
+  handleFactoryToggleAgentCapability,
   handleFactoryToggleCapabilityNode,
   handleFactoryTouchEpisodicNotes,
   handleFactoryUpdateTaskStatus,
+  handleFactoryUpsertAgentCapabilityEdge,
   handleFactoryUpsertArtifact,
   handleFactoryUpsertBenchmarkResult,
   handleFactoryUpsertBenchmarkRun,
@@ -169,6 +180,35 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
       const wasm = await ensureFactoryWasm().catch(() => null);
       return resetBuiltinCapabilities(db, wasm, req.payload?.nodeId);
     }
+    case 'factoryListAgentCapabilities':
+      return handleFactoryListAgentCapabilities(db, req.payload.role);
+    case 'factoryAttachCapabilityToAgent':
+      return handleFactoryAttachCapabilityToAgent(db, req.payload);
+    case 'factoryDetachCapabilityFromAgent':
+      return handleFactoryDetachCapabilityFromAgent(db, req.payload.role, req.payload.nodeId);
+    case 'factoryToggleAgentCapability':
+      return handleFactoryToggleAgentCapability(
+        db,
+        req.payload.role,
+        req.payload.nodeId,
+        req.payload.enabled,
+      );
+    case 'factoryUpsertAgentCapabilityEdge':
+      return handleFactoryUpsertAgentCapabilityEdge(db, req.payload.role, req.payload.edge);
+    case 'factoryDeleteAgentCapabilityEdge':
+      return handleFactoryDeleteAgentCapabilityEdge(
+        db,
+        req.payload.role,
+        req.payload.sourceId,
+        req.payload.targetId,
+        req.payload.relation,
+      );
+    case 'factoryResetAgentCapabilities': {
+      const wasm = await ensureFactoryWasm().catch(() => null);
+      return resetAgentCapabilities(db, wasm, req.payload.role);
+    }
+    case 'factoryLoadAgentSkills':
+      return handleFactoryLoadAgentSkills(db, req.payload.role, req.payload.skillIds);
     case 'factoryUpsertCapabilityEmbeddings':
       return handleFactoryUpsertCapabilityEmbeddings(db, req.payload.embeddings);
     case 'factoryExecuteRlmQuery': {

@@ -233,6 +233,14 @@ export const FACTORY_PHASE_LABELS: Readonly<Record<FactoryPhase, string>> = {
   completed: 'Completed',
 };
 
+export const FACTORY_ROLES: readonly FactoryRole[] = [
+  'business_analyst',
+  'product_manager',
+  'architect',
+  'engineer',
+  'qa_engineer',
+];
+
 export const FACTORY_ROLE_LABELS: Readonly<Record<FactoryRole, string>> = {
   business_analyst: 'Business Analyst',
   product_manager: 'Product Manager',
@@ -240,6 +248,28 @@ export const FACTORY_ROLE_LABELS: Readonly<Record<FactoryRole, string>> = {
   engineer: 'Engineer',
   qa_engineer: 'QA Engineer',
 };
+
+export interface FactoryAgentPromptSection {
+  readonly id: string;
+  readonly title: string;
+  readonly phase: FactoryPhase;
+  readonly description: string;
+  readonly prompt: string;
+}
+
+export interface FactoryAgentProfile {
+  readonly role: FactoryRole;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly stage: string;
+  readonly handoffs: readonly string[];
+  readonly defaultModelId: string;
+  readonly maxContextTokens: number;
+  readonly activeInputBudget: number;
+  readonly capabilityTokenBudget: number;
+  readonly prompts: readonly FactoryAgentPromptSection[];
+}
 
 export interface FactoryProject {
   readonly id: string;
@@ -725,6 +755,37 @@ export interface FactoryCapabilityGraphSnapshot {
   readonly edges: readonly FactoryCapabilityEdgeRecord[];
 }
 
+export interface FactoryAgentCapabilityNodeRecord extends FactoryCapabilityNodeRecord {
+  readonly role: FactoryRole;
+  readonly agentSource: FactoryCapabilitySource;
+  readonly attachedRoles: readonly FactoryRole[];
+  readonly cascadedDisabled: boolean;
+  readonly disabledByParentIds: readonly string[];
+}
+
+export interface FactoryAgentCapabilityGraphSnapshot {
+  readonly role: FactoryRole;
+  readonly nodes: readonly FactoryAgentCapabilityNodeRecord[];
+  readonly edges: readonly FactoryCapabilityEdgeRecord[];
+  readonly catalogNodes: readonly FactoryCapabilityNodeRecord[];
+  readonly roleUsageMap: Readonly<Record<string, readonly FactoryRole[]>>;
+}
+
+export interface FactorySkillIndexEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: FactoryCapabilityKind;
+  readonly description: string;
+  readonly tokenCost: number;
+  readonly childIds: readonly string[];
+}
+
+export interface FactoryLoadedSkillResult {
+  readonly loadedNodes: readonly FactoryCapabilityHydratedNode[];
+  readonly unlockedChildren: readonly FactorySkillIndexEntry[];
+  readonly totalTokens: number;
+}
+
 export interface FactoryCapabilityNodeUpsertInput {
   readonly id: string;
   readonly kind: FactoryCapabilityKind;
@@ -1095,6 +1156,56 @@ export type FactoryWorkerRequest =
       readonly id: number;
       readonly type: 'factoryResetBuiltinCapabilities';
       readonly payload?: { readonly nodeId?: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryListAgentCapabilities';
+      readonly payload: { readonly role: FactoryRole };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryAttachCapabilityToAgent';
+      readonly payload: {
+        readonly role: FactoryRole;
+        readonly nodeId: string;
+        readonly enabled?: boolean;
+        readonly source?: FactoryCapabilitySource;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryDetachCapabilityFromAgent';
+      readonly payload: { readonly role: FactoryRole; readonly nodeId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryToggleAgentCapability';
+      readonly payload: { readonly role: FactoryRole; readonly nodeId: string; readonly enabled: boolean };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertAgentCapabilityEdge';
+      readonly payload: { readonly role: FactoryRole; readonly edge: FactoryCapabilityEdgeRecord };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryDeleteAgentCapabilityEdge';
+      readonly payload: {
+        readonly role: FactoryRole;
+        readonly sourceId: string;
+        readonly targetId: string;
+        readonly relation: FactoryCapabilityRelation;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryResetAgentCapabilities';
+      readonly payload: { readonly role: FactoryRole };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryLoadAgentSkills';
+      readonly payload: { readonly role: FactoryRole; readonly skillIds: readonly string[] };
     }
   | {
       readonly id: number;

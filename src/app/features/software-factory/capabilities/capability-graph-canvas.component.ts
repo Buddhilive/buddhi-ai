@@ -131,6 +131,14 @@ export class CapabilityGraphCanvasComponent implements AfterViewInit, OnDestroy 
           },
         },
         {
+          selector: 'node[cascadedDisabled = "true"]',
+          style: {
+            opacity: 0.45,
+            'border-style': 'dashed',
+            'border-color': '#f59e0b',
+          },
+        },
+        {
           selector: 'node[selectedState = "true"]',
           style: {
             'border-width': 4,
@@ -226,12 +234,15 @@ export class CapabilityGraphCanvasComponent implements AfterViewInit, OnDestroy 
       if (sim) {
         simState = simSelected.has(node.id) ? 'selected' : 'pruned';
       }
+      const cascaded =
+        'cascadedDisabled' in node && Boolean((node as { cascadedDisabled?: boolean }).cascadedDisabled);
       elements.push({
         data: {
           id: node.id,
           label: `${node.name}\n(${node.tokenCost}t)`,
           kind: node.kind,
           disabled: node.enabled ? 'false' : 'true',
+          cascadedDisabled: cascaded ? 'true' : 'false',
           selectedState: node.id === selectedId ? 'true' : 'false',
           simState,
         },

@@ -1,6 +1,9 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
+import { estimateAgentCapabilityFootprint } from './factory-agent-profiles';
 import { FactoryHarnessService } from './factory-harness.service';
 import type {
+  FactoryAgentCapabilityGraphSnapshot,
+  FactoryAgentCapabilityNodeRecord,
   FactoryCapabilityEdgeRecord,
   FactoryCapabilityGraphSnapshot,
   FactoryCapabilityHydrationResult,
@@ -9,6 +12,7 @@ import type {
   FactoryCapabilityNodeUpsertInput,
   FactoryCapabilityRelation,
   FactoryGateContext,
+  FactoryRole,
 } from './factory.types';
 
 /**
@@ -147,18 +151,36 @@ export function importCapabilityFromSkillMarkdown(raw: string): FactoryCapabilit
 export class FactoryCapabilityGraphService {
   private readonly harness = inject(FactoryHarnessService);
 
+  readonly selectedRole = signal<FactoryRole>('engineer');
   readonly nodes = signal<readonly FactoryCapabilityNodeRecord[]>([]);
   readonly edges = signal<readonly FactoryCapabilityEdgeRecord[]>([]);
+  readonly agentNodes = signal<readonly FactoryAgentCapabilityNodeRecord[]>([]);
+  readonly agentEdges = signal<readonly FactoryCapabilityEdgeRecord[]>([]);
+  readonly catalogNodes = signal<readonly FactoryCapabilityNodeRecord[]>([]);
+  readonly roleUsageMap = signal<Readonly<Record<string, readonly FactoryRole[]>>>({});
   readonly loading = signal<boolean>(false);
   readonly error = signal<string | null>(null);
   readonly simulationResult = signal<FactoryCapabilityHydrationResult | null>(null);
 
   readonly allTags = computed(() => {
     const set = new Set<string>();
-    for (const node of this.nodes()) {
+    for (const node of this.agentNodes().length > 0 ? this.agentNodes() : this.nodes()) {
       for (const tag of node.tags) set.add(tag);
     }
     return [...set].sort();
+  });
+
+  readonly agentTools = computed(() =>
+    this.agentNodes().filter((n) => n.kind === 'tool'),
+  );
+
+  readonly agentFootprint = computed(() =>
+    estimateAgentCapabilityFootprint(this.agentNodes()),
+  );
+
+  readonly unattachedCatalogNodes = computed(() => {
+    const attached = new Set(this.agentNodes().map((n) => n.id));
+    return this.catalogNodes().filter((n) => n.kind !== 'tool' && !attached.has(n.id));
   });
 
   async load(): Promise<FactoryCapabilityGraphSnapshot> {
@@ -177,10 +199,147 @@ export class FactoryCapabilityGraphService {
     }
   }
 
+  async loadForRole(role: FactoryRole): Promise<FactoryAgentCapabilityGraphSnapshot> {
+    this.selectedRole.set(role);
+    this.loading.set(true);
+    this.error.set(null);
+    try {
+      const snap = await this.harness.listAgentCapabilities(role);
+      this.agentNodes.set(snap.nodes);
+      this.agentEdges.set(snap.edges);
+      this.catalogNodes.set(snap.catalogNodes);
+      this.roleUsageMap.set(snap.roleUsageMap);
+      this.nodes.set(snap.nodes);
+      this.edges.set(snap.edges);
+      return snap;
+    } catch (err) {
+      this.error.set(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
+      this.loading.set(false);
+    }
+  }
+
   async saveNode(input: FactoryCapabilityNodeUpsertInput): Promise<FactoryCapabilityNodeRecord> {
     const saved = await this.harness.upsertCapabilityNode(input);
     await this.load();
     return saved;
+  }
+
+  async saveCustomNodeForRole(
+    role: FactoryRole,
+    input: FactoryCapabilityNodeUpsertInput,
+  ): Promise<FactoryCapabilityNodeRecord> {
+    const saved = await this.harness.upsertCapabilityNode({
+      ...input,
+      source: input.source ?? 'user',
+    });
+    await this.harness.attachCapabilityToAgent({
+      role,
+      nodeId: saved.id,
+      enabled: input.enabled ?? true,
+      source: saved.source,
+    });
+    await this.loadForRole(role);
+    return saved;
+  }
+
+  async attachFromCatalog(role: FactoryRole, nodeId: string): Promise<void> {
+    await this.harness.attachCapabilityToAgent({
+      role,
+      nodeId,
+      enabled: true,
+      source: 'user',
+    });
+    await this.loadForRole(role);
+  }
+
+  async detachFromRole(role: FactoryRole, nodeId: string): Promise<void> {
+    await this.harness.detachCapabilityFromAgent(role, nodeId);
+    await this.loadForRole(role);
+  }
+
+  async deleteFromCatalogForRole(role: FactoryRole, nodeId: string): Promise<void> {
+    await this.harness.deleteCapabilityNode(nodeId);
+    await this.loadForRole(role);
+  }
+
+  async toggleForRole(role: FactoryRole, nodeId: string, enabled: boolean): Promise<void> {
+    await this.harness.toggleAgentCapability(role, nodeId, enabled);
+    await this.loadForRole(role);
+  }
+
+  async saveEdgeForRole(role: FactoryRole, edge: FactoryCapabilityEdgeRecord): Promise<void> {
+    await this.harness.upsertAgentCapabilityEdge(role, edge);
+    await this.loadForRole(role);
+  }
+
+  async deleteEdgeForRole(
+    role: FactoryRole,
+    sourceId: string,
+    targetId: string,
+    relation: FactoryCapabilityRelation,
+  ): Promise<void> {
+    await this.harness.deleteAgentCapabilityEdge(role, sourceId, targetId, relation);
+    await this.loadForRole(role);
+  }
+
+  async resetAgentDefaults(role: FactoryRole): Promise<void> {
+    await this.harness.resetAgentCapabilities(role);
+    await this.loadForRole(role);
+  }
+
+  exportAgentGraphJson(role: FactoryRole): string {
+    return JSON.stringify(
+      {
+        version: 2,
+        role,
+        exportedAt: new Date().toISOString(),
+        nodes: this.agentNodes(),
+        edges: this.agentEdges(),
+      },
+      null,
+      2,
+    );
+  }
+
+  async importGraphJsonForRole(
+    role: FactoryRole,
+    rawJson: string,
+  ): Promise<{ nodes: number; edges: number }> {
+    const parsed = JSON.parse(rawJson) as {
+      nodes?: FactoryCapabilityNodeUpsertInput[];
+      edges?: FactoryCapabilityEdgeRecord[];
+    };
+    let nodeCount = 0;
+    let edgeCount = 0;
+    for (const node of parsed.nodes ?? []) {
+      const saved = await this.harness.upsertCapabilityNode({
+        ...node,
+        source: node.source ?? 'user',
+      });
+      await this.harness.attachCapabilityToAgent({
+        role,
+        nodeId: saved.id,
+        enabled: node.enabled ?? true,
+        source: saved.source,
+      });
+      nodeCount++;
+    }
+    for (const edge of parsed.edges ?? []) {
+      await this.harness.upsertAgentCapabilityEdge(role, edge);
+      edgeCount++;
+    }
+    await this.loadForRole(role);
+    return { nodes: nodeCount, edges: edgeCount };
+  }
+
+  async importSkillMarkdownForRole(
+    role: FactoryRole,
+    rawMd: string,
+  ): Promise<FactoryCapabilityNodeRecord> {
+    const input = importCapabilityFromSkillMarkdown(rawMd);
+    return this.saveCustomNodeForRole(role, input);
   }
 
   async deleteNode(id: string): Promise<void> {

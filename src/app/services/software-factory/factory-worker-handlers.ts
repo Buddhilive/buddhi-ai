@@ -1,60 +1,65 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { escapeFactoryLikePattern, FACTORY_LIST_PROJECTS_SQL } from './factory-db.sql';
 import type { FactoryWasmKernel } from './factory-wasm-bridge';
-import type {
-  FactoryArtifactKind,
-  FactoryArtifactRecord,
-  FactoryAstEdgeRecord,
-  FactoryAstRelation,
-  FactoryAstSearchHit,
-  FactoryAstStatus,
-  FactoryAstSymbolKind,
-  FactoryAstSymbolRecord,
-  FactoryBenchmarkResultRecord,
-  FactoryBenchmarkRunConfig,
-  FactoryBenchmarkRunRecord,
-  FactoryBenchmarkRunStatus,
-  FactoryCapabilityEdgeInput,
-  FactoryCapabilityEdgeRecord,
-  FactoryCapabilityGraphSnapshot,
-  FactoryCapabilityHydratedNode,
-  FactoryCapabilityHydrationResult,
-  FactoryCapabilityKind,
-  FactoryCapabilityNodeInput,
-  FactoryCapabilityNodeRecord,
-  FactoryCapabilityNodeUpsertInput,
-  FactoryCapabilityPredicate,
-  FactoryCapabilityRelation,
-  FactoryCapabilitySource,
-  FactoryChatChannel,
-  FactoryCheckpointRecord,
-  FactoryComputeMode,
-  FactoryDepthGateRequest,
-  FactoryDocChunkInput,
-  FactoryDocRecord,
-  FactoryDocSearchHit,
-  FactoryEpisodicNote,
-  FactoryEpisodicNoteInput,
-  FactoryEpisodicNoteKind,
-  FactoryEpisodicSearchHit,
-  FactoryFileRecord,
-  FactoryGateContext,
-  FactoryMessageIntent,
-  FactoryMessageRecord,
-  FactoryMessageSender,
-  FactoryPhase,
-  FactoryPreset,
-  FactoryProject,
-  FactoryProjectPage,
-  FactoryProjectStatus,
-  FactoryRankedEntry,
-  FactoryRlmExecResult,
-  FactoryRole,
-  FactorySalienceEntry,
-  FactoryTaskPriority,
-  FactoryTaskRecord,
-  FactoryTaskStatus,
-  FactoryTurnTelemetry,
+import {
+  FACTORY_ROLES,
+  type FactoryAgentCapabilityGraphSnapshot,
+  type FactoryAgentCapabilityNodeRecord,
+  type FactoryArtifactKind,
+  type FactoryArtifactRecord,
+  type FactoryAstEdgeRecord,
+  type FactoryAstRelation,
+  type FactoryAstSearchHit,
+  type FactoryAstStatus,
+  type FactoryAstSymbolKind,
+  type FactoryAstSymbolRecord,
+  type FactoryBenchmarkResultRecord,
+  type FactoryBenchmarkRunConfig,
+  type FactoryBenchmarkRunRecord,
+  type FactoryBenchmarkRunStatus,
+  type FactoryCapabilityEdgeInput,
+  type FactoryCapabilityEdgeRecord,
+  type FactoryCapabilityGraphSnapshot,
+  type FactoryCapabilityHydratedNode,
+  type FactoryCapabilityHydrationResult,
+  type FactoryCapabilityKind,
+  type FactoryCapabilityNodeInput,
+  type FactoryCapabilityNodeRecord,
+  type FactoryCapabilityNodeUpsertInput,
+  type FactoryCapabilityPredicate,
+  type FactoryCapabilityRelation,
+  type FactoryCapabilitySource,
+  type FactoryChatChannel,
+  type FactoryCheckpointRecord,
+  type FactoryComputeMode,
+  type FactoryDepthGateRequest,
+  type FactoryDocChunkInput,
+  type FactoryDocRecord,
+  type FactoryDocSearchHit,
+  type FactoryEpisodicNote,
+  type FactoryEpisodicNoteInput,
+  type FactoryEpisodicNoteKind,
+  type FactoryEpisodicSearchHit,
+  type FactoryFileRecord,
+  type FactoryGateContext,
+  type FactoryLoadedSkillResult,
+  type FactoryMessageIntent,
+  type FactoryMessageRecord,
+  type FactoryMessageSender,
+  type FactoryPhase,
+  type FactoryPreset,
+  type FactoryProject,
+  type FactoryProjectPage,
+  type FactoryProjectStatus,
+  type FactoryRankedEntry,
+  type FactoryRlmExecResult,
+  type FactoryRole,
+  type FactorySalienceEntry,
+  type FactorySkillIndexEntry,
+  type FactoryTaskPriority,
+  type FactoryTaskRecord,
+  type FactoryTaskStatus,
+  type FactoryTurnTelemetry,
 } from './factory.types';
 
 function toNumber(raw: unknown, fallback = 0): number {
@@ -571,8 +576,68 @@ export async function handleFactorySearchAstHybrid(
   return hits;
 }
 
+function isFactoryRole(value: unknown): value is FactoryRole {
+  return typeof value === 'string' && (FACTORY_ROLES as readonly string[]).includes(value);
+}
+
 /**
- * Hybrid RRF + precondition gating + 1-hop `cap_edges` capability hydration under <= 800 tokens.
+ * Computes transitive cascade-disable info for an agent's capability graph.
+ * When node A has a DEPENDS_ON or REQUIRES edge to node B, and B is disabled,
+ * A is also effectively disabled (and B is recorded in disabledByParentIds).
+ */
+export function computeCascadedDisabledMap(
+  nodes: readonly { readonly id: string; readonly enabled: boolean }[],
+  edges: readonly { readonly sourceId: string; readonly targetId: string; readonly relation: string }[],
+): ReadonlyMap<string, readonly string[]> {
+  const directlyDisabled = new Set<string>(nodes.filter((n) => !n.enabled).map((n) => n.id));
+  const dependentsOf = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.relation === 'DEPENDS_ON' || edge.relation === 'REQUIRES') {
+      const list = dependentsOf.get(edge.targetId) ?? [];
+      list.push(edge.sourceId);
+      dependentsOf.set(edge.targetId, list);
+    }
+  }
+
+  const cascadedBy = new Map<string, Set<string>>();
+  const queue: { nodeId: string; rootDisabled: string }[] = [];
+
+  for (const disabledId of directlyDisabled) {
+    for (const dep of dependentsOf.get(disabledId) ?? []) {
+      if (!directlyDisabled.has(dep)) {
+        queue.push({ nodeId: dep, rootDisabled: disabledId });
+      }
+    }
+  }
+
+  while (queue.length > 0) {
+    const { nodeId, rootDisabled } = queue.shift()!;
+    let roots = cascadedBy.get(nodeId);
+    if (!roots) {
+      roots = new Set<string>();
+      cascadedBy.set(nodeId, roots);
+    }
+    if (roots.has(rootDisabled)) continue;
+    roots.add(rootDisabled);
+
+    for (const nextDep of dependentsOf.get(nodeId) ?? []) {
+      if (!directlyDisabled.has(nextDep)) {
+        queue.push({ nodeId: nextDep, rootDisabled });
+      }
+    }
+  }
+
+  const result = new Map<string, readonly string[]>();
+  for (const [id, roots] of cascadedBy) {
+    result.set(id, [...roots]);
+  }
+  return result;
+}
+
+/**
+ * Hybrid RRF + precondition gating + 1-hop capability hydration under <= tokenBudget.
+ * Scopes strictly to the active role's `agent_cap_nodes` & `agent_cap_edges` when populated,
+ * applying cascade-disable for any node whose prerequisite is disabled.
  */
 export async function handleFactoryHydrateCapabilities(
   db: PGlite,
@@ -586,10 +651,30 @@ export async function handleFactoryHydrateCapabilities(
 ): Promise<FactoryCapabilityHydrationResult> {
   const startMs = performance.now();
   const trimmed = params.query.trim();
+  const activeRole = isFactoryRole(params.context.role) ? params.context.role : null;
 
-  const allNodesRes = await db.query<Record<string, unknown>>(
-    `SELECT id, kind, name, description, payload_json, preconditions, token_cost, enabled FROM cap_nodes`,
-  );
+  let useAgentScope = false;
+  if (activeRole) {
+    const scopeCheck = await db.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt FROM agent_cap_nodes WHERE role = $1`,
+      [activeRole],
+    );
+    useAgentScope = Number(scopeCheck.rows[0]?.cnt ?? 0) > 0;
+  }
+
+  const allNodesRes = useAgentScope
+    ? await db.query<Record<string, unknown>>(
+        `SELECT c.id, c.kind, c.name, c.description, c.payload_json, c.preconditions,
+                c.token_cost, a.enabled AS enabled
+         FROM agent_cap_nodes a
+         INNER JOIN cap_nodes c ON c.id = a.node_id
+         WHERE a.role = $1`,
+        [activeRole],
+      )
+    : await db.query<Record<string, unknown>>(
+        `SELECT id, kind, name, description, payload_json, preconditions, token_cost, enabled FROM cap_nodes`,
+      );
+
   if (allNodesRes.rows.length === 0) {
     return {
       nodes: [],
@@ -604,27 +689,47 @@ export async function handleFactoryHydrateCapabilities(
 
   const ftsRanks: FactoryRankedEntry[] = [];
   if (trimmed) {
-    const ftsRes = await db.query<{ id: string; rank: number }>(
-      `SELECT id, ts_rank_cd(fts, plainto_tsquery('english', $1)) AS rank
-       FROM cap_nodes
-       WHERE fts @@ plainto_tsquery('english', $1)
-       ORDER BY rank DESC, id ASC
-       LIMIT 60`,
-      [trimmed],
-    );
+    const ftsRes = useAgentScope
+      ? await db.query<{ id: string; rank: number }>(
+          `SELECT c.id, ts_rank_cd(c.fts, plainto_tsquery('english', $2)) AS rank
+           FROM agent_cap_nodes a
+           INNER JOIN cap_nodes c ON c.id = a.node_id
+           WHERE a.role = $1 AND c.fts @@ plainto_tsquery('english', $2)
+           ORDER BY rank DESC, c.id ASC
+           LIMIT 60`,
+          [activeRole, trimmed],
+        )
+      : await db.query<{ id: string; rank: number }>(
+          `SELECT id, ts_rank_cd(fts, plainto_tsquery('english', $1)) AS rank
+           FROM cap_nodes
+           WHERE fts @@ plainto_tsquery('english', $1)
+           ORDER BY rank DESC, id ASC
+           LIMIT 60`,
+          [trimmed],
+        );
     ftsRes.rows.forEach((row, idx) => {
       ftsRanks.push({ id: row.id, rank: idx + 1, score: Number(row.rank) });
     });
 
     if (ftsRanks.length === 0) {
       const pattern = escapeFactoryLikePattern(trimmed);
-      const likeRes = await db.query<{ id: string }>(
-        `SELECT id FROM cap_nodes
-         WHERE name ILIKE $1 ESCAPE '\\' OR description ILIKE $1 ESCAPE '\\'
-         ORDER BY id ASC
-         LIMIT 60`,
-        [pattern],
-      );
+      const likeRes = useAgentScope
+        ? await db.query<{ id: string }>(
+            `SELECT c.id
+             FROM agent_cap_nodes a
+             INNER JOIN cap_nodes c ON c.id = a.node_id
+             WHERE a.role = $1 AND (c.name ILIKE $2 ESCAPE '\\' OR c.description ILIKE $2 ESCAPE '\\')
+             ORDER BY c.id ASC
+             LIMIT 60`,
+            [activeRole, pattern],
+          )
+        : await db.query<{ id: string }>(
+            `SELECT id FROM cap_nodes
+             WHERE name ILIKE $1 ESCAPE '\\' OR description ILIKE $1 ESCAPE '\\'
+             ORDER BY id ASC
+             LIMIT 60`,
+            [pattern],
+          );
       likeRes.rows.forEach((row, idx) => {
         ftsRanks.push({ id: row.id, rank: idx + 1 });
       });
@@ -634,14 +739,24 @@ export async function handleFactoryHydrateCapabilities(
   const vectorRanks: FactoryRankedEntry[] = [];
   if (params.queryEmbedding && params.queryEmbedding.length > 0) {
     const vecLiteral = `[${params.queryEmbedding.join(',')}]`;
-    const vecRes = await db.query<{ id: string; dist: number }>(
-      `SELECT id, (embedding <=> $1::vector) AS dist
-       FROM cap_nodes
-       WHERE embedding IS NOT NULL
-       ORDER BY embedding <=> $1::vector ASC, id ASC
-       LIMIT 60`,
-      [vecLiteral],
-    );
+    const vecRes = useAgentScope
+      ? await db.query<{ id: string; dist: number }>(
+          `SELECT c.id, (c.embedding <=> $2::vector) AS dist
+           FROM agent_cap_nodes a
+           INNER JOIN cap_nodes c ON c.id = a.node_id
+           WHERE a.role = $1 AND c.embedding IS NOT NULL
+           ORDER BY c.embedding <=> $2::vector ASC, c.id ASC
+           LIMIT 60`,
+          [activeRole, vecLiteral],
+        )
+      : await db.query<{ id: string; dist: number }>(
+          `SELECT id, (embedding <=> $1::vector) AS dist
+           FROM cap_nodes
+           WHERE embedding IS NOT NULL
+           ORDER BY embedding <=> $1::vector ASC, id ASC
+           LIMIT 60`,
+          [vecLiteral],
+        );
     vecRes.rows.forEach((row, idx) => {
       vectorRanks.push({ id: row.id, rank: idx + 1, score: 1 - Number(row.dist) });
     });
@@ -658,11 +773,33 @@ export async function handleFactoryHydrateCapabilities(
     }
   }
 
+  const edgesRes = useAgentScope
+    ? await db.query<Record<string, unknown>>(
+        `SELECT source_id, target_id, relation, weight FROM agent_cap_edges WHERE role = $1`,
+        [activeRole],
+      )
+    : await db.query<Record<string, unknown>>(
+        `SELECT source_id, target_id, relation, weight FROM cap_edges`,
+      );
+
+  const rawEdges = edgesRes.rows.map((row) => ({
+    sourceId: String(row['source_id']),
+    targetId: String(row['target_id']),
+    relation: String(row['relation'] ?? 'REQUIRES') as FactoryCapabilityRelation,
+    weight: toNumber(row['weight'], 1),
+  }));
+
+  const cascadedDisabled = computeCascadedDisabledMap(
+    allNodesRes.rows.map((r) => ({ id: String(r['id']), enabled: r['enabled'] !== false })),
+    rawEdges,
+  );
+
   const rowMap = new Map<string, Record<string, unknown>>();
   const gateNodes: FactoryCapabilityNodeInput[] = [];
   for (const row of allNodesRes.rows) {
     const id = String(row['id']);
     rowMap.set(id, row);
+    const effectiveEnabled = row['enabled'] !== false && !cascadedDisabled.has(id);
     gateNodes.push({
       id,
       kind: String(row['kind'] ?? 'tool') as FactoryCapabilityKind,
@@ -670,18 +807,15 @@ export async function handleFactoryHydrateCapabilities(
       token_cost: toNumber(row['token_cost'], 100),
       rrf_score: scoreMap.get(id) ?? 0.001,
       preconditions: parsePreconditions(row['preconditions']),
-      enabled: row['enabled'] !== false,
+      enabled: effectiveEnabled,
     });
   }
 
-  const edgesRes = await db.query<Record<string, unknown>>(
-    `SELECT source_id, target_id, relation, weight FROM cap_edges`,
-  );
-  const gateEdges: FactoryCapabilityEdgeInput[] = edgesRes.rows.map((row) => ({
-    source_id: String(row['source_id']),
-    target_id: String(row['target_id']),
-    relation: String(row['relation'] ?? 'REQUIRES') as FactoryCapabilityRelation,
-    weight: toNumber(row['weight'], 1),
+  const gateEdges: FactoryCapabilityEdgeInput[] = rawEdges.map((edge) => ({
+    source_id: edge.sourceId,
+    target_id: edge.targetId,
+    relation: edge.relation,
+    weight: edge.weight,
   }));
 
   const gateResult = wasm.gateCapabilities({
@@ -1554,6 +1688,264 @@ export async function handleFactoryDeleteCapabilityEdge(
     [sourceId, targetId, relation],
   );
   return res.rows.length > 0;
+}
+
+// ── Per-Agent Capability Graph Handlers ──────────────────────────────────────
+
+export async function handleFactoryListAgentCapabilities(
+  db: PGlite,
+  role: FactoryRole,
+): Promise<FactoryAgentCapabilityGraphSnapshot> {
+  const [agentNodesRes, agentEdgesRes, catalogRes, usageRes] = await Promise.all([
+    db.query<Record<string, unknown>>(
+      `SELECT c.id, c.kind, c.name, c.description, c.payload_json, c.preconditions,
+              c.token_cost, c.tags, c.source, c.is_customized, c.updated_at,
+              a.enabled AS agent_enabled, a.source AS agent_source
+       FROM agent_cap_nodes a
+       INNER JOIN cap_nodes c ON c.id = a.node_id
+       WHERE a.role = $1
+       ORDER BY c.kind ASC, c.name ASC, c.id ASC`,
+      [role],
+    ),
+    db.query<Record<string, unknown>>(
+      `SELECT source_id, target_id, relation, weight
+       FROM agent_cap_edges
+       WHERE role = $1
+       ORDER BY source_id ASC, target_id ASC, relation ASC`,
+      [role],
+    ),
+    db.query<Record<string, unknown>>(
+      `SELECT id, kind, name, description, payload_json, preconditions, token_cost,
+              enabled, tags, source, is_customized, updated_at
+       FROM cap_nodes
+       ORDER BY kind ASC, name ASC, id ASC`,
+    ),
+    db.query<{ role: string; node_id: string }>(
+      `SELECT role, node_id FROM agent_cap_nodes ORDER BY role ASC`,
+    ),
+  ]);
+
+  const roleUsageMap: Record<string, FactoryRole[]> = {};
+  for (const row of usageRes.rows) {
+    if (!isFactoryRole(row.role)) continue;
+    const list = roleUsageMap[row.node_id] ?? [];
+    if (!list.includes(row.role)) list.push(row.role);
+    roleUsageMap[row.node_id] = list;
+  }
+
+  const edges: FactoryCapabilityEdgeRecord[] = agentEdgesRes.rows.map((row) => ({
+    sourceId: String(row['source_id'] ?? ''),
+    targetId: String(row['target_id'] ?? ''),
+    relation: String(row['relation'] ?? 'REQUIRES') as FactoryCapabilityRelation,
+    weight: toNumber(row['weight'], 1),
+  }));
+
+  const cascadedDisabled = computeCascadedDisabledMap(
+    agentNodesRes.rows.map((r) => ({
+      id: String(r['id'] ?? ''),
+      enabled: r['agent_enabled'] !== false,
+    })),
+    edges,
+  );
+
+  const nodes: FactoryAgentCapabilityNodeRecord[] = agentNodesRes.rows.map((row) => {
+    const base = mapCapabilityNodeRow(row);
+    const enabled = row['agent_enabled'] !== false;
+    const disabledByParentIds = cascadedDisabled.get(base.id) ?? [];
+    return {
+      ...base,
+      enabled,
+      role,
+      agentSource: (String(row['agent_source'] ?? 'builtin') === 'user'
+        ? 'user'
+        : 'builtin') as FactoryCapabilitySource,
+      attachedRoles: roleUsageMap[base.id] ?? [role],
+      cascadedDisabled: disabledByParentIds.length > 0,
+      disabledByParentIds,
+    };
+  });
+
+  return {
+    role,
+    nodes,
+    edges,
+    catalogNodes: catalogRes.rows.map(mapCapabilityNodeRow),
+    roleUsageMap,
+  };
+}
+
+export async function handleFactoryAttachCapabilityToAgent(
+  db: PGlite,
+  params: {
+    readonly role: FactoryRole;
+    readonly nodeId: string;
+    readonly enabled?: boolean;
+    readonly source?: FactoryCapabilitySource;
+  },
+): Promise<boolean> {
+  const now = Date.now();
+  const enabled = params.enabled ?? true;
+  const source: FactoryCapabilitySource = params.source ?? 'user';
+  await db.query(
+    `INSERT INTO agent_cap_nodes (role, node_id, enabled, source, updated_at)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (role, node_id) DO UPDATE SET
+       enabled = EXCLUDED.enabled,
+       updated_at = EXCLUDED.updated_at`,
+    [params.role, params.nodeId, enabled, source, now],
+  );
+  return true;
+}
+
+export async function handleFactoryDetachCapabilityFromAgent(
+  db: PGlite,
+  role: FactoryRole,
+  nodeId: string,
+): Promise<boolean> {
+  await db.query(
+    `DELETE FROM agent_cap_edges
+     WHERE role = $1 AND (source_id = $2 OR target_id = $2)`,
+    [role, nodeId],
+  );
+  const res = await db.query<{ node_id: string }>(
+    `DELETE FROM agent_cap_nodes
+     WHERE role = $1 AND node_id = $2
+     RETURNING node_id`,
+    [role, nodeId],
+  );
+  return res.rows.length > 0;
+}
+
+export async function handleFactoryToggleAgentCapability(
+  db: PGlite,
+  role: FactoryRole,
+  nodeId: string,
+  enabled: boolean,
+): Promise<boolean> {
+  const now = Date.now();
+  const res = await db.query<{ node_id: string }>(
+    `UPDATE agent_cap_nodes
+     SET enabled = $3, updated_at = $4
+     WHERE role = $1 AND node_id = $2
+     RETURNING node_id`,
+    [role, nodeId, enabled, now],
+  );
+  return res.rows.length > 0;
+}
+
+export async function handleFactoryUpsertAgentCapabilityEdge(
+  db: PGlite,
+  role: FactoryRole,
+  edge: FactoryCapabilityEdgeRecord,
+): Promise<FactoryCapabilityEdgeRecord> {
+  await db.query(
+    `INSERT INTO agent_cap_edges (role, source_id, target_id, relation, weight)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (role, source_id, target_id, relation) DO UPDATE SET
+       weight = EXCLUDED.weight`,
+    [role, edge.sourceId, edge.targetId, edge.relation, edge.weight],
+  );
+  return edge;
+}
+
+export async function handleFactoryDeleteAgentCapabilityEdge(
+  db: PGlite,
+  role: FactoryRole,
+  sourceId: string,
+  targetId: string,
+  relation: FactoryCapabilityRelation,
+): Promise<boolean> {
+  const res = await db.query<{ source_id: string }>(
+    `DELETE FROM agent_cap_edges
+     WHERE role = $1 AND source_id = $2 AND target_id = $3 AND relation = $4
+     RETURNING source_id`,
+    [role, sourceId, targetId, relation],
+  );
+  return res.rows.length > 0;
+}
+
+/**
+ * Progressive disclosure skill loader (`load_skill` action):
+ * Loads full payloads for the requested `skillIds` from the specified agent's active graph
+ * and returns 1-hop child capabilities (`DEPENDS_ON` / `REQUIRES` / `APPLIES_TO`) so the agent
+ * can traverse deeper on demand without cluttering the initial context window.
+ */
+export async function handleFactoryLoadAgentSkills(
+  db: PGlite,
+  role: FactoryRole,
+  skillIds: readonly string[],
+): Promise<FactoryLoadedSkillResult> {
+  const cleanIds = Array.from(
+    new Set(skillIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+  );
+  if (cleanIds.length === 0) {
+    return { loadedNodes: [], unlockedChildren: [], totalTokens: 0 };
+  }
+
+  const snap = await handleFactoryListAgentCapabilities(db, role);
+  const activeById = new Map<string, FactoryAgentCapabilityNodeRecord>();
+  const activeByName = new Map<string, FactoryAgentCapabilityNodeRecord>();
+  for (const node of snap.nodes) {
+    if (!node.enabled || node.cascadedDisabled) continue;
+    activeById.set(node.id, node);
+    activeByName.set(node.name.toLowerCase(), node);
+  }
+
+  const loadedIds = new Set<string>();
+  const loadedNodes: FactoryCapabilityHydratedNode[] = [];
+  let totalTokens = 0;
+
+  for (const rawId of cleanIds) {
+    const match = activeById.get(rawId) ?? activeByName.get(rawId.toLowerCase());
+    if (!match || loadedIds.has(match.id)) continue;
+    loadedIds.add(match.id);
+    totalTokens += match.tokenCost;
+    loadedNodes.push({
+      id: match.id,
+      kind: match.kind,
+      name: match.name,
+      description: match.description,
+      payload: match.payload,
+      tokenCost: match.tokenCost,
+      score: 1.0,
+      hydratedViaDependency: false,
+    });
+  }
+
+  // Expose 1-hop child capabilities that depend on or apply to any loaded skill
+  const childIdsByParent = new Map<string, Set<string>>();
+  for (const edge of snap.edges) {
+    if (edge.relation === 'DEPENDS_ON' || edge.relation === 'REQUIRES' || edge.relation === 'APPLIES_TO') {
+      const set = childIdsByParent.get(edge.targetId) ?? new Set<string>();
+      set.add(edge.sourceId);
+      childIdsByParent.set(edge.targetId, set);
+    }
+  }
+
+  const unlockedSet = new Set<string>();
+  const unlockedChildren: FactorySkillIndexEntry[] = [];
+  for (const parentId of loadedIds) {
+    for (const childId of childIdsByParent.get(parentId) ?? []) {
+      if (loadedIds.has(childId) || unlockedSet.has(childId)) continue;
+      const child = activeById.get(childId);
+      if (!child) continue;
+      unlockedSet.add(childId);
+      unlockedChildren.push({
+        id: child.id,
+        name: child.name,
+        kind: child.kind,
+        description: child.description,
+        tokenCost: child.tokenCost,
+        childIds: [...(childIdsByParent.get(child.id) ?? [])].filter((id) => activeById.has(id)),
+      });
+    }
+  }
+
+  return {
+    loadedNodes,
+    unlockedChildren,
+    totalTokens,
+  };
 }
 
 function parseJsonStringArray(raw: unknown): string[] {

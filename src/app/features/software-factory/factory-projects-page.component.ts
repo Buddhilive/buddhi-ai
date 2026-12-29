@@ -2,9 +2,9 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import {
   LucideArrowRight,
+  LucideBot,
   LucideFactory,
   LucideFlaskConical,
-  LucideNetwork,
   LucidePlus,
   LucideSearch,
   LucideTrash2,
@@ -100,9 +100,9 @@ const PAGE_SIZE = 9;
           </div>
 
           <div class="flex shrink-0 items-center gap-2">
-            <a lkButton variant="outline" routerLink="/app/factory/capabilities" class="gap-2">
-              <lk-icon [icon]="CapabilitiesIcon" size="sm" />
-              <span>Capabilities</span>
+            <a lkButton variant="outline" routerLink="/app/factory/agents" class="gap-2">
+              <lk-icon [icon]="AgentsIcon" size="sm" />
+              <span>Agents</span>
             </a>
             <a lkButton variant="outline" routerLink="/app/factory/benchmark" class="gap-2">
               <lk-icon [icon]="BenchmarkIcon" size="sm" />
@@ -300,7 +300,7 @@ export class FactoryProjectsPageComponent implements OnInit {
   protected readonly deleteTarget = signal<FactoryProject | null>(null);
 
   protected readonly FactoryIcon = LucideFactory;
-  protected readonly CapabilitiesIcon = LucideNetwork;
+  protected readonly AgentsIcon = LucideBot;
   protected readonly BenchmarkIcon = LucideFlaskConical;
   protected readonly PlusIcon = LucidePlus;
   protected readonly SearchIcon = LucideSearch;

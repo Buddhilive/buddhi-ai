@@ -132,6 +132,31 @@ CREATE TABLE IF NOT EXISTS cap_edges (
   PRIMARY KEY (source_id, target_id, relation)
 );
 
+-- 4b. Per-Agent Capability Graph Membership & Edges (Role-Scoped Views over Shared Catalog)
+CREATE TABLE IF NOT EXISTS agent_cap_nodes (
+  role            TEXT NOT NULL,
+  node_id         TEXT NOT NULL REFERENCES cap_nodes(id) ON DELETE CASCADE,
+  enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+  source          TEXT NOT NULL DEFAULT 'builtin',
+  updated_at      BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (role, node_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_cap_nodes_role
+  ON agent_cap_nodes (role);
+
+CREATE TABLE IF NOT EXISTS agent_cap_edges (
+  role            TEXT NOT NULL,
+  source_id       TEXT NOT NULL REFERENCES cap_nodes(id) ON DELETE CASCADE,
+  target_id       TEXT NOT NULL REFERENCES cap_nodes(id) ON DELETE CASCADE,
+  relation        TEXT NOT NULL,
+  weight          REAL NOT NULL DEFAULT 1.0,
+  PRIMARY KEY (role, source_id, target_id, relation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_cap_edges_role
+  ON agent_cap_edges (role);
+
 -- 5. Inline Episodic Memory & Per-Turn Telemetry
 CREATE TABLE IF NOT EXISTS factory_episodic_notes (
   id              TEXT PRIMARY KEY,

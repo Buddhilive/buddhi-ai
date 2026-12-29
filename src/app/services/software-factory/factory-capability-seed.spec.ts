@@ -2,15 +2,28 @@ import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  FACTORY_AGENT_SEED_MAP,
   FACTORY_BUILTIN_CAPABILITY_EDGES,
   FACTORY_BUILTIN_CAPABILITY_NODES,
+  resetAgentCapabilities,
   seedFactoryCapabilities,
 } from './factory-capability-seed';
 import { FACTORY_SCHEMA_SQL } from './factory-db.sql';
+import {
+  formatProgressiveCapabilitiesForPrompt,
+  parseCodingResponse,
+  parseLoadSkillAction,
+} from './factory-protocol';
 import { ensureFactoryWasm, type FactoryWasmKernel } from './factory-wasm-bridge';
 import {
+  handleFactoryAttachCapabilityToAgent,
+  handleFactoryDetachCapabilityFromAgent,
   handleFactoryHydrateCapabilities,
+  handleFactoryListAgentCapabilities,
+  handleFactoryLoadAgentSkills,
+  handleFactoryToggleAgentCapability,
   handleFactoryUpsertCapabilityEmbeddings,
+  handleFactoryUpsertCapabilityNode,
 } from './factory-worker-handlers';
 import type { FactoryCapabilitySeedEdge, FactoryCapabilitySeedNode } from './factory.types';
 
@@ -172,5 +185,96 @@ describe('Phase 2: Procedural Capability Graph Seeding & Hydration', () => {
     expect(hydrated.nodes.length).toBeGreaterThan(0);
     expect(hydrated.nodes[0].id).toBe('tool:patch_file');
     expect(hydrated.totalTokens).toBeLessThanOrEqual(800);
+  });
+
+  it('seeds role-specific per-agent graphs and cascades disables to dependent child nodes', async () => {
+    await seedFactoryCapabilities(db, wasm);
+
+    const baSnap = await handleFactoryListAgentCapabilities(db, 'business_analyst');
+    expect(baSnap.nodes.map((n) => n.id)).toEqual(
+      expect.arrayContaining([...FACTORY_AGENT_SEED_MAP.business_analyst]),
+    );
+    expect(baSnap.nodes.some((n) => n.id === 'skill:nextjs-server-actions')).toBe(false);
+
+    // Disable parent skill `skill:nextjs-app-router` on engineer -> dependent children cascade-disable
+    await handleFactoryToggleAgentCapability(db, 'engineer', 'skill:nextjs-app-router', false);
+    const engSnap = await handleFactoryListAgentCapabilities(db, 'engineer');
+    const rscNode = engSnap.nodes.find((n) => n.id === 'skill:nextjs-rsc-vs-client');
+    expect(rscNode?.enabled).toBe(true);
+    expect(rscNode?.cascadedDisabled).toBe(true);
+    expect(rscNode?.disabledByParentIds).toContain('skill:nextjs-app-router');
+
+    // Runtime hydration skips both disabled parent and cascade-disabled children
+    const hydrated = await handleFactoryHydrateCapabilities(db, wasm, {
+      query: 'nextjs app router rsc client component',
+      context: {
+        phase: 'coding',
+        role: 'engineer',
+        language: 'tsx',
+        compute_mode: 'webcontainer',
+        flags: [],
+      },
+      tokenBudget: 1200,
+    });
+    const hydratedIds = hydrated.nodes.map((n) => n.id);
+    expect(hydratedIds).not.toContain('skill:nextjs-app-router');
+    expect(hydratedIds).not.toContain('skill:nextjs-rsc-vs-client');
+  });
+
+  it('supports shared custom skills, per-agent detach, per-agent reset preserving custom skills, and load_skill progressive disclosure', async () => {
+    await seedFactoryCapabilities(db, wasm);
+
+    // Create a custom skill and attach to both engineer and architect
+    await handleFactoryUpsertCapabilityNode(db, wasm, {
+      id: 'skill:custom-zustand',
+      kind: 'skill',
+      name: 'custom-zustand',
+      description: 'Zustand state store conventions',
+      payload: { playbook: 'Use slice pattern with immer middleware.' },
+      preconditions: [{ key: 'phase', op: 'in', value: ['architecture', 'coding'] }],
+      source: 'user',
+    });
+    await handleFactoryAttachCapabilityToAgent(db, {
+      role: 'engineer',
+      nodeId: 'skill:custom-zustand',
+      source: 'user',
+    });
+    await handleFactoryAttachCapabilityToAgent(db, {
+      role: 'architect',
+      nodeId: 'skill:custom-zustand',
+      source: 'user',
+    });
+
+    // Detach from architect only — stays on engineer and in catalog
+    await handleFactoryDetachCapabilityFromAgent(db, 'architect', 'skill:custom-zustand');
+    const archSnap = await handleFactoryListAgentCapabilities(db, 'architect');
+    expect(archSnap.nodes.some((n) => n.id === 'skill:custom-zustand')).toBe(false);
+    expect(archSnap.catalogNodes.some((n) => n.id === 'skill:custom-zustand')).toBe(true);
+
+    // Disable a built-in on engineer, then reset engineer defaults -> built-in restored, custom skill preserved
+    await handleFactoryToggleAgentCapability(db, 'engineer', 'skill:nextjs-app-router', false);
+    await resetAgentCapabilities(db, wasm, 'engineer');
+    const engResetSnap = await handleFactoryListAgentCapabilities(db, 'engineer');
+    expect(engResetSnap.nodes.find((n) => n.id === 'skill:nextjs-app-router')?.enabled).toBe(true);
+    expect(engResetSnap.nodes.some((n) => n.id === 'skill:custom-zustand')).toBe(true);
+
+    // Progressive disclosure: load_skill returns full payload + 1-hop unlocked child skills
+    const loaded = await handleFactoryLoadAgentSkills(db, 'engineer', ['skill:nextjs-app-router']);
+    expect(loaded.loadedNodes.map((n) => n.id)).toEqual(['skill:nextjs-app-router']);
+    expect(loaded.unlockedChildren.map((c) => c.id)).toContain('skill:nextjs-rsc-vs-client');
+
+    // Protocol parsing & progressive formatter
+    expect(
+      parseLoadSkillAction('{"action":"load_skill","skillIds":["skill:nextjs-app-router"]}'),
+    ).toEqual(['skill:nextjs-app-router']);
+    const parsedCoding = parseCodingResponse(
+      '{"action":"load_skill","skillIds":["skill:nextjs-app-router"]}',
+      true,
+      true,
+    );
+    expect(parsedCoding.ok && parsedCoding.value.kind === 'load_skill').toBe(true);
+    const formatted = formatProgressiveCapabilitiesForPrompt(loaded.loadedNodes, loaded);
+    expect(formatted).toContain('LOADED SKILL PLAYBOOKS:');
+    expect(formatted).toContain('UNLOCKED CHILD CAPABILITIES');
   });
 });

@@ -7,6 +7,7 @@ import type {
   FactoryChatChannel,
   FactoryEpisodicNote,
   FactoryFileRecord,
+  FactoryLoadedSkillResult,
   FactoryLogDigestResult,
   FactoryMessageRecord,
   FactoryPackItem,
@@ -21,6 +22,7 @@ import type {
 export const FACTORY_MAX_ACTIVE_INPUT_TOKENS = 5600;
 export const FACTORY_MAX_CONTEXT_WINDOW = 8192;
 export const FACTORY_MAX_RLM_DEPTH = 1;
+export const FACTORY_MAX_SKILL_LOAD_HOPS = 2;
 export const FACTORY_MAX_QA_RETRIES = 3;
 export const FACTORY_CHAT_RECENT_WINDOW = 4;
 export const FACTORY_CHAT_COMPACT_THRESHOLD = 6;
@@ -32,10 +34,12 @@ export type ParseResult<T> =
 
 export type CodingModelResponse =
   | { readonly kind: 'inspect_ast'; readonly query: FactoryRlmQuery }
+  | { readonly kind: 'load_skill'; readonly skillIds: readonly string[] }
   | { readonly kind: 'code'; readonly content: string };
 
 export type QaModelAction =
   | { readonly action: 'inspect_ast'; readonly query: FactoryRlmQuery }
+  | { readonly action: 'load_skill'; readonly skillIds: readonly string[] }
   | {
       readonly action: 'patch_file';
       readonly path: string;
@@ -424,13 +428,47 @@ function parseRlmQueryObject(raw: unknown): FactoryRlmQuery | null {
 }
 
 /**
- * Extracts code from a Coding phase turn, or recognizes a Depth-1 `inspect_ast` JSON request
- * when `allowRlm` is true.
+ * Recognizes an on-demand `load_skill` JSON action emitted by an agent during progressive disclosure:
+ * `{"action":"load_skill","skillIds":["skill:nextjs-app-router"]}` or `{"action":"load_skill","skillId":"..."}`.
  */
-export function parseCodingResponse(raw: string, allowRlm: boolean): ParseResult<CodingModelResponse> {
+export function parseLoadSkillAction(raw: string): readonly string[] | null {
+  const jsonAttempt = extractJsonObject(raw);
+  if (!jsonAttempt.ok) return null;
+  const obj = jsonAttempt.value;
+  const action = typeof obj['action'] === 'string' ? obj['action'].trim() : '';
+  if (action !== 'load_skill') return null;
+
+  const ids: string[] = [];
+  if (Array.isArray(obj['skillIds'])) {
+    for (const item of obj['skillIds']) {
+      if (typeof item === 'string' && item.trim()) ids.push(item.trim());
+    }
+  }
+  if (typeof obj['skillId'] === 'string' && obj['skillId'].trim()) {
+    ids.push(obj['skillId'].trim());
+  }
+  return ids.length > 0 ? Array.from(new Set(ids)) : null;
+}
+
+/**
+ * Extracts code from a Coding phase turn, or recognizes a `load_skill` or Depth-1 `inspect_ast`
+ * JSON request when permitted.
+ */
+export function parseCodingResponse(
+  raw: string,
+  allowRlm: boolean,
+  allowLoadSkill = false,
+): ParseResult<CodingModelResponse> {
   const trimmed = raw.trim();
   if (!trimmed) {
     return { ok: false, error: 'Model returned empty code output.' };
+  }
+
+  if (allowLoadSkill) {
+    const skillIds = parseLoadSkillAction(trimmed);
+    if (skillIds && skillIds.length > 0) {
+      return { ok: true, value: { kind: 'load_skill', skillIds } };
+    }
   }
 
   if (allowRlm) {
@@ -486,6 +524,14 @@ export function parseQaActionResponse(raw: string): ParseResult<QaModelAction> {
       ? obj['bugLesson'].trim()
       : undefined;
 
+  if (action === 'load_skill') {
+    const skillIds = parseLoadSkillAction(raw);
+    if (!skillIds || skillIds.length === 0) {
+      return { ok: false, error: 'load_skill requires non-empty "skillIds" string array.' };
+    }
+    return { ok: true, value: { action: 'load_skill', skillIds } };
+  }
+
   if (action === 'inspect_ast') {
     const query = parseRlmQueryObject(obj['query'] ?? obj);
     if (!query) {
@@ -537,8 +583,65 @@ export function parseQaActionResponse(raw: string): ParseResult<QaModelAction> {
 
   return {
     ok: false,
-    error: `Unsupported QA action "${action}". Expected "patch_file", "write_file", or "inspect_ast".`,
+    error: `Unsupported QA action "${action}". Expected "patch_file", "write_file", "inspect_ast", or "load_skill".`,
   };
+}
+
+/**
+ * Progressive-disclosure capability formatter:
+ * - Always renders critical `rule` and `tool` nodes concisely.
+ * - Renders `skill` nodes as a compact 1-line index (`- [SKILL:id] name — description`)
+ *   unless expanded via `load_skill` (in which case their full playbook/snippet is injected
+ *   along with any unlocked 1-hop child capabilities).
+ */
+export function formatProgressiveCapabilitiesForPrompt(
+  nodes: readonly FactoryCapabilityHydratedNode[],
+  loadedResult?: FactoryLoadedSkillResult | null,
+): string {
+  if (nodes.length === 0 && (!loadedResult || loadedResult.loadedNodes.length === 0)) {
+    return '';
+  }
+
+  const loadedIds = new Set((loadedResult?.loadedNodes ?? []).map((n) => n.id));
+  const sections: string[] = [];
+
+  const rulesAndTools = nodes.filter((n) => n.kind !== 'skill');
+  if (rulesAndTools.length > 0) {
+    sections.push(formatCapabilitiesForPrompt(rulesAndTools));
+  }
+
+  const indexedSkills = nodes.filter((n) => n.kind === 'skill' && !loadedIds.has(n.id));
+  if (indexedSkills.length > 0) {
+    const indexLines = indexedSkills.map(
+      (s) => `- [SKILL:${s.id}] ${s.name}: ${s.description}`,
+    );
+    sections.push(
+      [
+        'AVAILABLE ROLE SKILLS (compact index — emit {"action":"load_skill","skillIds":["<id>"]} if you need a full playbook):',
+        ...indexLines,
+      ].join('\n'),
+    );
+  }
+
+  if (loadedResult && loadedResult.loadedNodes.length > 0) {
+    sections.push(
+      `LOADED SKILL PLAYBOOKS:\n${formatCapabilitiesForPrompt(loadedResult.loadedNodes)}`,
+    );
+  }
+
+  if (loadedResult && loadedResult.unlockedChildren.length > 0) {
+    const childLines = loadedResult.unlockedChildren.map(
+      (c) => `- [${c.kind.toUpperCase()}:${c.id}] ${c.name}: ${c.description}`,
+    );
+    sections.push(
+      [
+        'UNLOCKED CHILD CAPABILITIES (call load_skill to expand):',
+        ...childLines,
+      ].join('\n'),
+    );
+  }
+
+  return sections.filter(Boolean).join('\n\n');
 }
 
 export function formatCapabilitiesForPrompt(

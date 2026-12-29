@@ -1,10 +1,13 @@
 import { Component, computed, effect, input, output, signal } from '@angular/core';
 import {
+  LucideAlertTriangle,
   LucideDownload,
+  LucideLock,
   LucidePlus,
   LucideRotateCcw,
   LucideSave,
   LucideTrash2,
+  LucideUnlink,
   LucideX,
 } from '@lucide/angular';
 import { LkBadge } from '../../../components/ui/badge';
@@ -13,13 +16,16 @@ import { LkIcon } from '../../../components/ui/icon/icon';
 import { LkInput } from '../../../components/ui/input';
 import { LkLabel } from '../../../components/ui/label';
 import { exportCapabilityToSkillMarkdown } from '../../../services/software-factory/factory-capability-graph.service';
-import type {
-  FactoryCapabilityEdgeRecord,
-  FactoryCapabilityKind,
-  FactoryCapabilityNodeRecord,
-  FactoryCapabilityNodeUpsertInput,
-  FactoryCapabilityPredicate,
-  FactoryCapabilityRelation,
+import {
+  FACTORY_ROLE_LABELS,
+  type FactoryAgentCapabilityNodeRecord,
+  type FactoryCapabilityEdgeRecord,
+  type FactoryCapabilityKind,
+  type FactoryCapabilityNodeRecord,
+  type FactoryCapabilityNodeUpsertInput,
+  type FactoryCapabilityPredicate,
+  type FactoryCapabilityRelation,
+  type FactoryRole,
 } from '../../../services/software-factory/factory.types';
 
 @Component({
@@ -30,11 +36,19 @@ import type {
   },
   template: `
     <div class="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-      <div class="min-w-0">
-        <h2 class="truncate text-sm font-semibold">
-          {{ isNew() ? 'New Capability Node' : name() || 'Capability Inspector' }}
-        </h2>
-        <p class="truncate text-xs text-muted-foreground">{{ id() }}</p>
+      <div class="min-w-0 space-y-0.5">
+        <div class="flex items-center gap-1.5">
+          <h2 class="truncate text-sm font-semibold">
+            {{ isNew() ? 'New Custom Skill / Rule' : name() || 'Capability Inspector' }}
+          </h2>
+          @if (isBuiltinReadOnly()) {
+            <span lkBadge variant="secondary" class="gap-1 text-[10px]">
+              <lk-icon [icon]="LockIcon" size="xs" />
+              <span>Seeded</span>
+            </span>
+          }
+        </div>
+        <p class="truncate font-mono text-[11px] text-muted-foreground">{{ id() }}</p>
       </div>
       <button lkButton type="button" variant="ghost" size="icon" (click)="closed.emit()">
         <lk-icon [icon]="CloseIcon" size="sm" />
@@ -42,19 +56,63 @@ import type {
     </div>
 
     <div class="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
-      <div class="flex items-center justify-between rounded-md border border-border bg-muted/30 px-3 py-2">
-        <div>
-          <div class="font-medium">Enabled in Software Factory</div>
-          <div class="text-[11px] text-muted-foreground">
-            Disabled nodes are skipped by Rust WASM capability_gate.
-          </div>
+      <!-- Shared Usage Banner -->
+      @if (!isNew() && attachedRoles().length > 0) {
+        <div class="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/20 px-3 py-2 text-[11px]">
+          <span class="font-medium text-muted-foreground">
+            Used by {{ attachedRoles().length }} {{ attachedRoles().length === 1 ? 'agent' : 'agents' }}:
+          </span>
+          @for (r of attachedRoles(); track r) {
+            <span lkBadge variant="outline" class="text-[10px]">{{ roleLabel(r) }}</span>
+          }
+          @if (!isBuiltinReadOnly() && attachedRoles().length > 1) {
+            <span class="w-full text-[10px] text-muted-foreground">
+              Editing this shared custom capability updates it for all attached agents.
+            </span>
+          }
         </div>
-        <input
-          type="checkbox"
-          class="size-4 accent-primary"
-          [checked]="enabled()"
-          (change)="enabled.set($any($event.target).checked)"
-        />
+      }
+
+      <!-- Enabled Toggle -->
+      <div class="space-y-2 rounded-md border border-border bg-muted/30 px-3 py-2">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="font-medium">
+              {{ agentRole() ? 'Enabled for ' + roleLabel(agentRole()!) : 'Enabled in Software Factory' }}
+            </div>
+            <div class="text-[11px] text-muted-foreground">
+              Disabled nodes are excluded from this agent's runtime context.
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            class="size-4 accent-primary"
+            [checked]="enabled()"
+            (change)="onToggleEnabled($any($event.target).checked)"
+          />
+        </div>
+
+        @if (!enabled() && dependentChildNames().length > 0) {
+          <div class="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-600 dark:text-amber-400">
+            <lk-icon [icon]="WarnIcon" size="xs" class="mt-0.5 shrink-0" />
+            <span>
+              Cascade warning: disabling this node will also disable
+              <strong>{{ dependentChildNames().length }}</strong> dependent
+              {{ dependentChildNames().length === 1 ? 'node' : 'nodes' }} at runtime
+              ({{ dependentChildNames().join(', ') }}).
+            </span>
+          </div>
+        }
+
+        @if (cascadedDisabledParents().length > 0) {
+          <div class="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-600 dark:text-amber-400">
+            <lk-icon [icon]="WarnIcon" size="xs" class="mt-0.5 shrink-0" />
+            <span>
+              Effectively disabled at runtime because prerequisite(s) are disabled:
+              <strong>{{ cascadedDisabledParents().join(', ') }}</strong>.
+            </span>
+          </div>
+        }
       </div>
 
       <div class="grid grid-cols-2 gap-3">
@@ -62,13 +120,16 @@ import type {
           <label lkLabel for="cap-kind">Kind</label>
           <select
             id="cap-kind"
-            class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+            class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs disabled:opacity-60"
+            [disabled]="isBuiltinReadOnly()"
             [value]="kind()"
             (change)="kind.set($any($event.target).value)"
           >
             <option value="skill">skill</option>
-            <option value="tool">tool</option>
             <option value="rule">rule</option>
+            @if (!agentRole() || !isNew()) {
+              <option value="tool">tool</option>
+            }
           </select>
         </div>
 
@@ -80,6 +141,7 @@ import type {
             type="number"
             min="1"
             class="h-8 text-xs"
+            [disabled]="isBuiltinReadOnly()"
             [value]="tokenCost()"
             (input)="tokenCost.set(+$any($event.target).value || 100)"
           />
@@ -104,6 +166,7 @@ import type {
           lkInput
           id="cap-name"
           class="h-8 text-xs"
+          [disabled]="isBuiltinReadOnly()"
           [value]="name()"
           (input)="name.set($any($event.target).value)"
         />
@@ -114,7 +177,8 @@ import type {
         <textarea
           id="cap-desc"
           rows="2"
-          class="w-full rounded-md border border-input bg-background p-2 text-xs outline-none focus-visible:border-ring"
+          class="w-full rounded-md border border-input bg-background p-2 text-xs outline-none focus-visible:border-ring disabled:opacity-60"
+          [disabled]="isBuiltinReadOnly()"
           [value]="description()"
           (input)="description.set($any($event.target).value)"
         ></textarea>
@@ -126,6 +190,7 @@ import type {
           lkInput
           id="cap-tags"
           class="h-8 text-xs"
+          [disabled]="isBuiltinReadOnly()"
           [value]="tagsText()"
           (input)="tagsText.set($any($event.target).value)"
         />
@@ -136,18 +201,20 @@ import type {
         <textarea
           id="cap-playbook"
           rows="4"
-          class="w-full rounded-md border border-input bg-background p-2 font-mono text-[11px] outline-none focus-visible:border-ring"
+          class="w-full rounded-md border border-input bg-background p-2 font-mono text-[11px] outline-none focus-visible:border-ring disabled:opacity-60"
+          [disabled]="isBuiltinReadOnly()"
           [value]="playbookText()"
           (input)="playbookText.set($any($event.target).value)"
         ></textarea>
       </div>
 
       <div class="space-y-1">
-        <label lkLabel for="cap-starter">Starter Snippet (Injected into Prompts)</label>
+        <label lkLabel for="cap-starter">Starter Snippet (Injected on load_skill)</label>
         <textarea
           id="cap-starter"
           rows="4"
-          class="w-full rounded-md border border-input bg-background p-2 font-mono text-[11px] outline-none focus-visible:border-ring"
+          class="w-full rounded-md border border-input bg-background p-2 font-mono text-[11px] outline-none focus-visible:border-ring disabled:opacity-60"
+          [disabled]="isBuiltinReadOnly()"
           [value]="starterSnippet()"
           (input)="starterSnippet.set($any($event.target).value)"
         ></textarea>
@@ -160,6 +227,7 @@ import type {
           id="cap-verify"
           class="h-8 font-mono text-xs"
           placeholder="e.g. npx tsc --noEmit && npx vitest run"
+          [disabled]="isBuiltinReadOnly()"
           [value]="verifyCheck()"
           (input)="verifyCheck.set($any($event.target).value)"
         />
@@ -170,7 +238,8 @@ import type {
         <textarea
           id="cap-preconds"
           rows="3"
-          class="w-full rounded-md border border-input bg-background p-2 font-mono text-[11px] outline-none focus-visible:border-ring"
+          class="w-full rounded-md border border-input bg-background p-2 font-mono text-[11px] outline-none focus-visible:border-ring disabled:opacity-60"
+          [disabled]="isBuiltinReadOnly()"
           [value]="preconditionsJson()"
           (input)="preconditionsJson.set($any($event.target).value)"
         ></textarea>
@@ -178,7 +247,7 @@ import type {
 
       @if (!isNew()) {
         <div class="space-y-2 border-t border-border pt-3">
-          <div class="font-semibold">Graph Edges</div>
+          <div class="font-semibold">Agent Graph Edges</div>
           <div class="space-y-1.5">
             @for (edge of connectedEdges(); track edge.sourceId + edge.targetId + edge.relation) {
               <div class="flex items-center justify-between gap-2 rounded border border-border/70 px-2 py-1">
@@ -198,6 +267,8 @@ import type {
                   <lk-icon [icon]="TrashIcon" size="xs" />
                 </button>
               </div>
+            } @empty {
+              <p class="text-[11px] text-muted-foreground">No edges connected to this node in this agent's graph.</p>
             }
           </div>
 
@@ -243,7 +314,7 @@ import type {
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border p-3">
-      <div class="flex items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5">
         @if (!isNew() && node(); as current) {
           <button
             lkButton
@@ -256,48 +327,88 @@ import type {
             <lk-icon [icon]="DownloadIcon" size="xs" />
             <span>SKILL.md</span>
           </button>
+
           @if (current.source === 'builtin') {
-            <button
-              lkButton
-              type="button"
-              variant="outline"
-              size="sm"
-              class="gap-1"
-              (click)="resetRequested.emit(current.id)"
-            >
-              <lk-icon [icon]="ResetIcon" size="xs" />
-              <span>Reset</span>
-            </button>
+            @if (!agentRole()) {
+              <button
+                lkButton
+                type="button"
+                variant="outline"
+                size="sm"
+                class="gap-1"
+                (click)="resetRequested.emit(current.id)"
+              >
+                <lk-icon [icon]="ResetIcon" size="xs" />
+                <span>Reset</span>
+              </button>
+            }
           } @else {
-            <button
-              lkButton
-              type="button"
-              variant="destructive"
-              size="sm"
-              class="gap-1"
-              (click)="deleted.emit(current.id)"
-            >
-              <lk-icon [icon]="TrashIcon" size="xs" />
-              <span>Delete</span>
-            </button>
+            @if (agentRole()) {
+              <button
+                lkButton
+                type="button"
+                variant="outline"
+                size="sm"
+                class="gap-1"
+                title="Remove from this agent's graph only (stays in shared catalog)"
+                (click)="detached.emit(current.id)"
+              >
+                <lk-icon [icon]="UnlinkIcon" size="xs" />
+                <span>Detach</span>
+              </button>
+              <button
+                lkButton
+                type="button"
+                variant="destructive"
+                size="sm"
+                class="gap-1"
+                [title]="
+                  attachedRoles().length > 1
+                    ? 'Delete from shared catalog (removes from all ' + attachedRoles().length + ' agents)'
+                    : 'Delete from shared catalog'
+                "
+                (click)="deleted.emit(current.id)"
+              >
+                <lk-icon [icon]="TrashIcon" size="xs" />
+                <span>Delete{{ attachedRoles().length > 1 ? ' (' + attachedRoles().length + ')' : '' }}</span>
+              </button>
+            } @else {
+              <button
+                lkButton
+                type="button"
+                variant="destructive"
+                size="sm"
+                class="gap-1"
+                (click)="deleted.emit(current.id)"
+              >
+                <lk-icon [icon]="TrashIcon" size="xs" />
+                <span>Delete</span>
+              </button>
+            }
           }
         }
       </div>
 
-      <button lkButton type="button" size="sm" class="gap-1.5" (click)="onSave()">
-        <lk-icon [icon]="SaveIcon" size="xs" />
-        <span>Save</span>
-      </button>
+      @if (!isBuiltinReadOnly()) {
+        <button lkButton type="button" size="sm" class="gap-1.5" (click)="onSave()">
+          <lk-icon [icon]="SaveIcon" size="xs" />
+          <span>Save</span>
+        </button>
+      }
     </div>
   `,
 })
 export class CapabilityInspectorDrawerComponent {
   readonly node = input<FactoryCapabilityNodeRecord | null>(null);
+  readonly agentNode = input<FactoryAgentCapabilityNodeRecord | null>(null);
+  readonly agentRole = input<FactoryRole | null>(null);
   readonly isNew = input<boolean>(false);
   readonly allNodes = input.required<readonly FactoryCapabilityNodeRecord[]>();
   readonly allEdges = input.required<readonly FactoryCapabilityEdgeRecord[]>();
 
   readonly saved = output<FactoryCapabilityNodeUpsertInput>();
+  readonly toggled = output<{ readonly id: string; readonly enabled: boolean }>();
+  readonly detached = output<string>();
   readonly deleted = output<string>();
   readonly resetRequested = output<string>();
   readonly edgeAdded = output<FactoryCapabilityEdgeRecord>();
@@ -307,9 +418,12 @@ export class CapabilityInspectorDrawerComponent {
   protected readonly CloseIcon = LucideX;
   protected readonly SaveIcon = LucideSave;
   protected readonly TrashIcon = LucideTrash2;
+  protected readonly UnlinkIcon = LucideUnlink;
   protected readonly ResetIcon = LucideRotateCcw;
   protected readonly DownloadIcon = LucideDownload;
   protected readonly PlusIcon = LucidePlus;
+  protected readonly LockIcon = LucideLock;
+  protected readonly WarnIcon = LucideAlertTriangle;
 
   protected readonly id = signal('');
   protected readonly kind = signal<FactoryCapabilityKind>('skill');
@@ -326,6 +440,38 @@ export class CapabilityInspectorDrawerComponent {
 
   protected readonly newEdgeRelation = signal<FactoryCapabilityRelation>('DEPENDS_ON');
   protected readonly newEdgeTargetId = signal('');
+
+  protected readonly isBuiltinReadOnly = computed(() => {
+    if (this.isNew()) return false;
+    return this.agentRole() !== null && this.node()?.source === 'builtin';
+  });
+
+  protected readonly attachedRoles = computed<readonly FactoryRole[]>(() => {
+    return this.agentNode()?.attachedRoles ?? [];
+  });
+
+  protected readonly cascadedDisabledParents = computed<readonly string[]>(() => {
+    const parentIds = this.agentNode()?.disabledByParentIds ?? [];
+    if (parentIds.length === 0) return [];
+    const byId = new Map(this.allNodes().map((n) => [n.id, n.name]));
+    return parentIds.map((id) => byId.get(id) ?? id);
+  });
+
+  protected readonly dependentChildNames = computed<readonly string[]>(() => {
+    const curId = this.node()?.id;
+    if (!curId) return [];
+    const byId = new Map(this.allNodes().map((n) => [n.id, n.name]));
+    const childIds = new Set<string>();
+    for (const edge of this.allEdges()) {
+      if (
+        edge.targetId === curId &&
+        (edge.relation === 'DEPENDS_ON' || edge.relation === 'REQUIRES')
+      ) {
+        childIds.add(edge.sourceId);
+      }
+    }
+    return [...childIds].map((id) => byId.get(id) ?? id);
+  });
 
   protected readonly connectedEdges = computed(() => {
     const curId = this.node()?.id;
@@ -348,12 +494,12 @@ export class CapabilityInspectorDrawerComponent {
         this.kind.set('skill');
         this.name.set('');
         this.description.set('');
-        this.tagsText.set('nextjs, custom');
+        this.tagsText.set('custom');
         this.enabled.set(true);
         this.tokenCost.set(120);
         this.playbookText.set('');
         this.starterSnippet.set('');
-        this.verifyCheck.set('npx tsc --noEmit');
+        this.verifyCheck.set('');
         this.preconditionsJson.set(
           JSON.stringify([{ key: 'phase', op: 'in', value: ['coding', 'verification'] }], null, 2),
         );
@@ -386,7 +532,20 @@ export class CapabilityInspectorDrawerComponent {
     });
   }
 
+  protected roleLabel(role: FactoryRole): string {
+    return FACTORY_ROLE_LABELS[role] ?? role;
+  }
+
+  protected onToggleEnabled(next: boolean): void {
+    this.enabled.set(next);
+    const current = this.node();
+    if (!this.isNew() && current && this.agentRole() !== null) {
+      this.toggled.emit({ id: current.id, enabled: next });
+    }
+  }
+
   protected onSave(): void {
+    if (this.isBuiltinReadOnly()) return;
     const cleanId = this.id().trim();
     const cleanName = this.name().trim();
     if (!cleanId || !cleanName) {

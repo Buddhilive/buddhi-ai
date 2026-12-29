@@ -720,7 +720,7 @@ export class FactoryBenchmarkRunnerService {
       if (!parsed.ok) continue;
 
       const action = parsed.value;
-      if (action.action === 'inspect_ast') continue;
+      if (action.action === 'inspect_ast' || action.action === 'load_skill') continue;
 
       const idx = workingFiles.findIndex((f) => f.path === action.path);
       if (action.action === 'patch_file' && idx >= 0) {

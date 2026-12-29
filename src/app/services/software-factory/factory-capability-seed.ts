@@ -1,9 +1,12 @@
 import type { PGlite } from '@electric-sql/pglite';
 import type { FactoryWasmKernel } from './factory-wasm-bridge';
-import type {
-  FactoryCapabilitySeedEdge,
-  FactoryCapabilitySeedNode,
-  FactoryCapabilitySeedResult,
+import {
+  FACTORY_ROLES,
+  type FactoryCapabilityPredicate,
+  type FactoryCapabilitySeedEdge,
+  type FactoryCapabilitySeedNode,
+  type FactoryCapabilitySeedResult,
+  type FactoryRole,
 } from './factory.types';
 
 /**
@@ -530,6 +533,117 @@ export const FACTORY_BUILTIN_CAPABILITY_EDGES: readonly FactoryCapabilitySeedEdg
   { sourceId: 'rule:dag-acyclic-order', targetId: 'skill:blueprint-dag-architect', relation: 'APPLIES_TO', weight: 1.0 },
 ];
 
+/**
+ * Role-specific built-in capability membership for each specialized Software Factory agent.
+ * Keeps each agent's capability graph focused on its role responsibilities to minimize context clutter.
+ */
+export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly string[]>> = {
+  business_analyst: [
+    'tool:search_knowledge_base',
+    'tool:search_openalex',
+    'tool:pm_manage_kanban',
+    'tool:write_file',
+    'skill:prd-contract-writer',
+    'rule:prd-json-only',
+  ],
+  product_manager: [
+    'tool:pm_manage_kanban',
+    'skill:prd-contract-writer',
+    'rule:prd-json-only',
+  ],
+  architect: [
+    'skill:blueprint-dag-architect',
+    'skill:nextjs-app-router',
+    'skill:nextjs-route-handlers',
+    'skill:nextjs-pglite-data',
+    'rule:dag-acyclic-order',
+    'rule:nextjs-webpack-wasm-compat',
+  ],
+  engineer: [
+    'tool:write_file',
+    'tool:patch_file',
+    'tool:inspect_ast',
+    'tool:run_sandbox_cmd',
+    'skill:nextjs-app-router',
+    'skill:nextjs-rsc-vs-client',
+    'skill:nextjs-route-handlers',
+    'skill:nextjs-server-actions',
+    'skill:nextjs-tailwind-ui',
+    'skill:nextjs-pglite-data',
+    'skill:nextjs-testing-verify',
+    'rule:ts-strict-types',
+    'rule:nextjs-webpack-wasm-compat',
+    'rule:minimal-diff-patch',
+    'rule:rlm-depth-1-budget',
+  ],
+  qa_engineer: [
+    'tool:run_sandbox_cmd',
+    'tool:patch_file',
+    'tool:write_file',
+    'tool:inspect_ast',
+    'skill:nextjs-testing-verify',
+    'skill:nextjs-app-router',
+    'skill:nextjs-rsc-vs-client',
+    'skill:nextjs-route-handlers',
+    'skill:nextjs-pglite-data',
+    'rule:qa-root-cause-fix',
+    'rule:minimal-diff-patch',
+    'rule:ts-strict-types',
+    'rule:rlm-depth-1-budget',
+    'rule:nextjs-webpack-wasm-compat',
+  ],
+};
+
+function resolveRolesForNode(
+  nodeId: string,
+  preconditions: readonly FactoryCapabilityPredicate[],
+): readonly FactoryRole[] {
+  const mappedRoles = FACTORY_ROLES.filter((role) => FACTORY_AGENT_SEED_MAP[role].includes(nodeId));
+  if (mappedRoles.length > 0) {
+    return mappedRoles;
+  }
+
+  const rolePred = preconditions.find((p) => p.key === 'role');
+  if (rolePred) {
+    if (rolePred.op === 'eq' && typeof rolePred.value === 'string') {
+      const matched = FACTORY_ROLES.filter((r) => r === rolePred.value);
+      if (matched.length > 0) return matched;
+    }
+    if (rolePred.op === 'in' && Array.isArray(rolePred.value)) {
+      const matched = FACTORY_ROLES.filter((r) => (rolePred.value as unknown[]).includes(r));
+      if (matched.length > 0) return matched;
+    }
+  }
+
+  const phasePred = preconditions.find((p) => p.key === 'phase');
+  if (phasePred) {
+    const phases =
+      phasePred.op === 'eq' && typeof phasePred.value === 'string'
+        ? [phasePred.value]
+        : phasePred.op === 'in' && Array.isArray(phasePred.value)
+          ? phasePred.value.filter((v): v is string => typeof v === 'string')
+          : [];
+    const roles = new Set<FactoryRole>();
+    for (const ph of phases) {
+      if (ph === 'requirements') {
+        roles.add('business_analyst');
+        roles.add('product_manager');
+      } else if (ph === 'architecture') {
+        roles.add('architect');
+      } else if (ph === 'coding') {
+        roles.add('engineer');
+      } else if (ph === 'verification') {
+        roles.add('qa_engineer');
+      } else if (ph === 'documentation') {
+        roles.add('business_analyst');
+      }
+    }
+    if (roles.size > 0) return [...roles];
+  }
+
+  return ['engineer'];
+}
+
 export function serializeCapabilityForTokenCount(node: FactoryCapabilitySeedNode): string {
   return `[${node.kind.toUpperCase()}] ${node.name}: ${node.description}\n${JSON.stringify(node.payload)}`;
 }
@@ -570,11 +684,17 @@ export async function seedFactoryCapabilities(
 
   if (!force && !options?.nodes) {
     const activeIds = nodes.map((n) => n.id);
-    const existingRes = await db.query<{ cnt: number }>(
-      `SELECT COUNT(*)::int AS cnt FROM cap_nodes WHERE id = ANY($1::text[])`,
-      [activeIds],
-    );
-    if (Number(existingRes.rows[0]?.cnt ?? 0) === nodes.length) {
+    const [existingRes, agentCountRes] = await Promise.all([
+      db.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM cap_nodes WHERE id = ANY($1::text[])`,
+        [activeIds],
+      ),
+      db.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM agent_cap_nodes`),
+    ]);
+    if (
+      Number(existingRes.rows[0]?.cnt ?? 0) === nodes.length &&
+      Number(agentCountRes.rows[0]?.cnt ?? 0) > 0
+    ) {
       return {
         seededNodes: 0,
         seededEdges: 0,
@@ -658,6 +778,72 @@ export async function seedFactoryCapabilities(
       );
       seededEdges++;
     }
+
+    // Seed per-agent capability graph membership (agent_cap_nodes)
+    const roleNodeSets = new Map<FactoryRole, Set<string>>();
+    for (const role of FACTORY_ROLES) {
+      roleNodeSets.set(role, new Set<string>());
+    }
+
+    for (const node of nodes) {
+      const roles = resolveRolesForNode(node.id, node.preconditions);
+      const enabled = node.enabled ?? true;
+      for (const role of roles) {
+        roleNodeSets.get(role)!.add(node.id);
+        const agentSql = force
+          ? `INSERT INTO agent_cap_nodes (role, node_id, enabled, source, updated_at)
+             VALUES ($1, $2, $3, 'builtin', $4)
+             ON CONFLICT (role, node_id) DO UPDATE SET
+               enabled = EXCLUDED.enabled,
+               source = 'builtin',
+               updated_at = EXCLUDED.updated_at`
+          : `INSERT INTO agent_cap_nodes (role, node_id, enabled, source, updated_at)
+             VALUES ($1, $2, $3, 'builtin', $4)
+             ON CONFLICT (role, node_id) DO NOTHING`;
+        await tx.query(agentSql, [role, node.id, enabled, now]);
+      }
+    }
+
+    // Seed per-agent capability edges (agent_cap_edges) where both endpoints belong to the role
+    for (const edge of edges) {
+      const weight = edge.weight ?? 1.0;
+      for (const role of FACTORY_ROLES) {
+        const set = roleNodeSets.get(role)!;
+        if (set.has(edge.sourceId) && set.has(edge.targetId)) {
+          await tx.query(
+            `INSERT INTO agent_cap_edges (role, source_id, target_id, relation, weight)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (role, source_id, target_id, relation) DO UPDATE SET
+               weight = EXCLUDED.weight`,
+            [role, edge.sourceId, edge.targetId, edge.relation, weight],
+          );
+        }
+      }
+    }
+
+    // Migrate any orphaned user-created cap_nodes from pre-agent-scoped schema into agent_cap_nodes
+    if (!options?.nodes) {
+      const orphanRes = await tx.query<{ id: string; preconditions: unknown; enabled: boolean }>(
+        `SELECT c.id, c.preconditions, c.enabled
+         FROM cap_nodes c
+         WHERE c.source = 'user'
+           AND NOT EXISTS (SELECT 1 FROM agent_cap_nodes a WHERE a.node_id = c.id)`,
+      );
+      for (const row of orphanRes.rows) {
+        const rawPreconds = Array.isArray(row.preconditions)
+          ? (row.preconditions as FactoryCapabilityPredicate[])
+          : [];
+        const roles = resolveRolesForNode(row.id, rawPreconds);
+        for (const role of roles) {
+          await tx.query(
+            `INSERT INTO agent_cap_nodes (role, node_id, enabled, source, updated_at)
+             VALUES ($1, $2, $3, 'user', $4)
+             ON CONFLICT (role, node_id) DO NOTHING`,
+            [role, row.id, row.enabled !== false, now],
+          );
+        }
+      }
+    }
   });
 
   return {
@@ -691,4 +877,100 @@ export async function resetBuiltinCapabilities(
     nodes: [target],
     edges: relatedEdges,
   });
+}
+
+/**
+ * Resets only the specified agent's built-in capability graph (restoring default seeded nodes,
+ * re-enabling them, and restoring built-in edges) while preserving any user-added skills attached to that agent.
+ */
+export async function resetAgentCapabilities(
+  db: PGlite,
+  wasm: FactoryWasmKernel | null,
+  role: FactoryRole,
+): Promise<FactoryCapabilitySeedResult> {
+  const now = Date.now();
+  const seededIds = new Set(FACTORY_AGENT_SEED_MAP[role]);
+  const builtinNodes = FACTORY_BUILTIN_CAPABILITY_NODES.filter((n) => seededIds.has(n.id));
+  const builtinEdges = FACTORY_BUILTIN_CAPABILITY_EDGES.filter(
+    (e) => seededIds.has(e.sourceId) && seededIds.has(e.targetId),
+  );
+
+  let seededNodes = 0;
+  let seededEdges = 0;
+
+  await db.transaction(async (tx) => {
+    // Ensure catalog built-in definitions exist and are up to date
+    for (const node of builtinNodes) {
+      const tokenCost = computeCapabilityTokenCost(node, wasm);
+      await tx.query(
+        `INSERT INTO cap_nodes (id, kind, name, description, payload_json, preconditions, token_cost, enabled, tags, source, is_customized, updated_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, TRUE, $8::jsonb, 'builtin', FALSE, $9)
+         ON CONFLICT (id) DO UPDATE SET
+           kind = EXCLUDED.kind,
+           name = EXCLUDED.name,
+           description = EXCLUDED.description,
+           payload_json = EXCLUDED.payload_json,
+           preconditions = EXCLUDED.preconditions,
+           token_cost = EXCLUDED.token_cost,
+           tags = EXCLUDED.tags,
+           updated_at = EXCLUDED.updated_at
+         WHERE cap_nodes.source = 'builtin'`,
+        [
+          node.id,
+          node.kind,
+          node.name,
+          node.description,
+          JSON.stringify(node.payload),
+          JSON.stringify(node.preconditions),
+          tokenCost,
+          JSON.stringify(node.tags ?? []),
+          now,
+        ],
+      );
+    }
+
+    // Re-attach and re-enable all built-in nodes for this role (preserving user-attached nodes)
+    await tx.query(
+      `DELETE FROM agent_cap_nodes WHERE role = $1 AND source = 'builtin'`,
+      [role],
+    );
+    for (const node of builtinNodes) {
+      await tx.query(
+        `INSERT INTO agent_cap_nodes (role, node_id, enabled, source, updated_at)
+         VALUES ($1, $2, TRUE, 'builtin', $3)
+         ON CONFLICT (role, node_id) DO UPDATE SET
+           enabled = TRUE,
+           source = 'builtin',
+           updated_at = EXCLUDED.updated_at`,
+        [role, node.id, now],
+      );
+      seededNodes++;
+    }
+
+    // Restore built-in edges for this role (keep any edges involving user-created nodes)
+    const builtinIdList = [...seededIds];
+    await tx.query(
+      `DELETE FROM agent_cap_edges
+       WHERE role = $1
+         AND source_id = ANY($2::text[])
+         AND target_id = ANY($2::text[])`,
+      [role, builtinIdList],
+    );
+    for (const edge of builtinEdges) {
+      await tx.query(
+        `INSERT INTO agent_cap_edges (role, source_id, target_id, relation, weight)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (role, source_id, target_id, relation) DO UPDATE SET
+           weight = EXCLUDED.weight`,
+        [role, edge.sourceId, edge.targetId, edge.relation, edge.weight ?? 1.0],
+      );
+      seededEdges++;
+    }
+  });
+
+  return {
+    seededNodes,
+    seededEdges,
+    alreadySeeded: false,
+  };
 }

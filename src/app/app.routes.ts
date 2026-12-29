@@ -84,12 +84,17 @@ export const routes: Routes = [
           ),
       },
       {
-        path: 'factory/capabilities',
-        title: 'Capability Graph | BuddhiAI',
+        path: 'factory/agents',
+        title: 'Factory Agents | BuddhiAI',
         loadComponent: () =>
-          import('./features/software-factory/capabilities/factory-capabilities-page.component').then(
-            (m) => m.FactoryCapabilitiesPageComponent,
+          import('./features/software-factory/agents/factory-agents-page.component').then(
+            (m) => m.FactoryAgentsPageComponent,
           ),
+      },
+      {
+        path: 'factory/capabilities',
+        redirectTo: 'factory/agents',
+        pathMatch: 'full',
       },
       {
         path: 'lab',

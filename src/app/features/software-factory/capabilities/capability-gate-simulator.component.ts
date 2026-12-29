@@ -1,4 +1,4 @@
-import { Component, input, output, signal } from '@angular/core';
+import { Component, effect, input, output, signal } from '@angular/core';
 import { LucidePlay, LucideX } from '@lucide/angular';
 import { LkBadge } from '../../../components/ui/badge';
 import { LkButton } from '../../../components/ui/button';
@@ -57,10 +57,12 @@ export interface GateSimulationRequest {
         <label class="text-[11px] font-medium text-muted-foreground" for="sim-role">Role</label>
         <select
           id="sim-role"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs"
+          class="h-8 rounded-md border border-input bg-background px-2 text-xs disabled:opacity-60"
+          [disabled]="lockedRole() !== null"
           [value]="role()"
           (change)="role.set($any($event.target).value)"
         >
+          <option value="business_analyst">business_analyst</option>
           <option value="product_manager">product_manager</option>
           <option value="architect">architect</option>
           <option value="engineer">engineer</option>
@@ -114,6 +116,7 @@ export interface GateSimulationRequest {
 })
 export class CapabilityGateSimulatorComponent {
   readonly result = input<FactoryCapabilityHydrationResult | null>(null);
+  readonly lockedRole = input<FactoryRole | null>(null);
   readonly simulateRequested = output<GateSimulationRequest>();
   readonly cleared = output<void>();
 
@@ -124,6 +127,27 @@ export class CapabilityGateSimulatorComponent {
   protected readonly phase = signal<FactoryPhase>('coding');
   protected readonly role = signal<FactoryRole>('engineer');
   protected readonly tokenBudget = signal(1200);
+
+  constructor() {
+    effect(() => {
+      const locked = this.lockedRole();
+      if (!locked) return;
+      this.role.set(locked);
+      if (locked === 'business_analyst' || locked === 'product_manager') {
+        this.phase.set('requirements');
+        this.tokenBudget.set(700);
+      } else if (locked === 'architect') {
+        this.phase.set('architecture');
+        this.tokenBudget.set(1200);
+      } else if (locked === 'qa_engineer') {
+        this.phase.set('verification');
+        this.tokenBudget.set(1200);
+      } else {
+        this.phase.set('coding');
+        this.tokenBudget.set(1200);
+      }
+    });
+  }
 
   protected onRun(): void {
     this.simulateRequested.emit({

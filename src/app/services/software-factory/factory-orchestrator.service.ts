@@ -43,11 +43,13 @@ import {
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
   FACTORY_MAX_QA_RETRIES,
+  FACTORY_MAX_SKILL_LOAD_HOPS,
   extractVerifyChecksFromCapabilities,
   formatActiveTaskForPrompt,
   formatAstSignaturesForPrompt,
   formatCapabilitiesForPrompt,
   formatEpisodicNotesForPrompt,
+  formatProgressiveCapabilitiesForPrompt,
   inferLanguageFromPath,
   parseBlueprintDag,
   parseCodingResponse,
@@ -61,9 +63,11 @@ import {
   type FactoryAstSymbolRecord,
   type FactoryBlueprintDag,
   type FactoryBlueprintFileNode,
+  type FactoryCapabilityHydratedNode,
   type FactoryCheckpointRecord,
   type FactoryEpisodicNote,
   type FactoryFileRecord,
+  type FactoryLoadedSkillResult,
   type FactoryMessageFileArtifact,
   type FactoryMessageIntent,
   type FactoryMessageMeta,
@@ -1213,7 +1217,71 @@ export class FactoryOrchestratorService {
         signal,
       });
 
-      let parsedCoding = parseCodingResponse(firstRaw, allowRlm);
+      let activeCapText = capText;
+      let skillLoadHops = 0;
+      const loadedSkillIds = new Set<string>();
+      const accumulatedLoaded: FactoryCapabilityHydratedNode[] = [];
+
+      let parsedCoding = parseCodingResponse(firstRaw, allowRlm, true);
+
+      // Optional bounded progressive-disclosure load_skill hops (max FACTORY_MAX_SKILL_LOAD_HOPS)
+      while (
+        parsedCoding.ok &&
+        parsedCoding.value.kind === 'load_skill' &&
+        skillLoadHops < FACTORY_MAX_SKILL_LOAD_HOPS
+      ) {
+        skillLoadHops++;
+        const requestedIds = parsedCoding.value.skillIds.filter((id) => !loadedSkillIds.has(id));
+        if (requestedIds.length > 0) {
+          const loaded = await this.harness
+            .loadAgentSkills('engineer', requestedIds)
+            .catch(() => null);
+          if (loaded) {
+            for (const n of loaded.loadedNodes) {
+              if (!loadedSkillIds.has(n.id)) {
+                loadedSkillIds.add(n.id);
+                accumulatedLoaded.push(n);
+              }
+            }
+            const combined: FactoryLoadedSkillResult = {
+              loadedNodes: accumulatedLoaded,
+              unlockedChildren: loaded.unlockedChildren,
+              totalTokens: accumulatedLoaded.reduce((sum, n) => sum + n.tokenCost, 0),
+            };
+            activeCapText = [
+              capText,
+              formatProgressiveCapabilitiesForPrompt([], combined),
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+          }
+        }
+
+        const hopItems = buildCodingPackItems({
+          project,
+          blueprint,
+          targetFile,
+          capabilitiesText: activeCapText,
+          episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+          dependencySignaturesText: depSignaturesText,
+          allowRlm,
+          rlmSliceText,
+        });
+        const hopRaw = await this.runPackedTurn({
+          project,
+          phase: 'coding',
+          role: 'engineer',
+          items: hopItems,
+          rlmDepth,
+          prefixCacheKey,
+          signal,
+        });
+        parsedCoding = parseCodingResponse(
+          hopRaw,
+          allowRlm,
+          skillLoadHops < FACTORY_MAX_SKILL_LOAD_HOPS,
+        );
+      }
 
       // Optional Depth-1 RLM Inspection -> Exchange 2 (final code)
       if (parsedCoding.ok && parsedCoding.value.kind === 'inspect_ast') {
@@ -1240,7 +1308,7 @@ export class FactoryOrchestratorService {
           project,
           blueprint,
           targetFile,
-          capabilitiesText: capText,
+          capabilitiesText: activeCapText,
           episodicText: formatEpisodicNotesForPrompt(episodicNotes),
           dependencySignaturesText: depSignaturesText,
           allowRlm: false, // Hard depth <= 1 cap
@@ -1256,7 +1324,7 @@ export class FactoryOrchestratorService {
           prefixCacheKey,
           signal,
         });
-        parsedCoding = parseCodingResponse(secondRaw, false);
+        parsedCoding = parseCodingResponse(secondRaw, false, false);
       }
 
       if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
@@ -1759,6 +1827,21 @@ export class FactoryOrchestratorService {
           if (step === 0) continue;
         }
 
+        if (action.action === 'load_skill') {
+          const loaded = await this.harness
+            .loadAgentSkills('engineer', action.skillIds)
+            .catch(() => null);
+          if (loaded && loaded.loadedNodes.length > 0) {
+            rlmSliceText = [
+              rlmSliceText,
+              formatProgressiveCapabilitiesForPrompt([], loaded),
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+          }
+          continue;
+        }
+
         if (action.action === 'inspect_ast' && rlmDepth === 0) {
           const rlmRes = await this.harness.executeRlmQuery({
             current_depth: 0,
@@ -2214,6 +2297,7 @@ export class FactoryOrchestratorService {
     readonly role: FactoryRole;
     readonly language?: string;
     readonly computeMode: FactoryProject['computeMode'];
+    readonly progressive?: boolean;
   }): Promise<string> {
     try {
       const res = await this.harness.hydrateCapabilities({
@@ -2227,7 +2311,11 @@ export class FactoryOrchestratorService {
         },
         tokenBudget: 1200,
       });
-      return formatCapabilitiesForPrompt(res.nodes);
+      const useProgressive =
+        params.progressive ?? (params.phase === 'coding' || params.phase === 'verification');
+      return useProgressive
+        ? formatProgressiveCapabilitiesForPrompt(res.nodes)
+        : formatCapabilitiesForPrompt(res.nodes);
     } catch {
       return '';
     }
