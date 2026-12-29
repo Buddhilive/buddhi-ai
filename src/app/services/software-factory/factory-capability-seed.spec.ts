@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
+  BUILTIN_CAPABILITY_SEED_VERSION,
   FACTORY_AGENT_SEED_MAP,
   FACTORY_BUILTIN_CAPABILITY_EDGES,
   FACTORY_BUILTIN_CAPABILITY_NODES,
@@ -16,6 +17,7 @@ import {
 } from './factory-protocol';
 import { ensureFactoryWasm, type FactoryWasmKernel } from './factory-wasm-bridge';
 import {
+  buildOrTsQuery,
   handleFactoryAttachCapabilityToAgent,
   handleFactoryDetachCapabilityFromAgent,
   handleFactoryHydrateCapabilities,
@@ -276,5 +278,61 @@ describe('Phase 2: Procedural Capability Graph Seeding & Hydration', () => {
     const formatted = formatProgressiveCapabilitiesForPrompt(loaded.loadedNodes, loaded);
     expect(formatted).toContain('LOADED SKILL PLAYBOOKS:');
     expect(formatted).toContain('UNLOCKED CHILD CAPABILITIES');
+  });
+
+  it('uses OR-based FTS, progressive compact skill budgeting, excludeIds, and seed version upgrades', async () => {
+    expect(buildOrTsQuery('fix error nextjs hydration ts2307')).toBe(
+      'fix | error | nextjs | hydration | ts2307',
+    );
+    expect(BUILTIN_CAPABILITY_SEED_VERSION).toBeGreaterThanOrEqual(2);
+
+    await seedFactoryCapabilities(db, wasm);
+
+    // Multi-word query that previously returned 0 results with AND-only plainto_tsquery
+    const hydrated = await handleFactoryHydrateCapabilities(db, wasm, {
+      query: 'fix error nextjs hydration ts2307 nonexistentterm',
+      context: {
+        phase: 'coding',
+        role: 'engineer',
+        language: 'tsx',
+        compute_mode: 'webcontainer',
+        flags: [],
+      },
+      tokenBudget: 400,
+      progressive: true,
+      excludeIds: ['tool:write_file', 'tool:patch_file', 'tool:run_sandbox_cmd'],
+    });
+    const ids = hydrated.nodes.map((n) => n.id);
+    expect(ids).not.toContain('tool:write_file');
+    expect(ids).not.toContain('tool:patch_file');
+    expect(ids).not.toContain('tool:run_sandbox_cmd');
+    expect(
+      ids.includes('skill:nextjs-troubleshooting-diagnostics') ||
+        ids.includes('skill:nextjs-hydration-and-rendering'),
+    ).toBe(true);
+
+    // Simulate older DB version with one untouched built-in & one customized built-in
+    await db.query(
+      `UPDATE factory_seed_meta SET value = '1' WHERE key = 'capability_seed_version'`,
+    );
+    await db.query(
+      `UPDATE cap_nodes SET description = 'OLD_UNTOUCHED' WHERE id = 'skill:nextjs-app-router'`,
+    );
+    await db.query(
+      `UPDATE cap_nodes SET description = 'USER_CUSTOM', is_customized = TRUE WHERE id = 'skill:nextjs-rsc-vs-client'`,
+    );
+
+    const upgraded = await seedFactoryCapabilities(db, wasm);
+    expect(upgraded.alreadySeeded).toBe(false);
+
+    const check = await db.query<{ id: string; description: string }>(
+      `SELECT id, description FROM cap_nodes WHERE id IN ('skill:nextjs-app-router', 'skill:nextjs-rsc-vs-client') ORDER BY id`,
+    );
+    expect(check.rows.find((r) => r.id === 'skill:nextjs-app-router')?.description).not.toBe(
+      'OLD_UNTOUCHED',
+    );
+    expect(check.rows.find((r) => r.id === 'skill:nextjs-rsc-vs-client')?.description).toBe(
+      'USER_CUSTOM',
+    );
   });
 });

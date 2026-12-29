@@ -18,7 +18,29 @@ export interface BrowserTypecheckResult {
 }
 
 const CLIENT_HOOK_RE =
-  /\b(useState|useEffect|useRef|useReducer|useContext|useCallback|useMemo|useActionState|useTransition|useOptimistic)\s*\(/;
+  /\b(useState|useEffect|useRef|useReducer|useContext|useCallback|useMemo|useActionState|useTransition|useOptimistic|useId)\s*\(/;
+
+const NEXT_NAV_CLIENT_HOOK_RE =
+  /\b(useRouter|usePathname|useSearchParams|useParams|useSelectedLayoutSegment|useSelectedLayoutSegments)\s*\(/;
+
+const JSX_EVENT_HANDLER_RE =
+  /\bon(?:Click|Change|Submit|Input|KeyDown|KeyUp|KeyPress|Focus|Blur|MouseDown|MouseUp|MouseEnter|MouseLeave|TouchStart|TouchEnd|PointerDown|PointerUp|DoubleClick|DragStart|DragOver|Drop)\s*=\s*\{/;
+
+const REGEX_PRECEDE_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'yield',
+  'await',
+  'else',
+  'do',
+]);
 
 const IMPORT_SPECIFIER_RE =
   /(?:import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?|export\s+(?:type\s+)?(?:\*|\{[\s\S]*?\})\s+from\s+)['"]([^'"]+)['"]/g;
@@ -112,14 +134,83 @@ function existsResolvedModule(vfsFiles: ReadonlySet<string>, basePath: string): 
   return candidates.some((c) => vfsFiles.has(c));
 }
 
-function checkBalancedDelimiters(source: string): { line: number; message: string } | null {
-  const stack: Array<{ ch: string; line: number }> = [];
+function hasUseClientDirective(source: string): boolean {
+  let i = 0;
+  if (source.charCodeAt(0) === 0xfeff) i = 1;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1] ?? '';
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    break;
+  }
+  const rest = source.slice(i);
+  return /^['"]use client['"]\s*(?:;|\r?\n|$)/.test(rest);
+}
+
+function hasClosingQuoteOnLine(source: string, startIdx: number, quote: string): boolean {
+  let escaped = false;
+  for (let j = startIdx + 1; j < source.length; j++) {
+    const c = source[j];
+    if (c === '\n') return false;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (c === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (c === quote) return true;
+  }
+  return false;
+}
+
+function canStartRegexLiteral(source: string, slashIdx: number, isJsx = false): boolean {
+  let j = slashIdx - 1;
+  while (j >= 0 && (source[j] === ' ' || source[j] === '\t' || source[j] === '\r' || source[j] === '\n')) {
+    j--;
+  }
+  if (j < 0) return true;
+  const prev = source[j];
+  // In JSX files, `</` opens a closing tag (e.g. `</div>`, `</span>`, `</>`), never a regex literal.
+  if (isJsx && prev === '<') return false;
+  if ('([{:;,=!&|?+-*%~^<>'.includes(prev)) return true;
+  if (/[A-Za-z0-9_$]/.test(prev)) {
+    let k = j;
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(source[k])) k--;
+    const word = source.slice(k + 1, j + 1);
+    return REGEX_PRECEDE_KEYWORDS.has(word);
+  }
+  return false;
+}
+
+function checkBalancedDelimiters(
+  source: string,
+  isJsx = false,
+): { line: number; message: string } | null {
+  const stack: Array<{ ch: string; line: number; isTemplateExpr?: boolean }> = [];
   let line = 1;
   let inSingle = false;
   let inDouble = false;
   let inTemplate = false;
   let inLineComment = false;
   let inBlockComment = false;
+  let inRegex = false;
+  let inRegexCharClass = false;
   let escaped = false;
 
   for (let i = 0; i < source.length; i++) {
@@ -129,6 +220,10 @@ function checkBalancedDelimiters(source: string): { line: number; message: strin
     if (ch === '\n') {
       line++;
       inLineComment = false;
+      inSingle = false;
+      inDouble = false;
+      inRegex = false;
+      inRegexCharClass = false;
       escaped = false;
       continue;
     }
@@ -138,6 +233,14 @@ function checkBalancedDelimiters(source: string): { line: number; message: strin
         inBlockComment = false;
         i++;
       }
+      continue;
+    }
+    if (inRegex) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '[') inRegexCharClass = true;
+      else if (ch === ']') inRegexCharClass = false;
+      else if (ch === '/' && !inRegexCharClass) inRegex = false;
       continue;
     }
     if (inSingle) {
@@ -153,9 +256,23 @@ function checkBalancedDelimiters(source: string): { line: number; message: strin
       continue;
     }
     if (inTemplate) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '`') inTemplate = false;
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        inTemplate = false;
+        stack.push({ ch: '{', line, isTemplateExpr: true });
+        i++;
+        continue;
+      }
+      if (ch === '`') {
+        inTemplate = false;
+      }
       continue;
     }
 
@@ -169,12 +286,26 @@ function checkBalancedDelimiters(source: string): { line: number; message: strin
       i++;
       continue;
     }
+    if (ch === '/' && canStartRegexLiteral(source, i, isJsx)) {
+      inRegex = true;
+      inRegexCharClass = false;
+      continue;
+    }
     if (ch === "'") {
-      inSingle = true;
+      const prev = i > 0 ? source[i - 1] : '';
+      // In JSX text, apostrophes/contractions like `Don't`, `Chef's`, `users'` are plain text.
+      if (isJsx && /[A-Za-z0-9]/.test(prev)) {
+        continue;
+      }
+      if (hasClosingQuoteOnLine(source, i, "'")) {
+        inSingle = true;
+      }
       continue;
     }
     if (ch === '"') {
-      inDouble = true;
+      if (hasClosingQuoteOnLine(source, i, '"')) {
+        inDouble = true;
+      }
       continue;
     }
     if (ch === '`') {
@@ -189,6 +320,9 @@ function checkBalancedDelimiters(source: string): { line: number; message: strin
       const top = stack.pop();
       if (!top || top.ch !== expected) {
         return { line, message: `Unexpected closing '${ch}'` };
+      }
+      if (ch === '}' && top.isTemplateExpr) {
+        inTemplate = true;
       }
     }
   }
@@ -265,7 +399,8 @@ export function runBrowserTypecheck(
     const content = file.content;
 
     // 1. Balanced delimiter / syntax check
-    const balanceErr = checkBalancedDelimiters(content);
+    const isJsxFile = file.path.endsWith('.tsx') || file.path.endsWith('.jsx');
+    const balanceErr = checkBalancedDelimiters(content, isJsxFile);
     if (balanceErr) {
       diagnostics.push({
         file: file.path,
@@ -318,14 +453,17 @@ export function runBrowserTypecheck(
       }
     }
 
-    // 3. Next.js 16 App Router RSC vs Client Component check
+    // 3. Next.js 16 App Router RSC vs Client Component checks
+    const isClientFile = hasUseClientDirective(content);
     if (
       file.path.endsWith('.tsx') &&
-      (file.path.startsWith('src/app/') || file.path.startsWith('src/components/')) &&
-      CLIENT_HOOK_RE.test(content)
+      (file.path.startsWith('src/app/') || file.path.startsWith('src/components/'))
     ) {
-      const firstLine = content.trimStart().split('\n')[0]?.trim() ?? '';
-      if (!/^['"]use client['"];?$/.test(firstLine)) {
+      const hasClientHook = CLIENT_HOOK_RE.test(content);
+      const hasNextNavClientHook = NEXT_NAV_CLIENT_HOOK_RE.test(content);
+      const hasJsxEventHandler = JSX_EVENT_HANDLER_RE.test(content);
+
+      if (hasClientHook && !isClientFile) {
         diagnostics.push({
           file: file.path,
           line: 1,
@@ -333,6 +471,44 @@ export function runBrowserTypecheck(
           message:
             'File uses React client hooks but is missing the `"use client";` directive on line 1.',
         });
+      } else if ((hasNextNavClientHook || hasJsxEventHandler) && !isClientFile) {
+        diagnostics.push({
+          file: file.path,
+          line: 1,
+          code: 'NEXT_RSC_04',
+          message: hasNextNavClientHook
+            ? 'File uses `next/navigation` client hooks (useRouter/usePathname/useSearchParams/useParams) without the `"use client";` directive.'
+            : 'File uses JSX event handlers (onClick/onChange/onSubmit) without the `"use client";` directive.',
+        });
+      }
+
+      if (isClientFile) {
+        const asyncDefaultMatch = /\bexport\s+default\s+async\s+function\b/.exec(content);
+        if (asyncDefaultMatch) {
+          const line = content.slice(0, asyncDefaultMatch.index).split('\n').length;
+          diagnostics.push({
+            file: file.path,
+            line,
+            code: 'NEXT_RSC_02',
+            message:
+              'Client Component (`"use client"`) cannot be an `async` default export function. Move async data fetching to a Server Component.',
+          });
+        }
+
+        const metadataMatch =
+          /\bexport\s+(?:const|let|var)\s+metadata\b|\bexport\s+(?:async\s+)?function\s+generateMetadata\b/.exec(
+            content,
+          );
+        if (metadataMatch) {
+          const line = content.slice(0, metadataMatch.index).split('\n').length;
+          diagnostics.push({
+            file: file.path,
+            line,
+            code: 'NEXT_RSC_03',
+            message:
+              'Client Component (`"use client"`) cannot export `metadata` or `generateMetadata`. Move metadata exports to a Server Component `layout.tsx` or `page.tsx`.',
+          });
+        }
       }
     }
 
@@ -402,15 +578,33 @@ export function runBrowserTypecheck(
       }
     }
 
-    // 7. Duplicate top-level declarations (common SLM copy/paste hallucination)
-    const seenTopLevel = new Map<string, number>();
+    // 7. Duplicate top-level declarations (track type-space & value-space separately; allow overloads & interface merging)
+    const seenTypeSpace = new Map<string, number>();
+    const seenValueSpace = new Map<string, number>();
     const topLevelDeclRe =
-      /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:interface|type|function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)\b/gm;
+      /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(interface|type|function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)\b/gm;
     let declMatch: RegExpExecArray | null;
     while ((declMatch = topLevelDeclRe.exec(content)) !== null) {
-      const name = declMatch[1];
+      const kind = declMatch[1];
+      const name = declMatch[2];
       const line = content.slice(0, declMatch.index).split('\n').length;
-      const prevLine = seenTopLevel.get(name);
+
+      // Skip function overload signatures (declarations terminated by `;` without a `{` body).
+      if (kind === 'function') {
+        const afterDecl = content.slice(declMatch.index + declMatch[0].length);
+        const braceIdx = afterDecl.indexOf('{');
+        const semiIdx = afterDecl.indexOf(';');
+        const nextNewlineFn = afterDecl.search(/\r?\n(?:export\s+)?(?:declare\s+)?(?:async\s+)?function\s+/);
+        const isOverload =
+          (semiIdx !== -1 && (braceIdx === -1 || semiIdx < braceIdx)) ||
+          (nextNewlineFn !== -1 && (braceIdx === -1 || nextNewlineFn < braceIdx));
+        if (isOverload) {
+          continue;
+        }
+      }
+
+      const targetMap = kind === 'type' || kind === 'interface' ? seenTypeSpace : seenValueSpace;
+      const prevLine = targetMap.get(name);
       if (prevLine !== undefined) {
         diagnostics.push({
           file: file.path,
@@ -419,7 +613,7 @@ export function runBrowserTypecheck(
           message: `Duplicate identifier '${name}' (already declared on line ${prevLine}). Remove the duplicate declaration.`,
         });
       } else {
-        seenTopLevel.set(name, line);
+        targetMap.set(name, line);
       }
     }
   }

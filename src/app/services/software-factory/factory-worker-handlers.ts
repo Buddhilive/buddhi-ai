@@ -639,6 +639,19 @@ export function computeCascadedDisabledMap(
  * Scopes strictly to the active role's `agent_cap_nodes` & `agent_cap_edges` when populated,
  * applying cascade-disable for any node whose prerequisite is disabled.
  */
+export function buildOrTsQuery(rawQuery: string): string {
+  const STOP_WORDS = new Set([
+    'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'is', 'are', 'be', 'by', 'at', 'as', 'from', 'that', 'this',
+  ]);
+  const tokens = rawQuery
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+  const unique = [...new Set(tokens)].slice(0, 14);
+  return unique.join(' | ');
+}
+
 export async function handleFactoryHydrateCapabilities(
   db: PGlite,
   wasm: FactoryWasmKernel,
@@ -647,11 +660,14 @@ export async function handleFactoryHydrateCapabilities(
     readonly queryEmbedding?: readonly number[];
     readonly context: FactoryGateContext;
     readonly tokenBudget?: number;
+    readonly progressive?: boolean;
+    readonly excludeIds?: readonly string[];
   },
 ): Promise<FactoryCapabilityHydrationResult> {
   const startMs = performance.now();
   const trimmed = params.query.trim();
   const activeRole = isFactoryRole(params.context.role) ? params.context.role : null;
+  const excludeSet = new Set(params.excludeIds ?? []);
 
   let useAgentScope = false;
   if (activeRole) {
@@ -689,50 +705,62 @@ export async function handleFactoryHydrateCapabilities(
 
   const ftsRanks: FactoryRankedEntry[] = [];
   if (trimmed) {
-    const ftsRes = useAgentScope
-      ? await db.query<{ id: string; rank: number }>(
-          `SELECT c.id, ts_rank_cd(c.fts, plainto_tsquery('english', $2)) AS rank
-           FROM agent_cap_nodes a
-           INNER JOIN cap_nodes c ON c.id = a.node_id
-           WHERE a.role = $1 AND c.fts @@ plainto_tsquery('english', $2)
-           ORDER BY rank DESC, c.id ASC
-           LIMIT 60`,
-          [activeRole, trimmed],
-        )
-      : await db.query<{ id: string; rank: number }>(
-          `SELECT id, ts_rank_cd(fts, plainto_tsquery('english', $1)) AS rank
-           FROM cap_nodes
-           WHERE fts @@ plainto_tsquery('english', $1)
-           ORDER BY rank DESC, id ASC
-           LIMIT 60`,
-          [trimmed],
-        );
-    ftsRes.rows.forEach((row, idx) => {
-      ftsRanks.push({ id: row.id, rank: idx + 1, score: Number(row.rank) });
-    });
-
-    if (ftsRanks.length === 0) {
-      const pattern = escapeFactoryLikePattern(trimmed);
-      const likeRes = useAgentScope
-        ? await db.query<{ id: string }>(
-            `SELECT c.id
+    const orTsQuery = buildOrTsQuery(trimmed);
+    if (orTsQuery.length > 0) {
+      const ftsRes = useAgentScope
+        ? await db.query<{ id: string; rank: number }>(
+            `SELECT c.id, ts_rank_cd(c.fts, to_tsquery('english', $2)) AS rank
              FROM agent_cap_nodes a
              INNER JOIN cap_nodes c ON c.id = a.node_id
-             WHERE a.role = $1 AND (c.name ILIKE $2 ESCAPE '\\' OR c.description ILIKE $2 ESCAPE '\\')
-             ORDER BY c.id ASC
+             WHERE a.role = $1 AND c.fts @@ to_tsquery('english', $2)
+             ORDER BY rank DESC, c.id ASC
              LIMIT 60`,
-            [activeRole, pattern],
+            [activeRole, orTsQuery],
           )
-        : await db.query<{ id: string }>(
-            `SELECT id FROM cap_nodes
-             WHERE name ILIKE $1 ESCAPE '\\' OR description ILIKE $1 ESCAPE '\\'
-             ORDER BY id ASC
+        : await db.query<{ id: string; rank: number }>(
+            `SELECT id, ts_rank_cd(fts, to_tsquery('english', $1)) AS rank
+             FROM cap_nodes
+             WHERE fts @@ to_tsquery('english', $1)
+             ORDER BY rank DESC, id ASC
              LIMIT 60`,
-            [pattern],
+            [orTsQuery],
           );
-      likeRes.rows.forEach((row, idx) => {
-        ftsRanks.push({ id: row.id, rank: idx + 1 });
+      ftsRes.rows.forEach((row, idx) => {
+        ftsRanks.push({ id: row.id, rank: idx + 1, score: Number(row.rank) });
       });
+    }
+
+    if (ftsRanks.length === 0) {
+      const fallbackTokens = [...new Set(trimmed.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 2))].slice(0, 8);
+      if (fallbackTokens.length > 0) {
+        const patterns = fallbackTokens.map((t) => escapeFactoryLikePattern(t));
+        const likeRes = useAgentScope
+          ? await db.query<{ id: string }>(
+              `SELECT c.id
+               FROM agent_cap_nodes a
+               INNER JOIN cap_nodes c ON c.id = a.node_id
+               WHERE a.role = $1 AND (
+                 c.name ILIKE ANY($2::text[]) ESCAPE '\\'
+                 OR c.description ILIKE ANY($2::text[]) ESCAPE '\\'
+                 OR array_to_string(c.tags, ' ') ILIKE ANY($2::text[]) ESCAPE '\\'
+               )
+               ORDER BY c.id ASC
+               LIMIT 60`,
+              [activeRole, patterns],
+            )
+          : await db.query<{ id: string }>(
+              `SELECT id FROM cap_nodes
+               WHERE name ILIKE ANY($1::text[]) ESCAPE '\\'
+                 OR description ILIKE ANY($1::text[]) ESCAPE '\\'
+                 OR array_to_string(tags, ' ') ILIKE ANY($1::text[]) ESCAPE '\\'
+               ORDER BY id ASC
+               LIMIT 60`,
+              [patterns],
+            );
+        likeRes.rows.forEach((row, idx) => {
+          ftsRanks.push({ id: row.id, rank: idx + 1 });
+        });
+      }
     }
   }
 
@@ -798,25 +826,32 @@ export async function handleFactoryHydrateCapabilities(
   const gateNodes: FactoryCapabilityNodeInput[] = [];
   for (const row of allNodesRes.rows) {
     const id = String(row['id']);
+    if (excludeSet.has(id)) continue;
     rowMap.set(id, row);
+    const kind = String(row['kind'] ?? 'tool') as FactoryCapabilityKind;
     const effectiveEnabled = row['enabled'] !== false && !cascadedDisabled.has(id);
+    const rawTokenCost = toNumber(row['token_cost'], 100);
+    // In progressive mode, skills appear only as compact index entries until explicitly loaded.
+    const gatedTokenCost = params.progressive && kind === 'skill' ? Math.min(rawTokenCost, 20) : rawTokenCost;
     gateNodes.push({
       id,
-      kind: String(row['kind'] ?? 'tool') as FactoryCapabilityKind,
+      kind,
       name: String(row['name'] ?? ''),
-      token_cost: toNumber(row['token_cost'], 100),
+      token_cost: gatedTokenCost,
       rrf_score: scoreMap.get(id) ?? 0.001,
       preconditions: parsePreconditions(row['preconditions']),
       enabled: effectiveEnabled,
     });
   }
 
-  const gateEdges: FactoryCapabilityEdgeInput[] = rawEdges.map((edge) => ({
-    source_id: edge.sourceId,
-    target_id: edge.targetId,
-    relation: edge.relation,
-    weight: edge.weight,
-  }));
+  const gateEdges: FactoryCapabilityEdgeInput[] = rawEdges
+    .filter((edge) => !excludeSet.has(edge.sourceId) && !excludeSet.has(edge.targetId))
+    .map((edge) => ({
+      source_id: edge.sourceId,
+      target_id: edge.targetId,
+      relation: edge.relation,
+      weight: edge.weight,
+    }));
 
   const gateResult = wasm.gateCapabilities({
     context: params.context,

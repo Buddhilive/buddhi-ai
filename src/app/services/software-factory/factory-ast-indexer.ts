@@ -7,6 +7,7 @@ import type {
   FactoryAstStatus,
   FactoryAstSymbolKind,
   FactoryAstSymbolRecord,
+  FactoryAstSyntaxError,
   FactoryFileRecord,
 } from './factory.types';
 
@@ -30,6 +31,7 @@ export interface ParsedFileAst {
   readonly filePath: string;
   readonly language: SupportedGrammarLanguage;
   readonly astStatus: FactoryAstStatus;
+  readonly syntaxErrors?: readonly FactoryAstSyntaxError[];
   readonly symbols: readonly ParsedSymbol[];
   readonly imports: readonly string[];
   readonly heritage: readonly { readonly symbolName: string; readonly target: string; readonly relation: 'EXTENDS' | 'IMPLEMENTS' }[];
@@ -514,6 +516,7 @@ export async function parseFileAst(
   try {
     const root = tree.rootNode;
     const astStatus: FactoryAstStatus = root.hasError ? 'syntax_error' : 'valid';
+    const syntaxErrors = root.hasError ? extractSyntaxErrors(root, file.path, file.content) : [];
     const symbols: ParsedSymbol[] = [];
     const imports: string[] = [];
     const heritage: { symbolName: string; target: string; relation: 'EXTENDS' | 'IMPLEMENTS' }[] = [];
@@ -529,6 +532,7 @@ export async function parseFileAst(
       filePath: file.path,
       language: grammarLang,
       astStatus,
+      syntaxErrors,
       symbols,
       imports,
       heritage,
@@ -537,6 +541,56 @@ export async function parseFileAst(
   } finally {
     tree.delete();
   }
+}
+
+function extractSyntaxErrors(
+  root: SyntaxNode,
+  filePath: string,
+  source: string,
+  maxErrors = 5,
+): FactoryAstSyntaxError[] {
+  const errors: FactoryAstSyntaxError[] = [];
+  const lines = source.split('\n');
+  const stack: SyntaxNode[] = [root];
+
+  while (stack.length > 0 && errors.length < maxErrors) {
+    const node = stack.pop()!;
+    if (node.isMissing) {
+      const line = node.startPosition.row + 1;
+      const column = node.startPosition.column + 1;
+      errors.push({
+        filePath,
+        line,
+        column,
+        kind: 'MISSING',
+        message: `Missing expected token '${node.type}' at line ${line}, col ${column}.`,
+        snippet: (lines[line - 1] ?? '').slice(0, 140),
+      });
+      continue;
+    }
+    if (node.type === 'ERROR') {
+      const line = node.startPosition.row + 1;
+      const column = node.startPosition.column + 1;
+      errors.push({
+        filePath,
+        line,
+        column,
+        kind: 'ERROR',
+        message: `Syntax error near '${node.text.replace(/\s+/g, ' ').slice(0, 48)}' at line ${line}, col ${column}.`,
+        snippet: (lines[line - 1] ?? '').slice(0, 140),
+      });
+      continue;
+    }
+    if (node.hasError) {
+      for (let i = node.childCount - 1; i >= 0; i--) {
+        const child = node.child(i);
+        if (child && (child.hasError || child.isMissing || child.type === 'ERROR')) {
+          stack.push(child);
+        }
+      }
+    }
+  }
+  return errors;
 }
 
 function normalizeRelativeImport(fromFile: string, specifier: string): string | null {
@@ -575,6 +629,7 @@ export async function indexProjectFilesAst(
   const startMs = performance.now();
   const parsedFiles: ParsedFileAst[] = [];
   const syntaxErrorFiles: string[] = [];
+  const syntaxErrors: FactoryAstSyntaxError[] = [];
 
   for (const file of files) {
     const parsed = await parseFileAst(file, options?.loader);
@@ -582,6 +637,9 @@ export async function indexProjectFilesAst(
     parsedFiles.push(parsed);
     if (parsed.astStatus === 'syntax_error') {
       syntaxErrorFiles.push(file.path);
+      if (parsed.syntaxErrors && parsed.syntaxErrors.length > 0) {
+        syntaxErrors.push(...parsed.syntaxErrors);
+      }
     }
   }
 
@@ -753,6 +811,7 @@ export async function indexProjectFilesAst(
     symbolCount,
     edgeCount,
     syntaxErrorFiles,
+    syntaxErrors,
     durationMs: Math.round((performance.now() - startMs) * 100) / 100,
   };
 }

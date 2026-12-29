@@ -1386,6 +1386,7 @@ function buildNextJsAppSrcdoc(
               __esModule: true,
               revalidatePath: () => {},
               revalidateTag: () => {},
+              updateTag: () => {},
               unstable_cache: (fn) => fn,
             };
           }
@@ -1414,6 +1415,110 @@ function buildNextJsAppSrcdoc(
           }
           if (spec === 'tailwind-merge') {
             return { __esModule: true, twMerge: clsxShim, extendTailwindMerge: () => clsxShim };
+          }
+          if (spec === 'class-variance-authority') {
+            const cvaShim = (base, config) => (props) => {
+              const parts = [base];
+              if (config && config.variants && props) {
+                const defaults = config.defaultVariants || {};
+                for (const key of Object.keys(config.variants)) {
+                  const val = props[key] !== undefined ? props[key] : defaults[key];
+                  if (val !== undefined && config.variants[key][String(val)]) {
+                    parts.push(config.variants[key][String(val)]);
+                  }
+                }
+              }
+              if (props && props.className) parts.push(props.className);
+              if (props && props.class) parts.push(props.class);
+              return clsxShim(...parts);
+            };
+            return { __esModule: true, cva: cvaShim, default: cvaShim, cx: clsxShim };
+          }
+          if (spec === 'zod') {
+            const createZodSchema = () => {
+              const schema = {
+                parse: (v) => v,
+                safeParse: (v) => ({ success: true, data: v }),
+                parseAsync: async (v) => v,
+                safeParseAsync: async (v) => ({ success: true, data: v }),
+                optional: () => schema,
+                nullable: () => schema,
+                nullish: () => schema,
+                default: () => schema,
+                min: () => schema,
+                max: () => schema,
+                length: () => schema,
+                email: () => schema,
+                url: () => schema,
+                uuid: () => schema,
+                regex: () => schema,
+                trim: () => schema,
+                int: () => schema,
+                positive: () => schema,
+                nonnegative: () => schema,
+                refine: () => schema,
+                superRefine: () => schema,
+                transform: () => schema,
+                pipe: () => schema,
+                extend: () => schema,
+                pick: () => schema,
+                omit: () => schema,
+                partial: () => schema,
+                required: () => schema,
+                merge: () => schema,
+                array: () => schema,
+                describe: () => schema,
+                shape: {},
+              };
+              return schema;
+            };
+            const zShim = new Proxy(
+              {
+                string: () => createZodSchema(),
+                number: () => createZodSchema(),
+                boolean: () => createZodSchema(),
+                date: () => createZodSchema(),
+                bigint: () => createZodSchema(),
+                any: () => createZodSchema(),
+                unknown: () => createZodSchema(),
+                null: () => createZodSchema(),
+                undefined: () => createZodSchema(),
+                void: () => createZodSchema(),
+                never: () => createZodSchema(),
+                literal: () => createZodSchema(),
+                enum: () => createZodSchema(),
+                nativeEnum: () => createZodSchema(),
+                object: () => createZodSchema(),
+                array: () => createZodSchema(),
+                tuple: () => createZodSchema(),
+                record: () => createZodSchema(),
+                map: () => createZodSchema(),
+                set: () => createZodSchema(),
+                union: () => createZodSchema(),
+                discriminatedUnion: () => createZodSchema(),
+                intersection: () => createZodSchema(),
+                coerce: {
+                  string: () => createZodSchema(),
+                  number: () => createZodSchema(),
+                  boolean: () => createZodSchema(),
+                  date: () => createZodSchema(),
+                },
+                ZodError: class ZodError extends Error {
+                  constructor(issues = []) {
+                    super('ZodError');
+                    this.issues = issues;
+                  }
+                },
+              },
+              {
+                get(target, prop) {
+                  if (prop in target) return target[prop];
+                  if (prop === '__esModule') return true;
+                  return () => createZodSchema();
+                },
+              },
+            );
+            return { __esModule: true, z: zShim, default: zShim };
           }
           if (spec === 'lucide-react') return lucideProxy;
           if (spec.endsWith('.css')) return {};

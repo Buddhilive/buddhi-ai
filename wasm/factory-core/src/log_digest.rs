@@ -62,8 +62,18 @@ fn is_error_or_frame_line(line: &str) -> bool {
         || trimmed.contains("error TS")
 }
 
+fn has_source_extension(path: &str) -> bool {
+    path.ends_with(".ts")
+        || path.ends_with(".tsx")
+        || path.ends_with(".js")
+        || path.ends_with(".jsx")
+        || path.ends_with(".py")
+        || path.ends_with(".rs")
+        || path.ends_with(".json")
+}
+
 fn extract_file_pointer(line: &str) -> Option<String> {
-    // Match patterns like `src/store.ts:42:10` or `src/store.ts(42,10)` or `File "app.py", line 12`
+    // Match patterns like `src/store.ts:42:10` or `src/store.ts(42,10)` or `src/store.ts(42)` or `File "app.py", line 12`
     let trimmed = line.trim();
     if let Some(pos) = trimmed.find("File \"") {
         let rest = &trimmed[pos + 6..];
@@ -83,19 +93,24 @@ fn extract_file_pointer(line: &str) -> Option<String> {
     }
 
     for token in trimmed.split_whitespace() {
-        let clean = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';'));
+        let clean = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | ':'));
+
+        // Handle TypeScript compiler format: `path(line,col)` or `path(line)`
+        if let Some(paren_idx) = clean.find('(') {
+            let path_part = &clean[..paren_idx];
+            let rest = &clean[paren_idx + 1..];
+            let line_digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if has_source_extension(path_part) && !line_digits.is_empty() {
+                return Some(format!("{path_part}:{line_digits}"));
+            }
+        }
+
+        // Handle standard `path:line(:col)` format
         if let Some(colon_idx) = clean.find(':') {
             let path_part = &clean[..colon_idx];
             let rest = &clean[colon_idx + 1..];
-            let has_ext = path_part.ends_with(".ts")
-                || path_part.ends_with(".tsx")
-                || path_part.ends_with(".js")
-                || path_part.ends_with(".jsx")
-                || path_part.ends_with(".py")
-                || path_part.ends_with(".rs")
-                || path_part.ends_with(".json");
             let line_digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if has_ext && !line_digits.is_empty() {
+            if has_source_extension(path_part) && !line_digits.is_empty() {
                 return Some(format!("{path_part}:{line_digits}"));
             }
         }
@@ -218,5 +233,20 @@ mod tests {
         assert!(!res.digest.contains("\x1b["));
         assert!(res.file_pointers.contains(&"src/store.ts:42".to_string()));
         assert!(res.file_pointers.contains(&"src/compiler.ts:88".to_string()));
+    }
+
+    #[test]
+    fn extracts_typescript_paren_file_pointers() {
+        clear_tokenizer();
+        let stderr = "src/components/RecipeCard.tsx(14,5): error TS1005: Unclosed '{'\nsrc/lib/data.ts(9): error TS2307: Cannot find module './missing'\n";
+        let res = digest_log(LogDigestRequest {
+            stdout: String::new(),
+            stderr: stderr.into(),
+            max_tokens: Some(400),
+        });
+
+        assert!(res.file_pointers.contains(&"src/components/RecipeCard.tsx:14".to_string()));
+        assert!(res.file_pointers.contains(&"src/lib/data.ts:9".to_string()));
+        assert_eq!(res.error_line_count, 2);
     }
 }

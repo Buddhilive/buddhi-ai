@@ -17,6 +17,8 @@ import {
  *   (`playbook`, `starter_snippet`, `verify_check`)
  * - Scoped rules attached via APPLIES_TO / REQUIRES / DEPENDS_ON
  */
+export const BUILTIN_CAPABILITY_SEED_VERSION = 2;
+
 export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNode[] = [
   // ---- Core Tools (4) ----
   {
@@ -213,13 +215,15 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     id: 'skill:nextjs-app-router',
     kind: 'skill',
     name: 'nextjs-app-router',
-    description: 'Core Next.js 16.x App Router architecture: layouts, pages, metadata, loading and error boundaries.',
-    tags: ['nextjs', 'app-router', 'routing'],
+    description: 'Core Next.js 16.x App Router architecture: layouts, pages, metadata, loading and error boundaries, and async request APIs.',
+    tags: ['nextjs', 'app-router', 'routing', 'nextjs16'],
     payload: {
       playbook: [
-        '1. Place routes under src/app/ with layout.tsx, page.tsx, loading.tsx, and error.tsx.',
-        '2. Export static Metadata or generateMetadata() from Server Components only.',
-        '3. Await async params and searchParams in Next.js 16 page/layout/route handlers.',
+        '1. Place routes under src/app/ with layout.tsx, page.tsx, loading.tsx, error.tsx, and not-found.tsx.',
+        '2. Every page.tsx and layout.tsx MUST have a default export (NEXT_APP_01).',
+        '3. Export static metadata or generateMetadata() from Server Components only (never in "use client" files — NEXT_RSC_03).',
+        '4. In Next.js 16, params, searchParams, cookies(), and headers() are async Promises — always await them.',
+        '5. Wrap client components calling useSearchParams() in a <Suspense> boundary.',
       ].join('\n'),
       starter_snippet: `import type { Metadata } from 'next';
 
@@ -246,13 +250,14 @@ export default async function Page({
     id: 'skill:nextjs-rsc-vs-client',
     kind: 'skill',
     name: 'nextjs-rsc-vs-client',
-    description: 'Enforce React 19 Server vs Client Component boundaries and serializable props.',
-    tags: ['nextjs', 'rsc', 'react19'],
+    description: 'Enforce React 19 Server vs Client Component boundaries, "use client" placement, and serializable props.',
+    tags: ['nextjs', 'rsc', 'react19', 'use-client', 'hooks'],
     payload: {
       playbook: [
-        '1. Default components to Server Components; add "use client" at line 1 only when using hooks, event handlers, or browser APIs.',
-        '2. Keep Client Components small leaf islands; pass only JSON-serializable props across the RSC boundary.',
-        '3. Never import server-only DB/fs modules inside "use client" files.',
+        '1. Default components to Server Components; add "use client"; as the first directive (before imports) whenever using React hooks (useState, useEffect, useRef, useActionState, useTransition, useOptimistic, useId), next/navigation client hooks (useRouter, usePathname, useSearchParams, useParams), or JSX event handlers (onClick, onChange, onSubmit).',
+        '2. NEVER mark a "use client" default export as async function (NEXT_RSC_02). Fetch data in a parent Server Component and pass serializable props down.',
+        '3. NEVER export metadata or generateMetadata from a "use client" file (NEXT_RSC_03).',
+        '4. Keep Client Components as small leaf islands; never import server-only DB/fs modules inside "use client" files.',
       ].join('\n'),
       starter_snippet: `'use client';
 
@@ -394,13 +399,14 @@ export function getDb(): Promise<PGlite> {
     id: 'skill:nextjs-testing-verify',
     kind: 'skill',
     name: 'nextjs-testing-verify',
-    description: 'Write deterministic Vitest unit/component tests and verify with tsc and Next.js build checks.',
-    tags: ['nextjs', 'vitest', 'testing', 'verification'],
+    description: 'Write deterministic synchronous Vitest unit/component tests for the in-browser WebContainer runner and verify with tsc.',
+    tags: ['nextjs', 'vitest', 'testing', 'verification', 'webcontainer'],
     payload: {
       playbook: [
-        '1. Author colocated *.test.ts(x) suites covering core business logic, route handlers, and edge cases.',
-        '2. Keep tests deterministic with zero external network calls or real wall-clock waits.',
-        '3. Run npx tsc --noEmit and npx vitest run inside the browser WebContainer before completing.',
+        '1. Author colocated *.test.ts(x) suites covering core business logic, exported helpers, and UI components.',
+        '2. The in-browser Vitest runner executes synchronously — avoid async tests returning unawaited Promises, real timers, or live network calls.',
+        '3. Use available virtual shims: react (incl. React 19 hooks), next/link, next/image, next/navigation, next/server, next/cache, next/headers, lucide-react, clsx, tailwind-merge.',
+        '4. Run npx tsc --noEmit and npx vitest run inside the browser WebContainer before completing.',
       ].join('\n'),
       starter_snippet: `import { describe, expect, it } from 'vitest';
 
@@ -419,13 +425,14 @@ describe('domain logic', () => {
     id: 'skill:nextjs-tdd-rtl',
     kind: 'skill',
     name: 'nextjs-tdd-rtl',
-    description: 'Test-Driven Development (Red-Green-Refactor) for Next.js 16 with Vitest + React Testing Library.',
-    tags: ['nextjs', 'tdd', 'vitest', 'rtl', 'testing'],
+    description: 'Test-Driven Development (Red-Green-Refactor) for Next.js 16 with Vitest + React Testing Library in the browser WebContainer.',
+    tags: ['nextjs', 'tdd', 'vitest', 'rtl', 'testing', 'webcontainer'],
     payload: {
       playbook: [
-        '1. Red phase (QA): Write focused Vitest + React Testing Library specs before implementation covering exported functions, route handlers, and client UI behavior.',
+        '1. Red phase (QA): Write synchronous Vitest + RTL specs covering exported functions and client UI behavior using getByText, queryByText, getByTestId, queryByTestId, getByLabelText, getByPlaceholderText, getByRole, queryByRole, toHaveAttribute, and fireEvent.',
         '2. Green phase (Engineer): Implement minimal, SOLID/SRP-compliant code to pass the failing spec without modifying or weakening assertions.',
-        '3. Refactor phase: Keep modules cohesive and dependencies injected so tests remain deterministic with zero network or timer flakiness.',
+        '3. Use vi.mock(moduleId, factory) for mocking next/navigation or virtual modules when needed, and avoid async test callbacks in the browser runner.',
+        '4. Refactor phase: Keep modules cohesive and dependencies injected so tests remain deterministic.',
       ].join('\n'),
       starter_snippet: `import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -444,6 +451,109 @@ describe('ExampleCard', () => {
     ],
   },
 
+  // ---- Next.js 16 Diagnostics & Best-Practice Skills (5) ----
+  {
+    id: 'skill:nextjs-troubleshooting-diagnostics',
+    kind: 'skill',
+    name: 'nextjs-troubleshooting-diagnostics',
+    description: 'Deterministic error-code-to-fix guide for Next.js 16, TypeScript, and React 19 compiler/runtime failures.',
+    tags: ['nextjs', 'troubleshooting', 'debug', 'error', 'fix', 'diagnostics', 'ts2307', 'ts2693', 'ts2300', 'next_rsc'],
+    payload: {
+      playbook: [
+        'NEXT_RSC_01: File uses React hooks without "use client". Fix: Add `\'use client\';` at the top of the file before imports.',
+        'NEXT_RSC_02: Client Component has `export default async function`. Fix: Remove `async`; move data fetching to a Server Component parent and pass props.',
+        'NEXT_RSC_03: Client Component exports `metadata` or `generateMetadata`. Fix: Move metadata export to a Server Component `layout.tsx` or `page.tsx`.',
+        'NEXT_RSC_04: File uses `next/navigation` client hooks (`useRouter`/`usePathname`/`useSearchParams`/`useParams`) or JSX event handlers (`onClick`/`onChange`/`onSubmit`) without `\'use client\';`. Fix: Add `\'use client\';` at top or extract an interactive leaf island.',
+        'NEXT_APP_01: `page.tsx` or `layout.tsx` missing default export. Fix: Export the root component with `export default function`.',
+        'NEXT_API_01: `route.ts` missing HTTP handler export. Fix: Export `GET`, `POST`, `PUT`, `PATCH`, or `DELETE`.',
+        'TS2307: Cannot find module or package. Fix: Check relative/`@/` import path against existing project files; remove hallucinated primitive imports (`import { number } from "number"`) or unlisted packages.',
+        'TS2693: Type-only declaration (`type`/`interface`) used as runtime value in `export default`. Fix: Export a real value/component or use `export type`.',
+        'TS2300: Duplicate identifier in same scope (type-space or value-space). Fix: Delete the duplicate declaration.',
+        'TS1005: Unbalanced delimiter (`{`, `(`, `[`). Fix: Check the reported line for missing closing braces, parens, JSX tags, or template `${...}`.',
+      ].join('\n'),
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-hydration-and-rendering',
+    kind: 'skill',
+    name: 'nextjs-hydration-and-rendering',
+    description: 'Prevent SSR/CSR hydration mismatches and invalid HTML nesting in Next.js 16 / React 19.',
+    tags: ['nextjs', 'hydration', 'ssr', 'rendering', 'react19', 'useeffect'],
+    payload: {
+      playbook: [
+        '1. Never read `window`, `document`, `localStorage`, `Math.random()`, or `Date.now()` directly during render output.',
+        '2. Gate client-only values behind a `const [mounted, setMounted] = useState(false); useEffect(() => setMounted(true), []);` pattern.',
+        '3. Ensure valid HTML nesting: never nest `<p>` inside `<p>`, `<div>` inside `<p>`, `<button>` inside `<button>`, or `<a>` inside `<a>`.',
+        '4. Format dates and numbers deterministically (explicit locale/timezone) to avoid server/client text divergence.',
+      ].join('\n'),
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-forms-and-validation',
+    kind: 'skill',
+    name: 'nextjs-forms-and-validation',
+    description: 'Build accessible forms with React 19 useActionState, useTransition, and pure TypeScript validation.',
+    tags: ['nextjs', 'forms', 'validation', 'react19', 'useactionstate', 'zod'],
+    payload: {
+      playbook: [
+        '1. In React 19 Client Components, prefer `useActionState(action, initialState)` or `useTransition()` for form submission state instead of deprecated `useFormState`.',
+        '2. Keep validation schemas and pure validator functions in `src/lib/` so they are directly unit-testable with Vitest.',
+        '3. Wire every input to a visible `<label htmlFor="...">` or `aria-label`, expose errors with `role="alert"`, and disable submit buttons while `isPending` is true.',
+      ].join('\n'),
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-data-fetching-and-caching',
+    kind: 'skill',
+    name: 'nextjs-data-fetching-and-caching',
+    description: 'Next.js 16 data-layer architecture, avoiding localhost self-fetch anti-patterns, and cache revalidation.',
+    tags: ['nextjs', 'data', 'fetching', 'caching', 'revalidate', 'updatetag'],
+    payload: {
+      playbook: [
+        '1. Server Components should import shared functions from `src/lib/` directly — NEVER `fetch("http://localhost:3000/api/...")` during render.',
+        '2. After mutations in Route Handlers or Server Actions, invalidate caches using `revalidatePath`, `revalidateTag`, or Next.js 16 `updateTag` from `next/cache`.',
+        '3. Pair async routes with `loading.tsx`, `error.tsx` (must have `\'use client\';`), and `not-found.tsx` boundaries.',
+      ].join('\n'),
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-navigation-and-routing',
+    kind: 'skill',
+    name: 'nextjs-navigation-and-routing',
+    description: 'Dynamic [id] routes, async params/searchParams, next/navigation hooks, Suspense boundaries, and Next.js 16 proxy.ts.',
+    tags: ['nextjs', 'navigation', 'routing', 'params', 'suspense', 'proxy'],
+    payload: {
+      playbook: [
+        '1. In dynamic routes (`src/app/items/[id]/page.tsx`), type `params: Promise<{ id: string }>` and `const { id } = await params;`.',
+        '2. Use `next/link` for internal navigation and `next/navigation` (`useRouter`, `usePathname`, `useSearchParams`, `useParams`, `redirect`, `notFound`).',
+        '3. Any component using `useSearchParams()` must be a Client Component wrapped in `<Suspense>` inside its parent page/layout.',
+        '4. In Next.js 16, request interception uses `src/proxy.ts` (replacing deprecated `middleware.ts`).',
+      ].join('\n'),
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
+
   // ---- Scoped Rules (8) ----
   {
     id: 'rule:solid-srp-clean-code',
@@ -456,6 +566,32 @@ describe('ExampleCard', () => {
     },
     preconditions: [
       { key: 'phase', op: 'in', value: ['architecture', 'tdd_specs', 'coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'rule:nextjs-no-hallucinated-imports',
+    kind: 'rule',
+    name: 'nextjs-no-hallucinated-imports',
+    description: 'Forbid importing built-in TS primitives, unlisted npm packages, or nonexistent project files.',
+    tags: ['nextjs', 'imports', 'ts2307', 'rule'],
+    payload: {
+      rule: 'Only import from existing project files (using relative paths or @/), Node built-ins, or allowed packages (react, react-dom, next, vitest, lucide-react, zod, clsx, tailwind-merge, class-variance-authority, @testing-library/*). Never import TS primitive names like "number" or "string" as packages.',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'tdd_specs', 'verification'] },
+    ],
+  },
+  {
+    id: 'rule:nextjs-async-request-apis',
+    kind: 'rule',
+    name: 'nextjs-async-request-apis',
+    description: 'Require awaiting Next.js 16 async request APIs (params, searchParams, cookies, headers).',
+    tags: ['nextjs', 'nextjs16', 'async', 'params', 'cookies', 'headers', 'rule'],
+    payload: {
+      rule: 'In Next.js 16 App Router pages, layouts, and route handlers, always treat params, searchParams, cookies(), and headers() as Promises and await them before reading properties.',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
     ],
   },
   {
@@ -579,6 +715,19 @@ export const FACTORY_BUILTIN_CAPABILITY_EDGES: readonly FactoryCapabilitySeedEdg
   { sourceId: 'rule:solid-srp-clean-code', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:solid-srp-clean-code', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:solid-srp-clean-code', targetId: 'skill:nextjs-tdd-rtl', relation: 'APPLIES_TO', weight: 0.95 },
+
+  // New Next.js 16 skills & rules edges
+  { sourceId: 'skill:nextjs-troubleshooting-diagnostics', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 1.0 },
+  { sourceId: 'skill:nextjs-troubleshooting-diagnostics', targetId: 'skill:nextjs-rsc-vs-client', relation: 'DEPENDS_ON', weight: 1.0 },
+  { sourceId: 'skill:nextjs-hydration-and-rendering', targetId: 'skill:nextjs-rsc-vs-client', relation: 'DEPENDS_ON', weight: 0.95 },
+  { sourceId: 'skill:nextjs-forms-and-validation', targetId: 'skill:nextjs-rsc-vs-client', relation: 'DEPENDS_ON', weight: 0.9 },
+  { sourceId: 'skill:nextjs-data-fetching-and-caching', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.95 },
+  { sourceId: 'skill:nextjs-navigation-and-routing', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.95 },
+  { sourceId: 'rule:nextjs-no-hallucinated-imports', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-no-hallucinated-imports', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-async-request-apis', targetId: 'skill:nextjs-app-router', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-async-request-apis', targetId: 'skill:nextjs-route-handlers', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-async-request-apis', targetId: 'skill:nextjs-navigation-and-routing', relation: 'APPLIES_TO', weight: 1.0 },
 ];
 
 /**
@@ -604,9 +753,12 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-app-router',
     'skill:nextjs-route-handlers',
     'skill:nextjs-pglite-data',
+    'skill:nextjs-data-fetching-and-caching',
+    'skill:nextjs-navigation-and-routing',
     'rule:solid-srp-clean-code',
     'rule:dag-acyclic-order',
     'rule:nextjs-webpack-wasm-compat',
+    'rule:nextjs-async-request-apis',
   ],
   engineer: [
     'tool:write_file',
@@ -621,9 +773,16 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-pglite-data',
     'skill:nextjs-testing-verify',
     'skill:nextjs-tdd-rtl',
+    'skill:nextjs-troubleshooting-diagnostics',
+    'skill:nextjs-hydration-and-rendering',
+    'skill:nextjs-forms-and-validation',
+    'skill:nextjs-data-fetching-and-caching',
+    'skill:nextjs-navigation-and-routing',
     'rule:solid-srp-clean-code',
     'rule:ts-strict-types',
     'rule:nextjs-webpack-wasm-compat',
+    'rule:nextjs-no-hallucinated-imports',
+    'rule:nextjs-async-request-apis',
     'rule:minimal-diff-patch',
     'rule:rlm-depth-1-budget',
   ],
@@ -638,10 +797,17 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-rsc-vs-client',
     'skill:nextjs-route-handlers',
     'skill:nextjs-pglite-data',
+    'skill:nextjs-troubleshooting-diagnostics',
+    'skill:nextjs-hydration-and-rendering',
+    'skill:nextjs-forms-and-validation',
+    'skill:nextjs-data-fetching-and-caching',
+    'skill:nextjs-navigation-and-routing',
     'rule:solid-srp-clean-code',
     'rule:qa-root-cause-fix',
     'rule:minimal-diff-patch',
     'rule:ts-strict-types',
+    'rule:nextjs-no-hallucinated-imports',
+    'rule:nextjs-async-request-apis',
     'rule:rlm-depth-1-budget',
     'rule:nextjs-webpack-wasm-compat',
   ],
@@ -736,15 +902,27 @@ export async function seedFactoryCapabilities(
   const now = Date.now();
 
   if (!force && !options?.nodes) {
+    await db.query(
+      `CREATE TABLE IF NOT EXISTS factory_seed_meta (
+         key TEXT PRIMARY KEY,
+         value TEXT NOT NULL,
+         updated_at BIGINT NOT NULL
+       )`,
+    );
     const activeIds = nodes.map((n) => n.id);
-    const [existingRes, agentCountRes] = await Promise.all([
+    const [existingRes, agentCountRes, versionRes] = await Promise.all([
       db.query<{ cnt: number }>(
         `SELECT COUNT(*)::int AS cnt FROM cap_nodes WHERE id = ANY($1::text[])`,
         [activeIds],
       ),
       db.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM agent_cap_nodes`),
+      db.query<{ value: string }>(
+        `SELECT value FROM factory_seed_meta WHERE key = 'capability_seed_version'`,
+      ),
     ]);
+    const currentVersion = Number(versionRes.rows[0]?.value ?? 0);
     if (
+      currentVersion >= BUILTIN_CAPABILITY_SEED_VERSION &&
       Number(existingRes.rows[0]?.cnt ?? 0) === nodes.length &&
       Number(agentCountRes.rows[0]?.cnt ?? 0) > 0
     ) {
@@ -896,6 +1074,24 @@ export async function seedFactoryCapabilities(
           );
         }
       }
+    }
+
+    if (!options?.nodes) {
+      await tx.query(
+        `CREATE TABLE IF NOT EXISTS factory_seed_meta (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL,
+           updated_at BIGINT NOT NULL
+         )`,
+      );
+      await tx.query(
+        `INSERT INTO factory_seed_meta (key, value, updated_at)
+         VALUES ('capability_seed_version', $1, $2)
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           updated_at = EXCLUDED.updated_at`,
+        [String(BUILTIN_CAPABILITY_SEED_VERSION), now],
+      );
     }
   });
 

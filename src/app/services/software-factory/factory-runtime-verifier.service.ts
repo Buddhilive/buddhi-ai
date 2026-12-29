@@ -81,6 +81,19 @@ export class FactoryRuntimeVerifierService implements FactoryRuntimeVerifierAdap
       };
     }
 
+    // `module-sandbox` loads raw ES modules without a JSX transform or React import map.
+    // Short-circuit cleanly rather than crashing on incremental `.tsx`/`.jsx` components.
+    if (preview.mode === 'module-sandbox' && preview.entryPath && /\.(?:tsx|jsx)$/i.test(preview.entryPath)) {
+      return {
+        ok: true,
+        entryPath: preview.entryPath,
+        errors: [],
+        consoleErrors: [],
+        renderSummary: `Skipped raw module-sandbox runtime check for JSX entry (${preview.entryPath}).`,
+        durationMs: Math.round(performance.now() - started),
+      };
+    }
+
     // Skip real iframe execution in SSR or headless jsdom test environments
     const isJsdom =
       typeof navigator !== 'undefined' && /jsdom|happy-dom/i.test(navigator.userAgent || '');

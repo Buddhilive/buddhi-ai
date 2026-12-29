@@ -717,12 +717,22 @@ export interface FactoryAstEdgeRecord {
   readonly relation: FactoryAstRelation;
 }
 
+export interface FactoryAstSyntaxError {
+  readonly filePath: string;
+  readonly line: number;
+  readonly column: number;
+  readonly kind: 'ERROR' | 'MISSING';
+  readonly message: string;
+  readonly snippet: string;
+}
+
 export interface FactoryAstIndexResult {
   readonly projectId: string;
   readonly filesIndexed: number;
   readonly symbolCount: number;
   readonly edgeCount: number;
   readonly syntaxErrorFiles: readonly string[];
+  readonly syntaxErrors?: readonly FactoryAstSyntaxError[];
   readonly durationMs: number;
 }
 

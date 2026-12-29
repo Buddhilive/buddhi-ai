@@ -295,4 +295,224 @@ export interface MenuItem { id: number; name: string; }
       ),
     ).toBe(true);
   });
+
+  it('avoids false positives on JSX apostrophes, regex literals, comments before use client, and type+value pairs', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/components/Hero.tsx',
+        content: `// Hero banner component
+'use client';
+import { useState } from 'react';
+
+export type BannerMode = 'compact' | 'full';
+export const BannerMode = { compact: 'compact', full: 'full' } as const;
+
+export function formatLabel(v: string): string;
+export function formatLabel(v: number): string;
+export function formatLabel(v: string | number): string {
+  return String(v).replace(/['"]/g, '');
+}
+
+export default function Hero() {
+  const [open, setOpen] = useState(false);
+  return (
+    <section>
+      <h1>Chef's Specials</h1>
+      <p>We're glad you're here — don't miss today's brew! {\`\${open ? 'Open' : 'Closed'}\`}</p>
+      <button type="button" onClick={() => setOpen(!open)}>Toggle</button>
+    </section>
+  );
+}
+`,
+      },
+    ]);
+
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(0);
+    expect(res.diagnostics).toEqual([]);
+  });
+
+  it('emits NEXT_RSC_02, NEXT_RSC_03, and NEXT_RSC_04 diagnostics', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/app/bad-async-client/page.tsx',
+        content: `'use client';
+export const metadata = { title: 'Bad' };
+export default async function Page() {
+  return <div>Nope</div>;
+}
+`,
+      },
+      {
+        path: 'src/components/NavButton.tsx',
+        content: `import { useRouter } from 'next/navigation';
+export function NavButton() {
+  const router = useRouter();
+  return <button type="button" onClick={() => router.push('/')}>Go</button>;
+}
+`,
+      },
+    ]);
+
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(1);
+    expect(res.diagnostics.some((d) => d.code === 'NEXT_RSC_02')).toBe(true);
+    expect(res.diagnostics.some((d) => d.code === 'NEXT_RSC_03')).toBe(true);
+    expect(res.diagnostics.some((d) => d.code === 'NEXT_RSC_04')).toBe(true);
+  });
+
+  it('supports next/server, next/cache, next/headers, React 19 hooks, vi.mock, element props, and fails async tests', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/components/ActionForm.tsx',
+        content: `'use client';
+import React, { useActionState, useTransition, useOptimistic, useReducer, useId } from 'react';
+import { useParams } from 'next/navigation';
+
+export function ActionForm({ onPing }: { onPing: () => void }) {
+  const id = useId();
+  const params = useParams();
+  const [state] = useActionState(() => ({ count: 1 }), { count: 0 });
+  const [isPending] = useTransition();
+  const [optimistic] = useOptimistic(state.count);
+  const [reduced] = useReducer((s: number) => s + 1, 2);
+  return (
+    <div data-testid="form-root" data-pending={String(isPending)}>
+      <label htmlFor={id}>Item</label>
+      <input id={id} placeholder="Coffee" />
+      <button type="button" onClick={onPing}>
+        Ping {optimistic}/{reduced}/{String(params['id'] ?? 'none')}
+      </button>
+    </div>
+  );
+}
+`,
+      },
+      {
+        path: 'src/components/ActionForm.test.tsx',
+        content: `
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { NextRequest, NextResponse } from 'next/server';
+import { revalidatePath, updateTag } from 'next/cache';
+import { cookies, headers } from 'next/headers';
+import { ActionForm } from '@/components/ActionForm';
+
+vi.mock('next/navigation', () => ({
+  __esModule: true,
+  useParams: () => ({ id: '42' }),
+}));
+
+describe('ActionForm', () => {
+  it('supports React 19 hooks, next shims, vi.mock, props assertions, and fireEvent', () => {
+    const onPing = vi.fn();
+    render(<ActionForm onPing={onPing} />);
+    const root = screen.getByTestId('form-root');
+    expect(root).toHaveAttribute('data-pending', 'false');
+    expect(screen.getByPlaceholderText('Coffee')).toBeInTheDocument();
+    expect(screen.getByLabelText('Item')).toBeInTheDocument();
+    expect(screen.getByText('Ping 0/2/42')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Ping/ }));
+    expect(onPing).toHaveBeenCalledTimes(1);
+
+    const req = new NextRequest('http://localhost/api/test');
+    expect(req.nextUrl.pathname).toBe('/api/test');
+    const res = NextResponse.json({ ok: true });
+    expect(res.status).toBe(200);
+    revalidatePath('/');
+    updateTag('items');
+    expect(typeof cookies).toBe('function');
+    expect(typeof headers).toBe('function');
+  });
+});
+`,
+      },
+      {
+        path: 'src/lib/async-reject.test.ts',
+        content: `
+import { describe, it } from 'vitest';
+describe('async rejection', () => {
+  it('must not pass silently', async () => {
+    throw new Error('boom');
+  });
+});
+`,
+      },
+    ]);
+
+    const okRes = runBrowserTestRunner(kernel, ['run', 'src/components/ActionForm.test.tsx'], '/workspace', {});
+    expect(okRes.stderr).toBe('');
+    expect(okRes.exitCode).toBe(0);
+    expect(okRes.passed).toBe(1);
+
+    const asyncRes = runBrowserTestRunner(kernel, ['run', 'src/lib/async-reject.test.ts'], '/workspace', {});
+    expect(asyncRes.exitCode).toBe(1);
+    expect(asyncRes.failed).toBe(1);
+    expect(asyncRes.stderr).toContain('Async test returned a Promise');
+  });
+
+  it('does not treat JSX closing tags `</` as regex literals on single-line expressions', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      { path: 'package.json', content: JSON.stringify({ dependencies: { next: '16.0.0', react: '19.0.0' } }) },
+      {
+        path: 'src/components/InlineTags.tsx',
+        content: `
+export function InlineTags({ items }: { items: string[] }) {
+  return <div>{items.length}</div><p>{items.map((x) => (<span>{x}</span>))}</p>;
+}
+`,
+      },
+    ]);
+    const res = runBrowserTypecheck(kernel);
+    expect(res.diagnostics).toEqual([]);
+    expect(res.exitCode).toBe(0);
+  });
+
+  it('hoists multi-line vi.mock factories containing nested `);` calls', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      { path: 'package.json', content: JSON.stringify({ dependencies: { next: '16.0.0', react: '19.0.0' } }) },
+      {
+        path: 'src/components/NestedMock.tsx',
+        content: `
+import { useParams } from 'next/navigation';
+export function NestedMock() {
+  const params = useParams();
+  return <div>{String(params['slug'] ?? 'none')}</div>;
+}
+`,
+      },
+      {
+        path: 'src/components/NestedMock.test.tsx',
+        content: `
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { NestedMock } from '@/components/NestedMock';
+
+vi.mock('next/navigation', () => {
+  const getSlug = () => String(42);
+  return {
+    __esModule: true,
+    useParams: () => ({ slug: getSlug() }),
+  };
+});
+
+describe('NestedMock', () => {
+  it('uses hoisted mock factory with nested parens', () => {
+    render(<NestedMock />);
+    expect(screen.getByText('42')).toBeInTheDocument();
+  });
+});
+`,
+      },
+    ]);
+    const res = runBrowserTestRunner(kernel, ['run', 'src/components/NestedMock.test.tsx'], '/workspace', {});
+    expect(res.stderr).toBe('');
+    expect(res.exitCode).toBe(0);
+    expect(res.passed).toBe(1);
+  });
 });

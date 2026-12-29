@@ -149,6 +149,7 @@ function extractFilePointerCandidate(
   for (const rawPointer of pointers) {
     const cleaned = rawPointer
       .replaceAll('\\', '/')
+      .replace(/\(\d+(?:,\s*\d+)?\)$/, '')
       .replace(/:\d+(?::\d+)?$/, '')
       .replace(/^\.\/+/, '')
       .replace(/^\/+/, '');
@@ -1546,7 +1547,16 @@ export class FactoryOrchestratorService {
             dependencySignaturesText: depSignaturesText,
             allowRlm,
             rlmSliceText,
+            failingTestSpecText: pairedTestFile?.content,
           });
+          if (linkedTask) {
+            hopItems.push({
+              id: 'work:active_task',
+              bucket: 'working',
+              priority: 85,
+              content: formatActiveTaskForPrompt(linkedTask),
+            });
+          }
           const hopRaw = await this.runPackedTurn({
             project,
             phase: 'coding',
@@ -1595,7 +1605,16 @@ export class FactoryOrchestratorService {
             dependencySignaturesText: depSignaturesText,
             allowRlm: false,
             rlmSliceText,
+            failingTestSpecText: pairedTestFile?.content,
           });
+          if (linkedTask) {
+            secondItems.push({
+              id: 'work:active_task',
+              bucket: 'working',
+              priority: 85,
+              content: formatActiveTaskForPrompt(linkedTask),
+            });
+          }
           const secondRaw = await this.runPackedTurn({
             project,
             phase: 'coding',
@@ -1634,7 +1653,16 @@ export class FactoryOrchestratorService {
             dependencySignaturesText: depSignaturesText,
             allowRlm: false,
             rlmSliceText,
+            failingTestSpecText: pairedTestFile?.content,
           });
+          if (linkedTask) {
+            secondItems.push({
+              id: 'work:active_task',
+              bucket: 'working',
+              priority: 85,
+              content: formatActiveTaskForPrompt(linkedTask),
+            });
+          }
           const secondRaw = await this.runPackedTurn({
             project,
             phase: 'coding',
@@ -1653,12 +1681,23 @@ export class FactoryOrchestratorService {
               project,
               blueprint,
               targetFile,
-              capabilitiesText: capText,
+              capabilitiesText: activeCapText,
               episodicText: formatEpisodicNotesForPrompt(episodicNotes),
               dependencySignaturesText: depSignaturesText,
               allowRlm: false,
               rlmSliceText,
+              failingTestSpecText: pairedTestFile?.content,
             }),
+            ...(linkedTask
+              ? [
+                  {
+                    id: 'work:active_task',
+                    bucket: 'working' as const,
+                    priority: 85,
+                    content: formatActiveTaskForPrompt(linkedTask),
+                  },
+                ]
+              : []),
             {
               id: 'work:coding_format_repair',
               bucket: 'working',
@@ -1698,6 +1737,9 @@ export class FactoryOrchestratorService {
         let hasSyntaxError = astResult.syntaxErrorFiles.includes(targetFile.path);
 
         if (hasSyntaxError) {
+          const fileSyntaxErrors = (astResult.syntaxErrors ?? []).filter(
+            (e) => e.filePath === targetFile.path,
+          );
           const repairRaw = await this.runPackedTurn({
             project,
             phase: 'coding',
@@ -1705,6 +1747,7 @@ export class FactoryOrchestratorService {
             items: buildSyntaxRepairPackItems({
               targetFile,
               brokenContent: codeContent,
+              syntaxErrors: fileSyntaxErrors,
             }),
             rlmDepth,
             prefixCacheKey,
@@ -2298,6 +2341,8 @@ export class FactoryOrchestratorService {
       params;
     const lessons: string[] = [];
     let lastResult: FactoryVerificationResult | undefined;
+    const evidenceLedger = new EvidenceLedger(3);
+    const loopRepeatTracker = new RepeatCallTracker();
 
     for (let attempt = params.initialAttempts; attempt <= FACTORY_MAX_DEV_SELF_FIX_RETRIES; attempt++) {
       if (signal.aborted) {
@@ -2334,7 +2379,14 @@ export class FactoryOrchestratorService {
         return { passed: true, status: verifyRes.status, attempts: attempt, lastResult: verifyRes, lessons };
       }
 
-      if (attempt >= FACTORY_MAX_DEV_SELF_FIX_RETRIES) {
+      const astValidCount = appFiles.filter((f) => f.astStatus === 'valid').length;
+      const errorSig = (verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '').slice(0, 200);
+      const repeatVerify = loopRepeatTracker.record('dev_self_check', {
+        target: targetFile.path,
+        errorSig,
+      });
+
+      if (attempt >= FACTORY_MAX_DEV_SELF_FIX_RETRIES || repeatVerify.action === 'abort') {
         const errorPreview = [
           verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
             ? `Runtime errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
@@ -2344,9 +2396,11 @@ export class FactoryOrchestratorService {
           .filter((s) => s.trim().length > 0)
           .join(' — ')
           .slice(0, 260);
+        const loopNote =
+          repeatVerify.action === 'abort' ? ` (repeated identical failure: ${repeatVerify.pattern})` : '';
         const pauseReason = linkedTask
-          ? `[${linkedTask.displayKey}] Dev self-check failed after ${FACTORY_MAX_DEV_SELF_FIX_RETRIES} retries: ${errorPreview || 'App failed to build or render.'}`
-          : `Dev self-check failed on ${targetFile.path} after ${FACTORY_MAX_DEV_SELF_FIX_RETRIES} retries: ${errorPreview || 'App failed to build or render.'}`;
+          ? `[${linkedTask.displayKey}] Dev self-check failed after ${attempt} attempt(s)${loopNote}: ${errorPreview || 'App failed to build or render.'}`
+          : `Dev self-check failed on ${targetFile.path} after ${attempt} attempt(s)${loopNote}: ${errorPreview || 'App failed to build or render.'}`;
         return {
           passed: false,
           status: verifyRes.status,
@@ -2396,7 +2450,12 @@ export class FactoryOrchestratorService {
         fixTarget?.path ?? targetFile.path,
       );
 
+      let mutatedFilesThisAttempt: { path: string; content: string }[] = [];
       if (fixTarget) {
+        const pairedTestFile =
+          taskTestPaths.length > 0
+            ? (appFiles.find((f) => taskTestPaths.includes(f.path)) ?? null)
+            : null;
         const fixRes = await this.runDeveloperFixTurn({
           project,
           blueprint,
@@ -2410,9 +2469,31 @@ export class FactoryOrchestratorService {
           maxAttempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES,
           attempt: attempt + 1,
           rlmEnabled,
+          failingTestSpecText: pairedTestFile?.content,
           signal,
         });
         if (fixRes.lesson) lessons.push(fixRes.lesson);
+        if (fixRes.mutated) {
+          const refreshed = await this.persistence.listFiles(project.id);
+          const updatedTarget = refreshed.find((f) => f.path === fixTarget.path);
+          if (updatedTarget) {
+            mutatedFilesThisAttempt = [{ path: updatedTarget.path, content: updatedTarget.content }];
+          }
+        }
+      }
+      const evidenceRes = evidenceLedger.recordTurn({
+        filesWritten: mutatedFilesThisAttempt,
+        astValidCount,
+      });
+      if (evidenceRes.shouldPause) {
+        return {
+          passed: false,
+          status: verifyRes.status,
+          attempts: attempt,
+          pauseReason: `Zero-progress stall detected on ${targetFile.path} after ${evidenceRes.consecutiveZeroProgressTurns} consecutive turns without real progress.`,
+          lastResult: verifyRes,
+          lessons,
+        };
       }
       await this.llm.flushConversation(signal);
     }
@@ -2433,6 +2514,7 @@ export class FactoryOrchestratorService {
     readonly maxAttempts?: number;
     readonly attempt: number;
     readonly rlmEnabled: boolean;
+    readonly failingTestSpecText?: string;
     readonly signal: AbortSignal;
   }): Promise<{ readonly mutated: boolean; readonly lesson?: string }> {
     const {
@@ -2448,10 +2530,12 @@ export class FactoryOrchestratorService {
       maxAttempts,
       attempt,
       rlmEnabled,
+      failingTestSpecText,
       signal,
     } = params;
 
-    const [capText, episodicNotes] = await Promise.all([
+    const targetNode = blueprint.files.find((f) => f.path === targetFile.path);
+    const [capText, episodicNotes, depSignaturesText] = await Promise.all([
       this.hydrateCapabilityText({
         query: `fix error ${targetFile.path} ${failureComment.slice(0, 200)}`,
         phase: 'verification',
@@ -2460,17 +2544,43 @@ export class FactoryOrchestratorService {
         computeMode: project.computeMode,
       }),
       this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${failureComment.slice(0, 120)}`, 3),
+      targetNode && targetNode.dependencies.length > 0
+        ? this.collectDependencyAstSignatures(project.id, targetNode)
+        : Promise.resolve(''),
     ]);
 
+    const repeatTracker = new RepeatCallTracker();
+    let activeTargetFile = targetFile;
+    const mutableFiles = [...allFiles];
+    const updateMutableFile = (updated: FactoryFileRecord) => {
+      const idx = mutableFiles.findIndex((f) => f.path === updated.path);
+      if (idx >= 0) mutableFiles[idx] = updated;
+      else mutableFiles.push(updated);
+      if (updated.path === activeTargetFile.path) {
+        activeTargetFile = updated;
+      }
+    };
+    const quickContentHash = (text: string): number => {
+      let h = 2166136261;
+      for (let i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return h >>> 0;
+    };
     let rlmDepth = 0;
+    let skillLoads = 0;
     let rlmSliceText: string | undefined;
     let nudgeMessage: string | undefined;
+    const MAX_INNER_FIX_STEPS = 4;
 
-    for (let step = 0; step < 2; step++) {
+    for (let step = 0; step < MAX_INNER_FIX_STEPS; step++) {
       const fixItems = buildDeveloperQaFixPackItems({
         blueprint,
-        targetFile,
-        existingFilePaths: allFiles.map((f) => f.path),
+        targetFile: activeTargetFile,
+        existingFilePaths: mutableFiles.map((f) => f.path),
+        dependencySignaturesText: depSignaturesText,
+        failingTestSpecText,
         qaComment: failureComment,
         digest,
         fallbackStderr,
@@ -2495,13 +2605,52 @@ export class FactoryOrchestratorService {
       });
 
       const parsedAction = parseQaActionResponse(fixRaw);
-      if (!parsedAction.ok) {
-        nudgeMessage = `Previous fix response was invalid (${parsedAction.error}). Return valid JSON.`;
+      let action = parsedAction.ok ? parsedAction.value : null;
+
+      // Safe fenced-code fallback when JSON parsing fails on a single complete code block.
+      if (!action) {
+        const fenced = parseCodingResponse(fixRaw, false, false);
+        if (fenced.ok && fenced.value.kind === 'code' && fenced.value.content.trim().length > 0) {
+          action = {
+            action: 'write_file',
+            path: targetFile.path,
+            language: targetFile.language,
+            content: fenced.value.content,
+          };
+        } else {
+          nudgeMessage = `Previous fix response was invalid (${parsedAction.ok ? 'unknown error' : parsedAction.error}). Return valid JSON.`;
+          continue;
+        }
+      }
+
+      const repeatDecision = repeatTracker.record(
+        action.action,
+        action.action === 'write_file'
+          ? { path: action.path, len: action.content.length, hash: quickContentHash(action.content) }
+          : action,
+      );
+      if (repeatDecision.action === 'abort') {
+        this.emitEvent(
+          'guardrail_nudge',
+          project.id,
+          stageLabel === 'Dev Self-Check' ? 'coding' : 'verification',
+          'engineer',
+          repeatDecision.message ?? 'Repeat call loop detected in fix turn.',
+          targetFile.path,
+        );
+        return { mutated: false };
+      }
+      if (repeatDecision.action === 'nudge' && step < MAX_INNER_FIX_STEPS - 1) {
+        nudgeMessage = repeatDecision.message ?? 'Repeated tool call detected. Try a different fix.';
         continue;
       }
 
-      const action = parsedAction.value;
       if (action.action === 'load_skill') {
+        if (skillLoads >= 1) {
+          nudgeMessage = 'You already loaded skills in this turn. Apply a patch_file or write_file fix now.';
+          continue;
+        }
+        skillLoads++;
         const loaded = await this.harness
           .loadAgentSkills('engineer', action.skillIds)
           .catch(() => null);
@@ -2513,7 +2662,11 @@ export class FactoryOrchestratorService {
         continue;
       }
 
-      if (action.action === 'inspect_ast' && rlmDepth === 0) {
+      if (action.action === 'inspect_ast') {
+        if (rlmDepth > 0) {
+          nudgeMessage = 'You already inspected AST in this turn. Apply a patch_file or write_file fix now.';
+          continue;
+        }
         const rlmRes = await this.harness.executeRlmQuery({
           current_depth: 0,
           project_id: project.id,
@@ -2529,13 +2682,13 @@ export class FactoryOrchestratorService {
       if (action.action === 'patch_file') {
         if (action.search.trim() === action.replace.trim()) {
           nudgeMessage = `patch_file was a no-op (search and replace are identical). Provide an actual code change for "${targetFile.path}".`;
-          if (step === 0) continue;
+          if (step < MAX_INNER_FIX_STEPS - 1) continue;
           return { mutated: false };
         }
-        const fileToPatch = allFiles.find((f) => f.path === action.path);
+        const fileToPatch = mutableFiles.find((f) => f.path === action.path);
         if (!fileToPatch) {
-          nudgeMessage = `File "${action.path}" does not exist in the workspace. Only edit existing project files (prefer "${targetFile.path}").`;
-          if (step === 0) continue;
+          nudgeMessage = `File "${action.path}" does not exist in the workspace. Only edit existing project files (prefer "${activeTargetFile.path}").`;
+          if (step < MAX_INNER_FIX_STEPS - 1) continue;
           return { mutated: false };
         }
         const patchRes = this.fuzzyReplace.replace(
@@ -2554,7 +2707,7 @@ export class FactoryOrchestratorService {
           );
           const astRes = await this.harness.indexFileAst(project.id, updated);
           const astOk = !astRes.syntaxErrorFiles.includes(updated.path);
-          await this.saveFactoryFile(
+          const finalized = await this.saveFactoryFile(
             project.id,
             updated.path,
             updated.language,
@@ -2562,6 +2715,16 @@ export class FactoryOrchestratorService {
             astOk ? 'valid' : 'syntax_error',
             false,
           );
+          updateMutableFile(finalized);
+          if (!astOk && step < MAX_INNER_FIX_STEPS - 1) {
+            const errs = (astRes.syntaxErrors ?? [])
+              .filter((e) => e.filePath === updated.path)
+              .slice(0, 3)
+              .map((e) => `Line ${e.line}:${e.column} ${e.message}${e.snippet ? ` (${e.snippet})` : ''}`)
+              .join(' | ');
+            nudgeMessage = `Your patch introduced an AST syntax error in ${updated.path}${errs ? `: ${errs}` : '.'} Fix the syntax error right now.`;
+            continue;
+          }
           this.emitEvent(
             'file_patched',
             project.id,
@@ -2571,25 +2734,30 @@ export class FactoryOrchestratorService {
             updated.path,
             { stage: patchRes.stage },
           );
-          return { mutated: true, lesson: action.bugLesson };
+          return { mutated: astOk, lesson: action.bugLesson };
         }
         nudgeMessage = `patch_file failed (${patchRes.reason}). Use write_file or provide a unique search block.`;
-        if (step === 0) continue;
+        if (step < MAX_INNER_FIX_STEPS - 1) continue;
         return { mutated: false };
       }
 
       if (action.action === 'write_file') {
         const allowedWritePaths = new Set<string>([
-          ...allFiles.map((f) => f.path),
+          ...mutableFiles.map((f) => f.path),
           ...blueprint.files.map((f) => f.path),
-          targetFile.path,
+          activeTargetFile.path,
         ]);
         if (!allowedWritePaths.has(action.path)) {
-          nudgeMessage = `Cannot create unrecognized file "${action.path}". Fix "${targetFile.path}" or an existing project file instead.`;
-          if (step === 0) continue;
+          nudgeMessage = `Cannot create unrecognized file "${action.path}". Fix "${activeTargetFile.path}" or an existing project file instead.`;
+          if (step < MAX_INNER_FIX_STEPS - 1) continue;
           return { mutated: false };
         }
-        const existing = allFiles.find((f) => f.path === action.path);
+        const existing = mutableFiles.find((f) => f.path === action.path);
+        if (existing && existing.content.trim() === action.content.trim()) {
+          nudgeMessage = `write_file for "${action.path}" was a no-op (identical to current source). Make an actual code change that fixes the error.`;
+          if (step < MAX_INNER_FIX_STEPS - 1) continue;
+          return { mutated: false };
+        }
         const lang = action.language ?? existing?.language ?? inferLanguageFromPath(action.path);
         const updated = await this.saveFactoryFile(
           project.id,
@@ -2601,7 +2769,7 @@ export class FactoryOrchestratorService {
         );
         const astRes = await this.harness.indexFileAst(project.id, updated);
         const astOk = !astRes.syntaxErrorFiles.includes(updated.path);
-        await this.saveFactoryFile(
+        const finalized = await this.saveFactoryFile(
           project.id,
           updated.path,
           updated.language,
@@ -2609,6 +2777,16 @@ export class FactoryOrchestratorService {
           astOk ? 'valid' : 'syntax_error',
           false,
         );
+        updateMutableFile(finalized);
+        if (!astOk && step < MAX_INNER_FIX_STEPS - 1) {
+          const errs = (astRes.syntaxErrors ?? [])
+            .filter((e) => e.filePath === updated.path)
+            .slice(0, 3)
+            .map((e) => `Line ${e.line}:${e.column} ${e.message}${e.snippet ? ` (${e.snippet})` : ''}`)
+            .join(' | ');
+          nudgeMessage = `Your write_file introduced an AST syntax error in ${updated.path}${errs ? `: ${errs}` : '.'} Fix the syntax error right now.`;
+          continue;
+        }
         this.emitEvent(
           'file_written',
           project.id,
@@ -2617,7 +2795,7 @@ export class FactoryOrchestratorService {
           `Developer rewrote ${updated.path} to resolve failure`,
           updated.path,
         );
-        return { mutated: true, lesson: action.bugLesson };
+        return { mutated: astOk, lesson: action.bugLesson };
       }
     }
 
@@ -4344,6 +4522,18 @@ export class FactoryOrchestratorService {
     readonly progressive?: boolean;
   }): Promise<string> {
     try {
+      // In raw-code / raw-markdown phases, exclude JSON tool schemas for file/command tools
+      // BEFORE gating so they don't consume token budget or confuse raw-code output.
+      const omitJsonFileToolSchemas =
+        params.phase === 'coding' ||
+        params.phase === 'tdd_specs' ||
+        params.phase === 'documentation';
+      const excludeIds = omitJsonFileToolSchemas
+        ? ['tool:write_file', 'tool:patch_file', 'tool:run_sandbox_cmd']
+        : undefined;
+      const useProgressive =
+        params.progressive ?? (params.phase === 'coding' || params.phase === 'verification');
+
       const res = await this.harness.hydrateCapabilities({
         query: params.query,
         context: {
@@ -4354,13 +4544,9 @@ export class FactoryOrchestratorService {
           flags: [],
         },
         tokenBudget: 1200,
+        progressive: useProgressive,
+        excludeIds,
       });
-      // In raw-code / raw-markdown phases, omit JSON tool schemas for file/command tools
-      // so the LLM does not wrap generated source files in `{"path":...,"content":...}` JSON.
-      const omitJsonFileToolSchemas =
-        params.phase === 'coding' ||
-        params.phase === 'tdd_specs' ||
-        params.phase === 'documentation';
       const promptNodes = omitJsonFileToolSchemas
         ? res.nodes.filter(
             (n) =>
@@ -4369,8 +4555,6 @@ export class FactoryOrchestratorService {
               n.id !== 'tool:run_sandbox_cmd',
           )
         : res.nodes;
-      const useProgressive =
-        params.progressive ?? (params.phase === 'coding' || params.phase === 'verification');
       return useProgressive
         ? formatProgressiveCapabilitiesForPrompt(promptNodes)
         : formatCapabilitiesForPrompt(promptNodes);

@@ -79,18 +79,35 @@ export class FactoryComputeRouter {
         ? `${tscCmd} && npx vitest run ${uniqueTests.join(' ')}`
         : tscCmd;
 
-    // Skip full-app runtime iframe check for non-UI tasks (e.g. types.ts, data.ts) during
-    // incremental coding; full verifyProject during QA still executes verifyAppRuntime.
-    const targetPath = request.targetFilePath?.trim() ?? '';
-    const isUiTask =
-      targetPath.length === 0 || targetPath.endsWith('.tsx') || targetPath.endsWith('.jsx');
+    // Skip full-app runtime iframe check during incremental coding unless a runnable
+    // app entry exists AND the current target file is an entry/page/layout file.
+    // Full verifyProject during QA still executes verifyAppRuntime.
+    const RUNNABLE_ENTRIES = new Set([
+      'src/app/page.tsx',
+      'src/app/page.jsx',
+      'app/page.tsx',
+      'app/page.jsx',
+      'src/App.tsx',
+      'src/App.jsx',
+      'index.html',
+    ]);
+    const hasRunnableEntry = request.files.some((f) => {
+      const normalized = f.path.replaceAll('\\', '/').replace(/^\/+/, '');
+      return !isBuddhiDocPath(normalized) && RUNNABLE_ENTRIES.has(normalized);
+    });
+    const targetPath = (request.targetFilePath?.trim() ?? '').replaceAll('\\', '/').replace(/^\/+/, '');
+    const isEntryOrPageTarget =
+      targetPath.length === 0 ||
+      RUNNABLE_ENTRIES.has(targetPath) ||
+      /(?:^|\/)(?:page|layout)\.(?:tsx|jsx)$/i.test(targetPath);
+    const shouldRunRuntimeCheck = hasRunnableEntry && isEntryOrPageTarget;
 
     return this.verifyProject({
       ...request,
       command,
       extraVerifyChecks: [],
       scopePaths: scopePaths.length > 0 ? scopePaths : undefined,
-      skipRuntimeCheck: !isUiTask,
+      skipRuntimeCheck: !shouldRunRuntimeCheck,
     });
   }
 

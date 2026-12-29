@@ -1,6 +1,7 @@
 import { sanitizeFactoryZipPath } from './factory-persistence.service';
 import type {
   FactoryAstSymbolRecord,
+  FactoryAstSyntaxError,
   FactoryBlueprintDag,
   FactoryBlueprintFileNode,
   FactoryCapabilityHydratedNode,
@@ -1309,10 +1310,25 @@ export function buildCodingTddRetryPackItems(params: {
   ];
 }
 
+function formatWithLineNumbers(source: string): string {
+  return source
+    .split('\n')
+    .map((line, idx) => `${String(idx + 1).padStart(3, ' ')}| ${line}`)
+    .join('\n');
+}
+
 export function buildSyntaxRepairPackItems(params: {
   readonly targetFile: FactoryBlueprintFileNode;
   readonly brokenContent: string;
+  readonly syntaxErrors?: readonly FactoryAstSyntaxError[];
 }): FactoryPackItem[] {
+  const errDetails =
+    params.syntaxErrors && params.syntaxErrors.length > 0
+      ? `\nSYNTAX ERROR LOCATIONS:\n${params.syntaxErrors
+          .slice(0, 5)
+          .map((e) => `- Line ${e.line}, Col ${e.column} (${e.kind}): ${e.message}${e.snippet ? `\n  > ${e.snippet}` : ''}`)
+          .join('\n')}`
+      : '';
   return [
     {
       id: 'sop:syntax_repair',
@@ -1330,7 +1346,7 @@ export function buildSyntaxRepairPackItems(params: {
       bucket: 'working',
       required: true,
       priority: 100,
-      content: `FILE: ${params.targetFile.path} (${params.targetFile.language})\nPURPOSE: ${params.targetFile.purpose}\n\nBROKEN SOURCE:\n\`\`\`${params.targetFile.language}\n${params.brokenContent}\n\`\`\``,
+      content: `FILE: ${params.targetFile.path} (${params.targetFile.language})\nPURPOSE: ${params.targetFile.purpose}${errDetails}\n\nBROKEN SOURCE (line-numbered):\n\`\`\`${params.targetFile.language}\n${formatWithLineNumbers(params.brokenContent)}\n\`\`\``,
     },
   ];
 }
@@ -1889,6 +1905,8 @@ export function buildDeveloperQaFixPackItems(params: {
   readonly blueprint: FactoryBlueprintDag;
   readonly targetFile: FactoryFileRecord;
   readonly existingFilePaths?: readonly string[];
+  readonly dependencySignaturesText?: string;
+  readonly failingTestSpecText?: string;
   readonly qaComment: string;
   readonly digest: FactoryLogDigestResult | undefined;
   readonly fallbackStderr: string;
@@ -1918,8 +1936,9 @@ export function buildDeveloperQaFixPackItems(params: {
         'Return ONLY valid JSON choosing one action:',
         '1. {"action":"patch_file","path":"...","search":"unique existing block","replace":"fixed block","bugLesson":"short lesson"}',
         '2. {"action":"write_file","path":"...","language":"...","content":"full fixed file","bugLesson":"short lesson"}',
+        '3. {"action":"load_skill","skillIds":["skill:nextjs-troubleshooting-diagnostics"]} (at most once per attempt)',
         params.allowRlm
-          ? '3. {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} (at most once per attempt)'
+          ? '4. {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} (at most once per attempt)'
           : '',
         'Fix the actual bug; never delete or weaken tests.',
         'Only edit files that exist in EXISTING PROJECT FILES (prefer TARGET FILE). Do NOT import modules that do not exist yet.',
@@ -1954,12 +1973,23 @@ export function buildDeveloperQaFixPackItems(params: {
       params.existingFilePaths && params.existingFilePaths.length > 0
         ? `EXISTING PROJECT FILES: ${params.existingFilePaths.slice(0, 30).join(', ')}`
         : '',
+      params.dependencySignaturesText
+        ? `DEPENDENCY AST SIGNATURES:\n${params.dependencySignaturesText.slice(0, 1400)}`
+        : '',
       `TARGET FILE: ${params.targetFile.path} (${params.targetFile.language})`,
-      `CURRENT SOURCE:\n\`\`\`${params.targetFile.language}\n${params.targetFile.content}\n\`\`\``,
+      `CURRENT SOURCE (line-numbered):\n\`\`\`${params.targetFile.language}\n${formatWithLineNumbers(params.targetFile.content)}\n\`\`\``,
     ]
       .filter(Boolean)
       .join('\n\n'),
   });
+  if (params.failingTestSpecText && params.failingTestSpecText.trim().length > 0) {
+    items.push({
+      id: 'ast:dev_fix_test_spec',
+      bucket: 'ast_blueprint',
+      priority: 88,
+      content: `PAIRED FAILING TEST SPEC:\n\`\`\`tsx\n${params.failingTestSpecText.slice(0, 1800)}\n\`\`\``,
+    });
+  }
 
   const errorBlock = params.digest?.digest || params.fallbackStderr.slice(0, 1200);
   items.push({

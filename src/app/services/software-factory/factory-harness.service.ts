@@ -186,6 +186,8 @@ export class FactoryHarnessService {
     readonly queryEmbedding?: readonly number[];
     readonly context: FactoryGateContext;
     readonly tokenBudget?: number;
+    readonly progressive?: boolean;
+    readonly excludeIds?: readonly string[];
   }): Promise<FactoryCapabilityHydrationResult> {
     return this.executeWorkerRpc<FactoryCapabilityHydrationResult>({
       id: 0,
