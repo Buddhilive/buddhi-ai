@@ -1,12 +1,14 @@
 import initFactoryCore, {
   active_tokenizer_info,
   apply_core_memory_mutation,
+  build_curator_input,
   cap_rlm_output,
   clear_tokenizer,
   compute_context_budget,
   compute_salience,
   count_tokens,
   digest_log,
+  evaluate_skill_candidate,
   extract_salient_fact_heuristic,
   format_core_memory_xml,
   format_tool_results_observation,
@@ -15,6 +17,7 @@ import initFactoryCore, {
   initSync,
   load_tokenizer_json,
   normalize_entity_name,
+  normalize_error_signature,
   normalize_mem0_pass1,
   normalize_mem0_pass2,
   normalize_relation,
@@ -23,8 +26,11 @@ import initFactoryCore, {
   parse_mem0_pass2,
   parse_memgpt_tool_calls,
   reconcile_mem0_deterministic,
+  render_promoted_skill_md,
   resolve_memgpt_mode,
   safe_parse_json_object,
+  sanitize_and_cap_cheatsheet,
+  select_memento_cases,
   truncate_to_tokens,
   validate_rlm_query,
 } from '../../../../public/assets/wasm/factory_core/factory_core.js';
@@ -123,6 +129,128 @@ export interface WasmSalienceRequest {
   readonly decayPerHour?: number | null;
 }
 
+export interface WasmCheatsheetSanitizeRequest {
+  readonly candidateMd: string;
+  readonly previousMd?: string;
+  readonly maxTokens?: number | null;
+  readonly dedupThreshold?: number | null;
+}
+
+export interface WasmCheatsheetSanitizeResult {
+  readonly ok: boolean;
+  readonly contentMd: string;
+  readonly tokenCount: number;
+  readonly keptBullets: number;
+  readonly droppedDuplicates: number;
+  readonly rejectedReason: string | null;
+  readonly usedFallbackPrevious: boolean;
+}
+
+export interface WasmCuratorInputRequest {
+  readonly currentCheatsheetMd: string;
+  readonly taskTitle: string;
+  readonly targetFile: string;
+  readonly verifierStatus: 'pass' | 'recovered' | 'fail';
+  readonly verifierDigest: string;
+  readonly maxDigestTokens?: number | null;
+  readonly maxCheatsheetTokens?: number | null;
+}
+
+export interface WasmCuratorInputResult {
+  readonly promptContext: string;
+  readonly digestTokens: number;
+  readonly totalTokens: number;
+}
+
+export interface WasmMementoCaseCandidate {
+  readonly id: string;
+  readonly language: string;
+  readonly framework: string;
+  readonly taskKind?: string;
+  readonly errorSignature?: string;
+  readonly problemSummary: string;
+  readonly verifiedSolution: string;
+  readonly outcome: 'recovered' | 'pass' | 'fail';
+  readonly reuseCount?: number;
+  readonly updatedAtMs?: number;
+  readonly vectorRank?: number | null;
+  readonly ftsRank?: number | null;
+}
+
+export interface WasmMementoSelectRequest {
+  readonly language: string;
+  readonly framework: string;
+  readonly errorSignature?: string;
+  readonly isRetry?: boolean;
+  readonly nowMs: number;
+  readonly halfLifeMs?: number | null;
+  readonly maxCases?: number | null;
+  readonly maxTokens?: number | null;
+  readonly candidates: readonly WasmMementoCaseCandidate[];
+}
+
+export interface WasmMementoSelectResult {
+  readonly selected: readonly {
+    readonly id: string;
+    readonly score: number;
+    readonly role: 'exemplar' | 'error_recovery' | 'anti_pattern';
+    readonly outcome: 'recovered' | 'pass' | 'fail';
+    readonly errorSignature: string;
+    readonly problemSummary: string;
+    readonly verifiedSolution: string;
+    readonly tokenCost: number;
+  }[];
+  readonly formattedMd: string;
+  readonly totalTokens: number;
+  readonly prunedByScope: number;
+  readonly prunedByNegativeFilter: number;
+}
+
+export interface WasmSkillEvalRequest {
+  readonly caseId: string;
+  readonly language: string;
+  readonly framework: string;
+  readonly errorSignature: string;
+  readonly problemSummary: string;
+  readonly verifiedSolution: string;
+  readonly outcome: string;
+  readonly reuseCount: number;
+  readonly compilerPassed: boolean;
+  readonly testsPassed: boolean;
+  readonly observedRetryReduction?: number | null;
+  readonly forbiddenProjectTerms?: readonly string[];
+}
+
+export interface WasmSkillEvalResult {
+  readonly caseId: string;
+  readonly safety: number;
+  readonly completeness: number;
+  readonly executability: number;
+  readonly maintainability: number;
+  readonly costAwareness: number;
+  readonly compositeScore: number;
+  readonly eligibleForPromotion: boolean;
+  readonly rejectionReasons: readonly string[];
+  readonly tokenCost: number;
+}
+
+export interface WasmPromotedSkillMdRequest {
+  readonly skillId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly language: string;
+  readonly framework: string;
+  readonly errorSignature: string;
+  readonly ruleText: string;
+  readonly snippet: string;
+  readonly tags?: readonly string[];
+}
+
+export interface WasmPromotedSkillMdResult {
+  readonly skillMd: string;
+  readonly tokenCost: number;
+}
+
 export interface FactoryWasmKernel {
   loadTokenizerJson(rawJson: string): FactoryTokenizerInfo;
   clearTokenizer(): void;
@@ -164,6 +292,13 @@ export interface FactoryWasmKernel {
     request: WasmMem0DeterministicReconcileRequest,
   ): WasmMem0ReconcileOutput;
   computeSalience(request: WasmSalienceRequest): number;
+  // Test-Time Learning (Dynamic Cheatsheet + Memento + SkillNet) Rust kernel exports
+  sanitizeAndCapCheatsheet(request: WasmCheatsheetSanitizeRequest): WasmCheatsheetSanitizeResult;
+  buildCuratorInput(request: WasmCuratorInputRequest): WasmCuratorInputResult;
+  normalizeErrorSignature(raw: string): string;
+  selectMementoCases(request: WasmMementoSelectRequest): WasmMementoSelectResult;
+  evaluateSkillCandidate(request: WasmSkillEvalRequest): WasmSkillEvalResult;
+  renderPromotedSkillMd(request: WasmPromotedSkillMdRequest): WasmPromotedSkillMdResult;
 }
 
 export interface FactoryWasmInitOptions {
@@ -326,6 +461,68 @@ function createKernel(): FactoryWasmKernel {
     },
     computeSalience(request: WasmSalienceRequest): number {
       return compute_salience(request);
+    },
+    sanitizeAndCapCheatsheet(request: WasmCheatsheetSanitizeRequest): WasmCheatsheetSanitizeResult {
+      return mapValueToPlainObject(
+        sanitize_and_cap_cheatsheet({
+          candidateMd: request.candidateMd,
+          previousMd: request.previousMd ?? '',
+          maxTokens: request.maxTokens ?? null,
+          dedupThreshold: request.dedupThreshold ?? null,
+        }),
+      ) as WasmCheatsheetSanitizeResult;
+    },
+    buildCuratorInput(request: WasmCuratorInputRequest): WasmCuratorInputResult {
+      return mapValueToPlainObject(
+        build_curator_input({
+          ...request,
+          maxDigestTokens: request.maxDigestTokens ?? null,
+          maxCheatsheetTokens: request.maxCheatsheetTokens ?? null,
+        }),
+      ) as WasmCuratorInputResult;
+    },
+    normalizeErrorSignature(raw: string): string {
+      return normalize_error_signature(raw);
+    },
+    selectMementoCases(request: WasmMementoSelectRequest): WasmMementoSelectResult {
+      return mapValueToPlainObject(
+        select_memento_cases({
+          language: request.language,
+          framework: request.framework,
+          errorSignature: request.errorSignature ?? '',
+          isRetry: request.isRetry ?? false,
+          nowMs: request.nowMs,
+          halfLifeMs: request.halfLifeMs ?? null,
+          maxCases: request.maxCases ?? null,
+          maxTokens: request.maxTokens ?? null,
+          candidates: request.candidates.map((c) => ({
+            ...c,
+            taskKind: c.taskKind ?? '',
+            errorSignature: c.errorSignature ?? '',
+            reuseCount: c.reuseCount ?? 0,
+            updatedAtMs: c.updatedAtMs ?? 0,
+            vectorRank: c.vectorRank ?? null,
+            ftsRank: c.ftsRank ?? null,
+          })),
+        }),
+      ) as WasmMementoSelectResult;
+    },
+    evaluateSkillCandidate(request: WasmSkillEvalRequest): WasmSkillEvalResult {
+      return mapValueToPlainObject(
+        evaluate_skill_candidate({
+          ...request,
+          observedRetryReduction: request.observedRetryReduction ?? null,
+          forbiddenProjectTerms: request.forbiddenProjectTerms ?? [],
+        }),
+      ) as WasmSkillEvalResult;
+    },
+    renderPromotedSkillMd(request: WasmPromotedSkillMdRequest): WasmPromotedSkillMdResult {
+      return mapValueToPlainObject(
+        render_promoted_skill_md({
+          ...request,
+          tags: request.tags ?? [],
+        }),
+      ) as WasmPromotedSkillMdResult;
     },
   };
 }

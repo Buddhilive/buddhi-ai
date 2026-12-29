@@ -222,7 +222,13 @@ export type FactoryAstRelation = 'IMPORTS' | 'CALLS' | 'IMPLEMENTS' | 'EXTENDS';
 
 export type FactoryCapabilityKind = 'tool' | 'skill' | 'rule';
 
-export type FactoryCapabilityRelation = 'REQUIRES' | 'APPLIES_TO' | 'DEPENDS_ON' | 'CONFLICTS_WITH';
+export type FactoryCapabilityRelation =
+  | 'REQUIRES'
+  | 'APPLIES_TO'
+  | 'DEPENDS_ON'
+  | 'CONFLICTS_WITH'
+  | 'SIMILAR_TO'
+  | 'COMPOSE_WITH';
 
 export const FACTORY_PHASE_LABELS: Readonly<Record<FactoryPhase, string>> = {
   idle: 'Idle',
@@ -502,6 +508,7 @@ export type FactoryPackBucket =
   | 'core_memory'
   | 'capabilities'
   | 'episodic'
+  | 'cheatsheet_cases'
   | 'ast_blueprint'
   | 'working';
 
@@ -1428,7 +1435,156 @@ export type FactoryWorkerRequest =
         readonly limit?: number;
         readonly channel?: FactoryChatChannel;
       };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryGetCheatsheet';
+      readonly payload: { readonly projectId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factorySaveCheatsheetVersion';
+      readonly payload: {
+        readonly projectId: string;
+        readonly candidateMd: string;
+        readonly taskId?: string;
+        readonly verifierStatus?: 'pass' | 'recovered' | 'fail';
+        readonly maxTokens?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryBuildCuratorInput';
+      readonly payload: {
+        readonly currentCheatsheetMd: string;
+        readonly taskTitle: string;
+        readonly targetFile: string;
+        readonly verifierStatus: 'pass' | 'recovered' | 'fail';
+        readonly verifierDigest: string;
+        readonly maxDigestTokens?: number;
+        readonly maxCheatsheetTokens?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryRecordMementoCase';
+      readonly payload: {
+        readonly caseRecord: FactoryMementoCaseInput;
+        readonly embedding?: readonly number[];
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryRetrieveMementoCases';
+      readonly payload: {
+        readonly language: string;
+        readonly framework: string;
+        readonly query: string;
+        readonly errorText?: string;
+        readonly isRetry?: boolean;
+        readonly queryEmbedding?: readonly number[];
+        readonly maxCases?: number;
+        readonly maxTokens?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryEvaluateAndPromoteCase';
+      readonly payload: {
+        readonly caseId: string;
+        readonly compilerPassed: boolean;
+        readonly testsPassed: boolean;
+        readonly observedRetryReduction?: number;
+        readonly forbiddenProjectTerms?: readonly string[];
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryListMementoCases';
+      readonly payload?: { readonly language?: string; readonly framework?: string; readonly limit?: number };
     };
+
+export interface FactoryCheatsheetRecord {
+  readonly projectId: string;
+  readonly contentMd: string;
+  readonly tokenCount: number;
+  readonly version: number;
+  readonly updatedAt: number;
+}
+
+export interface FactoryCheatsheetSaveResult {
+  readonly ok: boolean;
+  readonly cheatsheet: FactoryCheatsheetRecord;
+  readonly keptBullets: number;
+  readonly droppedDuplicates: number;
+  readonly rejectedReason: string | null;
+  readonly usedFallbackPrevious: boolean;
+}
+
+export type FactoryMementoOutcome = 'pass' | 'recovered' | 'fail';
+
+export interface FactoryMementoCaseInput {
+  readonly id?: string;
+  readonly language: string;
+  readonly framework: string;
+  readonly taskKind?: string;
+  readonly errorText?: string;
+  readonly errorSignature?: string;
+  readonly problemSummary: string;
+  readonly verifiedSolution: string;
+  readonly outcome: FactoryMementoOutcome;
+  readonly sourceProjectId?: string;
+}
+
+export interface FactoryMementoCaseRecord {
+  readonly id: string;
+  readonly language: string;
+  readonly framework: string;
+  readonly taskKind: string;
+  readonly errorSignature: string;
+  readonly problemSummary: string;
+  readonly verifiedSolution: string;
+  readonly outcome: FactoryMementoOutcome;
+  readonly reuseCount: number;
+  readonly qualityScore: number;
+  readonly promotedCapabilityId?: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface FactoryMementoSelectedCase {
+  readonly id: string;
+  readonly score: number;
+  readonly role: 'exemplar' | 'error_recovery' | 'anti_pattern';
+  readonly outcome: FactoryMementoOutcome;
+  readonly errorSignature: string;
+  readonly problemSummary: string;
+  readonly verifiedSolution: string;
+  readonly tokenCost: number;
+}
+
+export interface FactoryMementoRetrieveResult {
+  readonly selected: readonly FactoryMementoSelectedCase[];
+  readonly formattedMd: string;
+  readonly totalTokens: number;
+  readonly prunedByScope: number;
+  readonly prunedByNegativeFilter: number;
+}
+
+export interface FactorySkillEvalRecord {
+  readonly caseId: string;
+  readonly safety: number;
+  readonly completeness: number;
+  readonly executability: number;
+  readonly maintainability: number;
+  readonly costAwareness: number;
+  readonly compositeScore: number;
+  readonly eligibleForPromotion: boolean;
+  readonly promotedCapabilityId: string | null;
+  readonly rejectionReasons: readonly string[];
+  readonly tokenCost: number;
+  readonly evaluatedAt: number;
+}
 
 export type FactoryAblationArm = 'B1' | 'B2' | 'V3' | 'FULL';
 

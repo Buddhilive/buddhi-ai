@@ -46,6 +46,18 @@ export function apply_core_memory_mutation(current, char_limit, op, new_content,
 }
 
 /**
+ * @param {any} request
+ * @returns {any}
+ */
+export function build_curator_input(request) {
+    const ret = wasm.build_curator_input(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
  * @param {string} text
  * @param {number | null} [max_tokens]
  * @returns {any}
@@ -106,6 +118,18 @@ export function count_tokens(text) {
  */
 export function digest_log(request) {
     const ret = wasm.digest_log(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @param {any} request
+ * @returns {any}
+ */
+export function evaluate_skill_candidate(request) {
+    const ret = wasm.evaluate_skill_candidate(request);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -232,6 +256,25 @@ export function normalize_entity_name(name) {
 }
 
 /**
+ * @param {string} raw
+ * @returns {string}
+ */
+export function normalize_error_signature(raw) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(raw, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.normalize_error_signature(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * @param {any} obj
  * @returns {any}
  */
@@ -341,6 +384,18 @@ export function reconcile_mem0_deterministic(request) {
 }
 
 /**
+ * @param {any} request
+ * @returns {any}
+ */
+export function render_promoted_skill_md(request) {
+    const ret = wasm.render_promoted_skill_md(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
  * @param {string} model_id
  * @returns {string}
  */
@@ -367,6 +422,30 @@ export function safe_parse_json_object(raw) {
     const ptr0 = passStringToWasm0(raw, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.safe_parse_json_object(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @param {any} request
+ * @returns {any}
+ */
+export function sanitize_and_cap_cheatsheet(request) {
+    const ret = wasm.sanitize_and_cap_cheatsheet(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @param {any} request
+ * @returns {any}
+ */
+export function select_memento_cases(request) {
+    const ret = wasm.select_memento_cases(request);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

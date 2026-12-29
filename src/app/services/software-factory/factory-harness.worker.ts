@@ -17,6 +17,15 @@ import {
   handleFactoryUpsertCoreProjectBlock,
   migrateFactoryEpisodicToMem0,
 } from './factory-memory-handlers';
+import {
+  handleFactoryEvaluateAndPromoteCase,
+  handleFactoryGetCheatsheet,
+  handleFactoryListMementoCases,
+  handleFactoryRecordMementoCase,
+  handleFactoryRetrieveMementoCases,
+  handleFactorySaveCheatsheetVersion,
+  seedStarterMementoCases,
+} from './factory-ttl-handlers';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
@@ -86,6 +95,7 @@ async function ensureDb(): Promise<PGlite> {
       await migrateFactoryEpisodicToMem0(db).catch(() => 0);
       const wasm = await ensureFactoryWasm().catch(() => null);
       await seedFactoryCapabilities(db, wasm);
+      await seedStarterMementoCases(db, wasm).catch(() => 0);
       return db;
     })();
   }
@@ -304,6 +314,30 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
       );
     case 'factoryGetProjectMemorySnapshot':
       return handleFactoryGetProjectMemorySnapshot(db, req.payload.projectId);
+    case 'factoryGetCheatsheet':
+      return handleFactoryGetCheatsheet(db, req.payload.projectId);
+    case 'factorySaveCheatsheetVersion': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactorySaveCheatsheetVersion(db, wasm, req.payload);
+    }
+    case 'factoryBuildCuratorInput': {
+      const wasm = await ensureFactoryWasm();
+      return wasm.buildCuratorInput(req.payload);
+    }
+    case 'factoryRecordMementoCase': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactoryRecordMementoCase(db, wasm, req.payload);
+    }
+    case 'factoryRetrieveMementoCases': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactoryRetrieveMementoCases(db, wasm, req.payload);
+    }
+    case 'factoryEvaluateAndPromoteCase': {
+      const wasm = await ensureFactoryWasm();
+      return handleFactoryEvaluateAndPromoteCase(db, wasm, req.payload);
+    }
+    case 'factoryListMementoCases':
+      return handleFactoryListMementoCases(db, req.payload);
   }
 }
 

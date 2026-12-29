@@ -379,6 +379,71 @@ CREATE TABLE IF NOT EXISTS mem_memory_history (
 
 CREATE INDEX IF NOT EXISTS idx_factory_mem_history_thread
   ON mem_memory_history (thread_id, created_at DESC);
+
+-- 8. Test-Time Learning: Project-Local Dynamic Cheatsheet + Version History
+CREATE TABLE IF NOT EXISTS factory_cheatsheets (
+  project_id      TEXT PRIMARY KEY REFERENCES factory_projects(id) ON DELETE CASCADE,
+  content_md      TEXT NOT NULL DEFAULT '',
+  token_count     INTEGER NOT NULL DEFAULT 0,
+  version         INTEGER NOT NULL DEFAULT 0,
+  updated_at      BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS factory_cheatsheet_versions (
+  project_id      TEXT NOT NULL REFERENCES factory_projects(id) ON DELETE CASCADE,
+  version         INTEGER NOT NULL,
+  content_md      TEXT NOT NULL,
+  token_count     INTEGER NOT NULL DEFAULT 0,
+  task_id         TEXT,
+  verifier_status TEXT,
+  created_at      BIGINT NOT NULL,
+  PRIMARY KEY (project_id, version)
+);
+
+-- 9. Test-Time Learning: Global Cross-Project Memento Case Bank
+CREATE TABLE IF NOT EXISTS factory_memento_cases (
+  id                     TEXT PRIMARY KEY,
+  language               TEXT NOT NULL,
+  framework              TEXT NOT NULL DEFAULT 'generic',
+  task_kind              TEXT NOT NULL DEFAULT 'code',
+  error_signature        TEXT NOT NULL DEFAULT '',
+  problem_summary        TEXT NOT NULL,
+  verified_solution      TEXT NOT NULL,
+  outcome                TEXT NOT NULL DEFAULT 'pass',
+  reuse_count            INTEGER NOT NULL DEFAULT 0,
+  quality_score          REAL NOT NULL DEFAULT 0.5,
+  source_project_id      TEXT,
+  promoted_capability_id TEXT,
+  created_at             BIGINT NOT NULL,
+  updated_at             BIGINT NOT NULL,
+  embedding              vector(768),
+  fts                    tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(error_signature, '') || ' ' || coalesce(problem_summary, '') || ' ' || coalesce(verified_solution, ''))
+  ) STORED
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_memento_scope
+  ON factory_memento_cases (language, framework, outcome);
+
+CREATE INDEX IF NOT EXISTS idx_factory_memento_err_sig
+  ON factory_memento_cases (error_signature);
+
+CREATE INDEX IF NOT EXISTS idx_factory_memento_fts
+  ON factory_memento_cases USING gin (fts);
+
+-- 10. SkillNet 5-Axis Evaluation Scores
+CREATE TABLE IF NOT EXISTS factory_skill_evals (
+  case_id          TEXT PRIMARY KEY REFERENCES factory_memento_cases(id) ON DELETE CASCADE,
+  capability_id    TEXT,
+  safety           REAL NOT NULL,
+  completeness     REAL NOT NULL,
+  executability    REAL NOT NULL,
+  maintainability  REAL NOT NULL,
+  cost_awareness   REAL NOT NULL,
+  composite_score  REAL NOT NULL,
+  eligible         BOOLEAN NOT NULL DEFAULT FALSE,
+  evaluated_at     BIGINT NOT NULL
+);
 `;
 
 export const FACTORY_LIST_PROJECTS_SQL = `

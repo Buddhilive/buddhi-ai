@@ -26,6 +26,8 @@ pub enum CapabilityRelation {
     AppliesTo,
     DependsOn,
     ConflictsWith,
+    SimilarTo,
+    ComposeWith,
 }
 
 fn default_enabled() -> bool {
@@ -179,11 +181,14 @@ pub fn gate_capabilities(req: CapabilityGateRequest) -> CapabilityGateResult {
                     .or_default()
                     .insert(edge.source_id);
             }
-            CapabilityRelation::AppliesTo => {
+            CapabilityRelation::AppliesTo | CapabilityRelation::ComposeWith => {
                 applies_to_map
                     .entry(edge.target_id)
                     .or_default()
                     .push((edge.source_id, edge.weight));
+            }
+            CapabilityRelation::SimilarTo => {
+                // Informational SkillNet ontology edge; does not block or force-hydrate
             }
         }
     }

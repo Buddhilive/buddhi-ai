@@ -22,6 +22,8 @@ import type {
   FactoryCapabilitySeedNode,
   FactoryCapabilitySeedResult,
   FactoryCapabilitySource,
+  FactoryCheatsheetRecord,
+  FactoryCheatsheetSaveResult,
   FactoryDepthGateRequest,
   FactoryDocChunkInput,
   FactoryDocRecord,
@@ -34,10 +36,14 @@ import type {
   FactoryLoadedSkillResult,
   FactoryLogDigestRequest,
   FactoryLogDigestResult,
+  FactoryMementoCaseInput,
+  FactoryMementoCaseRecord,
+  FactoryMementoRetrieveResult,
   FactoryPackRequest,
   FactoryPackResult,
   FactoryRlmExecResult,
   FactoryRole,
+  FactorySkillEvalRecord,
   FactoryTokenizerInfo,
   FactoryWorkerRequest,
   FactoryWorkerResponse,
@@ -449,6 +455,104 @@ export class FactoryHarnessService {
       id: 0,
       type: 'factoryTouchEpisodicNotes',
       payload: { projectId, ids, usedAt },
+    });
+  }
+
+  // ---- Test-Time Learning (Dynamic Cheatsheet + Memento + SkillNet) ----
+
+  async getCheatsheet(projectId: string): Promise<FactoryCheatsheetRecord> {
+    return this.executeWorkerRpc<FactoryCheatsheetRecord>({
+      id: 0,
+      type: 'factoryGetCheatsheet',
+      payload: { projectId },
+    });
+  }
+
+  async saveCheatsheetVersion(params: {
+    readonly projectId: string;
+    readonly candidateMd: string;
+    readonly taskId?: string;
+    readonly verifierStatus?: 'pass' | 'recovered' | 'fail';
+    readonly maxTokens?: number;
+  }): Promise<FactoryCheatsheetSaveResult> {
+    return this.executeWorkerRpc<FactoryCheatsheetSaveResult>({
+      id: 0,
+      type: 'factorySaveCheatsheetVersion',
+      payload: params,
+    });
+  }
+
+  async buildCuratorInput(params: {
+    readonly currentCheatsheetMd: string;
+    readonly taskTitle: string;
+    readonly targetFile: string;
+    readonly verifierStatus: 'pass' | 'recovered' | 'fail';
+    readonly verifierDigest: string;
+    readonly maxDigestTokens?: number;
+    readonly maxCheatsheetTokens?: number;
+  }): Promise<{
+    readonly promptContext: string;
+    readonly digestTokens: number;
+    readonly totalTokens: number;
+  }> {
+    return this.executeWorkerRpc({
+      id: 0,
+      type: 'factoryBuildCuratorInput',
+      payload: params,
+    });
+  }
+
+  async recordMementoCase(
+    caseRecord: FactoryMementoCaseInput,
+    embedding?: readonly number[],
+  ): Promise<FactoryMementoCaseRecord> {
+    return this.executeWorkerRpc<FactoryMementoCaseRecord>({
+      id: 0,
+      type: 'factoryRecordMementoCase',
+      payload: { caseRecord, embedding },
+    });
+  }
+
+  async retrieveMementoCases(params: {
+    readonly language: string;
+    readonly framework: string;
+    readonly query: string;
+    readonly errorText?: string;
+    readonly isRetry?: boolean;
+    readonly queryEmbedding?: readonly number[];
+    readonly maxCases?: number;
+    readonly maxTokens?: number;
+  }): Promise<FactoryMementoRetrieveResult> {
+    return this.executeWorkerRpc<FactoryMementoRetrieveResult>({
+      id: 0,
+      type: 'factoryRetrieveMementoCases',
+      payload: params,
+    });
+  }
+
+  async evaluateAndPromoteCase(params: {
+    readonly caseId: string;
+    readonly compilerPassed: boolean;
+    readonly testsPassed: boolean;
+    readonly observedRetryReduction?: number;
+    readonly forbiddenProjectTerms?: readonly string[];
+  }): Promise<FactorySkillEvalRecord | null> {
+    return this.executeWorkerRpc<FactorySkillEvalRecord | null>({
+      id: 0,
+      type: 'factoryEvaluateAndPromoteCase',
+      payload: params,
+    });
+  }
+
+  async listMementoCases(params?: {
+    readonly language?: string;
+    readonly framework?: string;
+    readonly limit?: number;
+  }): Promise<readonly FactoryMementoCaseRecord[]> {
+    return this.executeWorkerRpc<readonly FactoryMementoCaseRecord[]>({
+      id: 0,
+      type: 'factoryListMementoCases',
+      payload: params,
     });
   }
 

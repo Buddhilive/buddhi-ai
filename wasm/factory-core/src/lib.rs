@@ -1,10 +1,13 @@
 pub mod capability_gate;
+pub mod cheatsheet;
 pub mod depth_gate;
 pub mod log_digest;
 pub mod mem0;
 pub mod memgpt;
+pub mod memento;
 pub mod packer;
 pub mod rrf;
+pub mod skill_eval;
 pub mod tokenizer;
 
 use wasm_bindgen::prelude::*;
@@ -201,4 +204,51 @@ pub fn compute_salience(request: JsValue) -> Result<f64, JsValue> {
     let req: mem0::SalienceRequest =
         serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(mem0::compute_salience(req))
+}
+
+// ---- Test-Time Learning (Dynamic Cheatsheet + Memento + SkillNet) Exports ----
+
+#[wasm_bindgen]
+pub fn sanitize_and_cap_cheatsheet(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: cheatsheet::CheatsheetSanitizeRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = cheatsheet::sanitize_and_cap_cheatsheet(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn build_curator_input(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: cheatsheet::CuratorInputRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = cheatsheet::build_curator_input(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn normalize_error_signature(raw: &str) -> String {
+    memento::normalize_error_signature(raw)
+}
+
+#[wasm_bindgen]
+pub fn select_memento_cases(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: memento::MementoSelectRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = memento::select_memento_cases(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn evaluate_skill_candidate(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: skill_eval::SkillEvalRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = skill_eval::evaluate_skill_candidate(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn render_promoted_skill_md(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: skill_eval::PromotedSkillMdRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = skill_eval::render_promoted_skill_md(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
 }

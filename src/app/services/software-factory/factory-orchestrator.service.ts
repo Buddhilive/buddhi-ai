@@ -195,6 +195,7 @@ export class FactoryOrchestratorService {
   readonly pausedStage = signal<FactoryPauseStage | null>(null);
   readonly pauseReason = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
+  readonly enableCheatsheetCurator = signal(true);
 
   private readonly eventSubject = new Subject<FactoryOrchestratorEvent>();
   readonly events$ = this.eventSubject.asObservable();
@@ -1767,6 +1768,31 @@ export class FactoryOrchestratorService {
       if (selfCheck.lessons.length > 0) {
         pendingLessons.push(...selfCheck.lessons);
       }
+
+      // Dynamic Cheatsheet post-task Curator + Memento episodic case recording
+      const verifierStatus: 'pass' | 'recovered' | 'fail' = selfCheck.passed
+        ? selfCheck.attempts > 0
+          ? 'recovered'
+          : 'pass'
+        : 'fail';
+      await this.runPostTaskCuratorTurn({
+        project,
+        taskId: linkedTask?.id,
+        taskTitle: linkedTask?.title ?? `Implement ${targetFile.path}`,
+        targetFile: targetFile.path,
+        language: targetFile.language || 'typescript',
+        framework: 'nextjs',
+        verifierStatus,
+        verifierDigest:
+          selfCheck.lastResult?.digest?.digest ||
+          selfCheck.lastResult?.stderr?.slice(0, 800) ||
+          selfCheck.pauseReason ||
+          'All checks passed cleanly.',
+        errorText: selfCheck.lastResult?.stderr || selfCheck.pauseReason || '',
+        compilerPassed: selfCheck.passed,
+        testsPassed: selfCheck.passed,
+        signal,
+      }).catch(() => undefined);
 
       if (!selfCheck.passed) {
         const pausedReason = selfCheck.pauseReason ?? `Dev self-check failed for ${targetFile.path}.`;
@@ -3850,6 +3876,199 @@ export class FactoryOrchestratorService {
   }
 
   // ============================================================================
+  // Test-Time Learning: Dynamic Cheatsheet + Memento Case Bank + SkillNet Gate
+  // ============================================================================
+  private async buildTtlCheatsheetCasesItem(
+    project: FactoryProject,
+    items: readonly FactoryPackItem[],
+  ): Promise<FactoryPackItem | null> {
+    if (
+      typeof this.harness.getCheatsheet !== 'function' ||
+      typeof this.harness.retrieveMementoCases !== 'function'
+    ) {
+      return null;
+    }
+
+    const workingText = items
+      .filter((i) => i.bucket === 'working')
+      .map((i) => i.content)
+      .join('\n')
+      .slice(0, 600);
+    const isRetry =
+      /fix|retry|error|fail|MODULE_NOT_FOUND|TS\d{4}/i.test(workingText);
+    const targetFile = this.currentFilePath() ?? '';
+    const language = targetFile.endsWith('.py') ? 'python' : 'typescript';
+    const framework = 'nextjs';
+
+    const [cheatsheet, memento] = await Promise.all([
+      this.harness.getCheatsheet(project.id).catch(() => null),
+      this.harness
+        .retrieveMementoCases({
+          language,
+          framework,
+          query: `${targetFile} ${workingText}`.slice(0, 400),
+          errorText: isRetry ? workingText : '',
+          isRetry,
+          maxCases: 2,
+          maxTokens: 450,
+        })
+        .catch(() => null),
+    ]);
+
+    const parts: string[] = [];
+    if (cheatsheet?.contentMd?.trim()) {
+      parts.push(`#### Project Dynamic Cheatsheet (v${cheatsheet.version})\n${cheatsheet.contentMd.trim()}`);
+    }
+    if (memento?.formattedMd?.trim()) {
+      parts.push(memento.formattedMd.trim());
+    }
+    if (parts.length === 0) return null;
+
+    return {
+      id: 'ttl:cheatsheet_and_cases',
+      bucket: 'cheatsheet_cases',
+      required: false,
+      priority: 85,
+      content: parts.join('\n\n'),
+    };
+  }
+
+  private async runPostTaskCuratorTurn(params: {
+    readonly project: FactoryProject;
+    readonly taskId?: string;
+    readonly taskTitle: string;
+    readonly targetFile: string;
+    readonly language: string;
+    readonly framework: string;
+    readonly verifierStatus: 'pass' | 'recovered' | 'fail';
+    readonly verifierDigest: string;
+    readonly errorText: string;
+    readonly compilerPassed: boolean;
+    readonly testsPassed: boolean;
+    readonly signal: AbortSignal;
+  }): Promise<void> {
+    if (params.signal.aborted) return;
+    if (
+      typeof this.harness.getCheatsheet !== 'function' ||
+      typeof this.harness.buildCuratorInput !== 'function' ||
+      typeof this.harness.saveCheatsheetVersion !== 'function'
+    ) {
+      return;
+    }
+
+    // 1. Record Memento episodic case on failure recovery or failure
+    if (
+      typeof this.harness.recordMementoCase === 'function' &&
+      (params.verifierStatus === 'recovered' || params.verifierStatus === 'fail') &&
+      params.errorText.trim().length > 0
+    ) {
+      const recorded = await this.harness
+        .recordMementoCase({
+          language: params.language,
+          framework: params.framework,
+          taskKind: params.targetFile.endsWith('.test.ts') ? 'test' : 'code',
+          errorText: params.errorText.slice(0, 600),
+          problemSummary: `${params.taskTitle} (${params.targetFile}) hit verifier ${params.verifierStatus}.`,
+          verifiedSolution:
+            params.verifierStatus === 'recovered'
+              ? params.verifierDigest.slice(0, 400)
+              : `Avoid repeating error in ${params.targetFile}: ${params.errorText.slice(0, 260)}`,
+          outcome: params.verifierStatus,
+          sourceProjectId: params.project.id,
+        })
+        .catch(() => null);
+
+      if (
+        recorded &&
+        params.verifierStatus === 'recovered' &&
+        recorded.reuseCount >= 3 &&
+        typeof this.harness.evaluateAndPromoteCase === 'function'
+      ) {
+        await this.harness
+          .evaluateAndPromoteCase({
+            caseId: recorded.id,
+            compilerPassed: params.compilerPassed,
+            testsPassed: params.testsPassed,
+            forbiddenProjectTerms: [params.project.title],
+          })
+          .catch(() => null);
+      }
+    }
+
+    // 2. Dynamic Cheatsheet LLM Curator turn (toggleable per project/run)
+    if (!this.enableCheatsheetCurator()) return;
+
+    const curatorSpanId = makeFactoryTraceId('span-curator');
+    const startedMs = Date.now();
+    const current = await this.harness.getCheatsheet(params.project.id);
+    const curatorInput = await this.harness.buildCuratorInput({
+      currentCheatsheetMd: current.contentMd,
+      taskTitle: params.taskTitle,
+      targetFile: params.targetFile,
+      verifierStatus: params.verifierStatus,
+      verifierDigest: params.verifierDigest,
+      maxDigestTokens: 400,
+      maxCheatsheetTokens: 350,
+    });
+
+    let responseText = '';
+    try {
+      const completion = await this.llm.complete(
+        {
+          model: params.project.modelId,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are the Dynamic Cheatsheet Curator. Output ONLY a compact markdown bullet list (<= 350 tokens). Tag proven rules with [verified] and uncertain notes with [unverified]. Merge duplicates, remove obsolete notes, preserve valid [verified] rules, and NEVER copy raw stack traces.',
+            },
+            { role: 'user', content: curatorInput.promptContext },
+          ],
+          temperature: 0.1,
+          max_tokens: 420,
+        },
+        { signal: params.signal },
+      );
+      responseText = completion.choices?.[0]?.message?.content ?? '';
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError' || params.signal.aborted) {
+        return;
+      }
+      return;
+    }
+
+    if (!responseText.trim()) return;
+    const saved = await this.harness.saveCheatsheetVersion({
+      projectId: params.project.id,
+      candidateMd: responseText,
+      taskId: params.taskId,
+      verifierStatus: params.verifierStatus,
+      maxTokens: 350,
+    });
+
+    if (this.activePhaseTrace && this.activePhaseTrace.projectId === params.project.id) {
+      const endedMs = Date.now();
+      this.traceStore.appendSpan(params.project.id, this.activePhaseTrace.id, {
+        id: curatorSpanId,
+        kind: 'llm_turn',
+        name: `CURATOR · Dynamic Cheatsheet (v${saved.cheatsheet.version}, ${saved.cheatsheet.tokenCount} tok)`,
+        role: 'engineer',
+        phase: 'coding',
+        status: saved.ok ? 'success' : 'skipped',
+        startedAt: toIsoTimestamp(startedMs),
+        endedAt: toIsoTimestamp(endedMs),
+        durationMs: Math.max(0, endedMs - startedMs),
+        metadata: {
+          keptBullets: saved.keptBullets,
+          droppedDuplicates: saved.droppedDuplicates,
+          usedFallbackPrevious: saved.usedFallbackPrevious,
+          rejectedReason: saved.rejectedReason,
+        },
+      });
+    }
+  }
+
+  // ============================================================================
   // Core Packed Turn Helper (Enforces <= 5,600 active input tokens + telemetry)
   // ============================================================================
   private async runPackedTurn(params: {
@@ -3881,6 +4100,23 @@ export class FactoryOrchestratorService {
           },
           ...params.items,
         ];
+      }
+    }
+
+    // Test-Time Learning: inject dedicated `cheatsheet_cases` slot (<= 800 tok)
+    const hasTtlBucket = packItems.some((i) => i.bucket === 'cheatsheet_cases');
+    if (
+      !hasTtlBucket &&
+      (params.phase === 'coding' ||
+        params.phase === 'verification' ||
+        params.phase === 'tdd_specs')
+    ) {
+      const ttlItem = await this.buildTtlCheatsheetCasesItem(
+        params.project,
+        packItems,
+      ).catch(() => null);
+      if (ttlItem) {
+        packItems = [...packItems, ttlItem];
       }
     }
 

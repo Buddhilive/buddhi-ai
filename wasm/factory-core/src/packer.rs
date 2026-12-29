@@ -12,27 +12,30 @@ pub enum PackBucket {
     CoreMemory,
     Capabilities,
     Episodic,
+    CheatsheetCases,
     AstBlueprint,
     Working,
 }
 
 impl PackBucket {
-    pub const U_CURVE_ORDER: [PackBucket; 6] = [
+    pub const U_CURVE_ORDER: [PackBucket; 7] = [
         PackBucket::Sop,
         PackBucket::CoreMemory,
         PackBucket::Capabilities,
         PackBucket::Episodic,
+        PackBucket::CheatsheetCases,
         PackBucket::AstBlueprint,
         PackBucket::Working,
     ];
 
-    /// Surplus borrowing priority: Recency (Working) -> AST -> CoreMemory -> SOP -> Capabilities -> Episodic
-    pub const BORROW_ORDER: [PackBucket; 6] = [
+    /// Surplus borrowing priority: Recency (Working) -> AST -> CoreMemory -> SOP -> Capabilities -> CheatsheetCases -> Episodic
+    pub const BORROW_ORDER: [PackBucket; 7] = [
         PackBucket::Working,
         PackBucket::AstBlueprint,
         PackBucket::CoreMemory,
         PackBucket::Sop,
         PackBucket::Capabilities,
+        PackBucket::CheatsheetCases,
         PackBucket::Episodic,
     ];
 
@@ -42,6 +45,7 @@ impl PackBucket {
             PackBucket::CoreMemory => "core_memory",
             PackBucket::Capabilities => "capabilities",
             PackBucket::Episodic => "episodic",
+            PackBucket::CheatsheetCases => "cheatsheet_cases",
             PackBucket::AstBlueprint => "ast_blueprint",
             PackBucket::Working => "working",
         }
@@ -53,6 +57,7 @@ impl PackBucket {
             PackBucket::CoreMemory => "CORE PROJECT MEMORY",
             PackBucket::Capabilities => "PROCEDURAL CAPABILITY SUBGRAPH",
             PackBucket::Episodic => "EPISODIC MEMORY",
+            PackBucket::CheatsheetCases => "DYNAMIC CHEATSHEET & VERIFIED CASES",
             PackBucket::AstBlueprint => "SEMANTIC AST & BLUEPRINT",
             PackBucket::Working => "ACTIVE WORKING MEMORY & FEEDBACK",
         }
@@ -64,6 +69,7 @@ impl PackBucket {
             PackBucket::CoreMemory => 200,
             PackBucket::Capabilities => 0,
             PackBucket::Episodic => 0,
+            PackBucket::CheatsheetCases => 0,
             PackBucket::AstBlueprint => 0,
             PackBucket::Working => 1450,
         }
@@ -75,8 +81,9 @@ impl PackBucket {
             PackBucket::CoreMemory => 350,
             PackBucket::Capabilities => 700,
             PackBucket::Episodic => 350,
-            PackBucket::AstBlueprint => 1700,
-            PackBucket::Working => 1900,
+            PackBucket::CheatsheetCases => 800,
+            PackBucket::AstBlueprint => 1350,
+            PackBucket::Working => 1650,
         }
     }
 }
