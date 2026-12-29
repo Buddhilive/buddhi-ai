@@ -415,4 +415,48 @@ describe('Phase 2: Procedural Capability Graph Seeding & Hydration', () => {
     expect(agentsMd?.content).toContain('This is NOT the Next.js you know');
     expect(agentsMd?.content).toContain('<!-- END:nextjs-agent-rules -->');
   });
+
+  it('gives Architect the same Next.js skills and rules as Engineer and hydrates them in architecture phase', async () => {
+    expect(BUILTIN_CAPABILITY_SEED_VERSION).toBeGreaterThanOrEqual(5);
+    await seedFactoryCapabilities(db, wasm);
+
+    const engNextIds = FACTORY_AGENT_SEED_MAP.engineer.filter(
+      (id) =>
+        id.startsWith('skill:nextjs-') ||
+        id.startsWith('rule:nextjs-') ||
+        id === 'rule:ts-strict-types' ||
+        id === 'rule:solid-srp-clean-code',
+    );
+    expect(FACTORY_AGENT_SEED_MAP.architect).toEqual(expect.arrayContaining(engNextIds));
+
+    const archSnap = await handleFactoryListAgentCapabilities(db, 'architect');
+    const archIds = archSnap.nodes.map((n) => n.id);
+    expect(archIds).toEqual(expect.arrayContaining(engNextIds));
+
+    // Hydrate capabilities in architecture phase with progressive disclosure
+    const hydrated = await handleFactoryHydrateCapabilities(db, wasm, {
+      query: 'nextjs app router rsc client server actions tailwind forms hydration',
+      context: {
+        phase: 'architecture',
+        role: 'architect',
+        language: 'tsx',
+        compute_mode: 'webcontainer',
+        flags: [],
+      },
+      tokenBudget: 1200,
+      progressive: true,
+    });
+    const hydratedIds = hydrated.nodes.map((n) => n.id);
+    expect(hydratedIds).toContain('skill:nextjs-app-router');
+    expect(hydratedIds).toContain('skill:nextjs-rsc-vs-client');
+    expect(hydratedIds).toContain('rule:nextjs-16-breaking-changes');
+    expect(hydrated.prunedByPrecondition).not.toContain('skill:nextjs-rsc-vs-client');
+    expect(hydrated.prunedByPrecondition).not.toContain('skill:nextjs-tailwind-ui');
+    expect(hydrated.prunedByPrecondition).not.toContain('skill:nextjs-server-actions');
+
+    // Architect can also load full skill playbooks on demand via load_skill
+    const loaded = await handleFactoryLoadAgentSkills(db, 'architect', ['skill:nextjs-app-router']);
+    expect(loaded.loadedNodes.map((n) => n.id)).toEqual(['skill:nextjs-app-router']);
+    expect(loaded.unlockedChildren.map((c) => c.id)).toContain('skill:nextjs-rsc-vs-client');
+  });
 });

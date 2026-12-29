@@ -18,11 +18,13 @@ import {
 } from './factory-orchestrator.service';
 import { FactoryPersistenceService } from './factory-persistence.service';
 import {
+  describeBlueprintDagCycleEdges,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   parseBlueprintDag,
   parseCodingResponse,
   parsePrdArtifact,
   parseQaActionResponse,
+  repairCyclicBlueprintDag,
   unwrapJsonFileEnvelope,
   validateAndSortBlueprintDag,
 } from './factory-protocol';
@@ -294,6 +296,91 @@ describe('factory-protocol parsers & DAG validator', () => {
     const cycleCheck = validateAndSortBlueprintDag(cyclic);
     expect(cycleCheck.ok).toBe(false);
     expect(cycleCheck.cyclePaths).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('normalizes legacy pure src/pages/* blueprints to App Router and repairs cyclic DAGs deterministically', () => {
+    const parsed = parseBlueprintDag(
+      JSON.stringify({
+        files: [
+          {
+            path: 'src/lib/types.ts',
+            language: 'typescript',
+            purpose: 'Shared domain types',
+            dependencies: ['src/lib/data.ts', 'src/pages/index.tsx'],
+          },
+          {
+            path: 'src/lib/data.ts',
+            language: 'typescript',
+            purpose: 'Menu dataset',
+            dependencies: ['src/lib/types.ts'],
+          },
+          {
+            path: 'src/components/ui/MenuItemCard.tsx',
+            language: 'tsx',
+            purpose: 'Menu card',
+            dependencies: ['src/lib/types.ts', 'src/components/layout/Header.tsx'],
+          },
+          {
+            path: 'src/components/layout/Header.tsx',
+            language: 'tsx',
+            purpose: 'Site header',
+            dependencies: ['src/pages/index.tsx'],
+          },
+          {
+            path: 'src/pages/index.tsx',
+            language: 'tsx',
+            purpose: 'Home page',
+            dependencies: ['src/components/layout/Header.tsx', 'src/components/ui/MenuItemCard.tsx', 'src/lib/data.ts'],
+          },
+          {
+            path: 'src/pages/menu.tsx',
+            language: 'tsx',
+            purpose: 'Menu page',
+            dependencies: ['src/pages/menu.tsx', 'src/components/ui/MenuItemCard.tsx'],
+          },
+          {
+            path: 'src/pages/shop-details.tsx',
+            language: 'tsx',
+            purpose: 'Shop details page',
+            dependencies: ['src/components/layout/Header.tsx'],
+          },
+        ],
+        interfaces: [],
+        verificationCommand: 'npx tsc --noEmit',
+        decisions: [],
+      }),
+    );
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    // Pure src/pages/* routes are remapped to App Router src/app/*
+    const paths = parsed.value.files.map((f) => f.path);
+    expect(paths).not.toContain('src/pages/index.tsx');
+    expect(paths).not.toContain('src/pages/menu.tsx');
+    expect(paths).not.toContain('src/pages/shop-details.tsx');
+    expect(paths).toContain('src/app/page.tsx');
+    expect(paths).toContain('src/app/menu/page.tsx');
+    expect(paths).toContain('src/app/shop-details/page.tsx');
+
+    // Initial validation detects the cycle
+    const initialCheck = validateAndSortBlueprintDag(parsed.value);
+    expect(initialCheck.ok).toBe(false);
+    expect(describeBlueprintDagCycleEdges(parsed.value, initialCheck.cyclePaths)).toContain('->');
+
+    // Deterministic cycle repair produces a strictly acyclic, topologically sorted DAG
+    const repaired = repairCyclicBlueprintDag(parsed.value);
+    expect(repaired.removedEdges.length).toBeGreaterThan(0);
+
+    const recheck = validateAndSortBlueprintDag(repaired.dag);
+    expect(recheck.ok).toBe(true);
+    const sortedPaths = recheck.dag!.files.map((f) => f.path);
+    // Leaf types & data must come before UI components and pages
+    expect(sortedPaths.indexOf('src/lib/types.ts')).toBeLessThan(sortedPaths.indexOf('src/lib/data.ts'));
+    expect(sortedPaths.indexOf('src/lib/data.ts')).toBeLessThan(sortedPaths.indexOf('src/app/page.tsx'));
+    expect(sortedPaths.indexOf('src/components/ui/MenuItemCard.tsx')).toBeLessThan(
+      sortedPaths.indexOf('src/app/page.tsx'),
+    );
   });
 
   it('parses Coding responses for fenced code and Depth-1 inspect_ast only when allowed', () => {

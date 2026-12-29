@@ -134,8 +134,11 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
         description: 'Decomposes the approved PRD into a topologically ordered, cycle-free File DAG.',
         prompt: [
           'ROLE: Software Architect (Software Factory Phase 2 — SOLID/SRP Architecture Blueprint DAG).',
+          'TARGET STACK: Next.js 16 App Router (React 19, TypeScript, Tailwind CSS). Place routes ONLY under src/app/ (src/app/layout.tsx, src/app/page.tsx, src/app/<route>/page.tsx, src/app/api/<resource>/route.ts). NEVER use legacy src/pages/*.',
           'Apply SOLID principles, especially Single-Responsibility Principle (SRP): decompose the app into focused, cohesive files so each file can be implemented cleanly within an 8,000-token context window (<= 5,600 active input tokens).',
-          'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last. No dependency cycles.',
+          'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last.',
+          'DEPENDENCY RULES (STRICT ACYCLIC DAG): "dependencies" MUST list ONLY earlier files in files[] that THIS file directly imports. Leaf files (like src/lib/types.ts or src/lib/data.ts) MUST have "dependencies": []. Never list downstream consumers or self-references in "dependencies".',
+          'If you need full instructions for an indexed Next.js 16 skill before designing, you may emit: {"action":"load_skill","skillIds":["skill:..."]} (max 2 hops).',
           'OUTPUT CONTRACT: Return ONLY valid JSON:',
           '{ "files": [{ "path": string, "language": string, "purpose": string, "dependencies": string[], "exports"?: string[] }], "interfaces": string[], "verificationCommand": string, "decisions": string[] }',
         ].join('\n'),

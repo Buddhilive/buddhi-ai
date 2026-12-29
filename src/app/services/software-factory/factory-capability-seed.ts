@@ -17,7 +17,7 @@ import {
  *   (`playbook`, `starter_snippet`, `verify_check`)
  * - Scoped rules attached via APPLIES_TO / REQUIRES / DEPENDS_ON
  */
-export const BUILTIN_CAPABILITY_SEED_VERSION = 4;
+export const BUILTIN_CAPABILITY_SEED_VERSION = 5;
 
 export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNode[] = [
   // ---- Core Tools (4) ----
@@ -275,7 +275,7 @@ export function CounterIsland({ initialCount }: { initialCount: number }) {
       verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
       { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
     ],
   },
@@ -336,7 +336,7 @@ export async function createItemAction(formData: FormData) {
       verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
     ],
   },
   {
@@ -362,7 +362,7 @@ export async function createItemAction(formData: FormData) {
       verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
     ],
   },
   {
@@ -420,7 +420,7 @@ describe('domain logic', () => {
       verify_check: 'npx tsc --noEmit && npx vitest run',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['tdd_specs', 'coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'tdd_specs', 'coding', 'verification'] },
     ],
   },
   {
@@ -449,7 +449,7 @@ describe('ExampleCard', () => {
       verify_check: 'npx vitest run',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['tdd_specs', 'coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'tdd_specs', 'coding', 'verification'] },
     ],
   },
 
@@ -479,7 +479,7 @@ describe('ExampleCard', () => {
       verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
     ],
   },
   {
@@ -498,7 +498,7 @@ describe('ExampleCard', () => {
       verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
       { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
     ],
   },
@@ -517,7 +517,7 @@ describe('ExampleCard', () => {
       verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
       { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
     ],
   },
@@ -628,7 +628,7 @@ export function AnalyticsPanel() {
       verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
       { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
     ],
   },
@@ -648,7 +648,7 @@ export function AnalyticsPanel() {
       verify_check: 'npx tsc --noEmit && npx vitest run',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
     ],
   },
   {
@@ -741,7 +741,7 @@ export async function generateMetadata({
       rule: 'Only import from existing project files (using relative paths or @/), Node built-ins, or allowed packages (react, react-dom, next, vitest, lucide-react, zod, clsx, tailwind-merge, class-variance-authority, @testing-library/*). Never import TS primitive names like "number" or "string" as packages.',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'tdd_specs', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'tdd_specs', 'verification'] },
     ],
   },
   {
@@ -767,7 +767,7 @@ export async function generateMetadata({
       rule: 'All function parameters, return types, and exported interfaces must be explicitly typed.',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
       { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
     ],
   },
@@ -940,15 +940,28 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
   architect: [
     'skill:blueprint-dag-architect',
     'skill:nextjs-app-router',
+    'skill:nextjs-rsc-vs-client',
     'skill:nextjs-route-handlers',
+    'skill:nextjs-server-actions',
+    'skill:nextjs-tailwind-ui',
     'skill:nextjs-pglite-data',
+    'skill:nextjs-testing-verify',
+    'skill:nextjs-tdd-rtl',
+    'skill:nextjs-troubleshooting-diagnostics',
+    'skill:nextjs-devtools-runtime-debug',
+    'skill:nextjs-hydration-and-rendering',
+    'skill:nextjs-forms-and-validation',
     'skill:nextjs-data-fetching-and-caching',
     'skill:nextjs-cache-components',
+    'skill:nextjs-bundle-optimization',
     'skill:nextjs-metadata-and-assets',
+    'skill:nextjs-upgrade-and-migration',
     'skill:nextjs-navigation-and-routing',
     'rule:solid-srp-clean-code',
     'rule:dag-acyclic-order',
+    'rule:ts-strict-types',
     'rule:nextjs-webpack-wasm-compat',
+    'rule:nextjs-no-hallucinated-imports',
     'rule:nextjs-async-request-apis',
     'rule:nextjs-16-breaking-changes',
   ],

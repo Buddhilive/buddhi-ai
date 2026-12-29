@@ -333,20 +333,14 @@ function mapLegacyPagesPathToAppRouter(filePath: string): string | null {
 }
 
 /**
- * Prevents mixed Pages Router + App Router blueprints (which mislead small models into
- * patching/creating `src/pages/*` files while tasks target `src/app/*`).
- * When a blueprint already uses Next.js App Router (`src/app/` or `app/`), any stray
- * `src/pages/*` route entries are remapped to their canonical App Router equivalents and
- * deduplicated.
+ * Normalizes legacy Pages Router entries (`src/pages/*`, `pages/*`) into canonical
+ * Next.js 16 App Router paths (`src/app/*`, `app/*`) and deduplicates overlapping routes.
+ * Prevents small models from generating `src/pages/index.tsx` / `src/pages/menu.tsx`
+ * inside an App Router Software Factory project.
  */
 function normalizeMixedNextRouterFiles(
   files: readonly FactoryBlueprintFileNode[],
 ): FactoryBlueprintFileNode[] {
-  const hasAppRouter = files.some(
-    (f) => f.path.startsWith('src/app/') || f.path.startsWith('app/'),
-  );
-  if (!hasAppRouter) return [...files];
-
   const remapped = new Map<string, string>();
   for (const file of files) {
     const mapped = mapLegacyPagesPathToAppRouter(file.path);
@@ -475,6 +469,165 @@ export function validateAndSortBlueprintDag(dag: FactoryBlueprintDag): DagValida
       ...dag,
       files: sortedFiles,
     },
+  };
+}
+
+/**
+ * Assigns a canonical Next.js App Router architectural layer rank to a Blueprint file path.
+ * Lower numbers are leaf layers (types, lib/data); higher numbers are entrypoints (pages, tests).
+ */
+function getBlueprintLayerRank(filePath: string): number {
+  const p = filePath.toLowerCase();
+  if (isTestFilePath(p)) return 8;
+  if (/(?:^|\/)(?:types|interfaces|schemas|schema|constants|models)\.tsx?$/.test(p) || p.endsWith('.d.ts')) {
+    return 0;
+  }
+  if (/(?:^|\/)(?:lib|utils|helpers|data|db|services|config)\//.test(p)) {
+    return 1;
+  }
+  if (/(?:^|\/)(?:hooks|store|stores|context|contexts|actions)\//.test(p) || p.endsWith('/actions.ts')) {
+    return 2;
+  }
+  if (/(?:^|\/)components\/ui\//.test(p) || /(?:^|\/)components\/common\//.test(p)) {
+    return 3;
+  }
+  if (/(?:^|\/)components\//.test(p)) {
+    return 4;
+  }
+  if (/(?:^|\/)app\/api\//.test(p) || /(?:^|\/)route\.tsx?$/.test(p)) {
+    return 5;
+  }
+  if (/(?:^|\/)(?:layout|loading|error|not-found|global-error|proxy)\.tsx?$/.test(p) || p.endsWith('.css')) {
+    return 6;
+  }
+  if (/(?:^|\/)page\.tsx?$/.test(p) || /(?:^|\/)app\//.test(p)) {
+    return 7;
+  }
+  return 4;
+}
+
+/**
+ * Formats a concise list of concrete cyclic edges inside `cyclePaths` for LLM repair feedback.
+ */
+export function describeBlueprintDagCycleEdges(
+  dag: FactoryBlueprintDag,
+  cyclePaths?: readonly string[],
+): string {
+  const cycleSet = new Set(cyclePaths && cyclePaths.length > 0 ? cyclePaths : dag.files.map((f) => f.path));
+  const edges: string[] = [];
+  for (const file of dag.files) {
+    if (!cycleSet.has(file.path)) continue;
+    for (const dep of file.dependencies) {
+      if (dep === file.path || cycleSet.has(dep)) {
+        edges.push(`${file.path} -> ${dep}`);
+      }
+    }
+  }
+  if (edges.length === 0) return '';
+  const shown = edges.slice(0, 8).join(', ');
+  return edges.length > 8 ? `${shown} (+${edges.length - 8} more)` : shown;
+}
+
+/**
+ * Deterministically breaks dependency cycles in a Blueprint DAG as a fallback when small
+ * local models fail to emit a strictly acyclic dependency list even after retry.
+ * Strips self-dependencies and iteratively removes the strongest layer-violating (or
+ * back-pointing) cyclic edge until `validateAndSortBlueprintDag` succeeds.
+ */
+export function repairCyclicBlueprintDag(dag: FactoryBlueprintDag): {
+  readonly dag: FactoryBlueprintDag;
+  readonly removedEdges: ReadonlyArray<{ readonly from: string; readonly to: string }>;
+} {
+  const knownPaths = new Set(dag.files.map((f) => f.path));
+  const orderIndex = new Map<string, number>();
+  dag.files.forEach((f, idx) => orderIndex.set(f.path, idx));
+
+  const removedEdges: Array<{ readonly from: string; readonly to: string }> = [];
+  const mutableFiles: Array<{
+    path: string;
+    language: string;
+    purpose: string;
+    dependencies: string[];
+    exports?: readonly string[];
+  }> = dag.files.map((f) => {
+    const cleanDeps: string[] = [];
+    const seen = new Set<string>();
+    for (const dep of f.dependencies) {
+      if (dep === f.path) {
+        removedEdges.push({ from: f.path, to: dep });
+        continue;
+      }
+      if (!knownPaths.has(dep) || seen.has(dep)) continue;
+      seen.add(dep);
+      cleanDeps.push(dep);
+    }
+    return {
+      ...f,
+      dependencies: cleanDeps,
+    };
+  });
+
+  const maxIterations = mutableFiles.reduce((sum, f) => sum + f.dependencies.length, 0) + 1;
+  for (let iter = 0; iter < maxIterations; iter++) {
+    const check = validateAndSortBlueprintDag({
+      ...dag,
+      files: mutableFiles,
+    });
+    if (check.ok && check.dag) {
+      return { dag: check.dag, removedEdges };
+    }
+
+    const cycleSet = new Set(check.cyclePaths ?? mutableFiles.map((f) => f.path));
+    let bestCandidate: {
+      fileIdx: number;
+      depIdx: number;
+      from: string;
+      to: string;
+      score: number;
+    } | null = null;
+
+    for (let fileIdx = 0; fileIdx < mutableFiles.length; fileIdx++) {
+      const file = mutableFiles[fileIdx];
+      if (!cycleSet.has(file.path)) continue;
+      const fromRank = getBlueprintLayerRank(file.path);
+      const fromOrder = orderIndex.get(file.path) ?? fileIdx;
+
+      for (let depIdx = 0; depIdx < file.dependencies.length; depIdx++) {
+        const dep = file.dependencies[depIdx];
+        if (!cycleSet.has(dep)) continue;
+        const toRank = getBlueprintLayerRank(dep);
+        const toOrder = orderIndex.get(dep) ?? 0;
+
+        // Higher score = stronger candidate to remove:
+        // 1. Cross-layer inversion (e.g. types.ts depending on page.tsx or Header.tsx)
+        // 2. Forward-pointing index edge (earlier file depending on later file)
+        // 3. Lower-layer node carrying a dependency on a peer
+        const layerInversion = (toRank - fromRank) * 1000;
+        const orderInversion = toOrder > fromOrder ? 100 + (toOrder - fromOrder) : 0;
+        const leafBias = (8 - fromRank) * 10;
+        const score = layerInversion + orderInversion + leafBias;
+
+        if (!bestCandidate || score > bestCandidate.score) {
+          bestCandidate = { fileIdx, depIdx, from: file.path, to: dep, score };
+        }
+      }
+    }
+
+    if (!bestCandidate) {
+      break;
+    }
+
+    mutableFiles[bestCandidate.fileIdx].dependencies.splice(bestCandidate.depIdx, 1);
+    removedEdges.push({ from: bestCandidate.from, to: bestCandidate.to });
+  }
+
+  const finalCheck = validateAndSortBlueprintDag({
+    ...dag,
+    files: mutableFiles,
+  });
+  return {
+    dag: finalCheck.ok && finalCheck.dag ? finalCheck.dag : { ...dag, files: mutableFiles },
+    removedEdges,
   };
 }
 
@@ -1039,8 +1192,11 @@ export function buildArchitecturePackItems(params: {
       content: [
         'ROLE: Software Architect (Software Factory Phase 2 — SOLID/SRP Architecture Blueprint DAG).',
         `TARGET PRESET: ${params.project.preset} (${fileRange}).`,
+        'TARGET STACK: Next.js 16 App Router (React 19, TypeScript, Tailwind CSS). Place routes ONLY under src/app/ (src/app/layout.tsx, src/app/page.tsx, src/app/<route>/page.tsx, src/app/api/<resource>/route.ts). NEVER use legacy src/pages/*.',
         'Apply SOLID principles, especially Single-Responsibility Principle (SRP): decompose the app into focused, cohesive files so each file can be implemented cleanly within an 8,000-token context window (<= 5,600 active input tokens).',
-        'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last. No dependency cycles.',
+        'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last.',
+        'DEPENDENCY RULES (STRICT ACYCLIC DAG): "dependencies" MUST list ONLY earlier files in files[] that THIS file directly imports. Leaf files (like src/lib/types.ts or src/lib/data.ts) MUST have "dependencies": []. Never list downstream consumers or self-references in "dependencies".',
+        'If you need full instructions for an indexed Next.js 16 skill before designing, you may emit: {"action":"load_skill","skillIds":["skill:..."]} (max 2 hops).',
         'OUTPUT CONTRACT: Return ONLY valid JSON:',
         '{ "files": [{ "path": string, "language": string, "purpose": string, "dependencies": string[], "exports"?: string[] }], "interfaces": string[], "verificationCommand": string, "decisions": string[] }',
       ].join('\n'),

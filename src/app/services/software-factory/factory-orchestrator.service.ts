@@ -51,6 +51,7 @@ import {
   buildSyntaxRepairPackItems,
   buildTddSpecPackItems,
   deriveTestPathForSourceFile,
+  describeBlueprintDagCycleEdges,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
   FACTORY_MAX_DEV_SELF_FIX_RETRIES,
@@ -68,8 +69,10 @@ import {
   normalizeTestRelativeImports,
   parseBlueprintDag,
   parseCodingResponse,
+  parseLoadSkillAction,
   parsePrdArtifact,
   parseQaActionResponse,
+  repairCyclicBlueprintDag,
   unwrapJsonFileEnvelope,
   validateAndSortBlueprintDag,
 } from './factory-protocol';
@@ -1223,24 +1226,36 @@ export class FactoryOrchestratorService {
   ): Promise<FactoryBlueprintDag> {
     const [capText, episodicNotes] = await Promise.all([
       this.hydrateCapabilityText({
-        query: `architecture blueprint dag ${project.title} ${prd.goals.join(' ')}`,
+        query: `architecture blueprint dag nextjs app router ${project.title} ${prd.goals.join(' ')}`,
         phase: 'architecture',
         role: 'architect',
+        language: 'tsx',
         computeMode: project.computeMode,
+        progressive: true,
       }),
       this.fetchTopEpisodicNotes(project.id, `${project.title} ${prd.constraints.join(' ')}`, 3),
     ]);
 
-    const baseItems = buildArchitecturePackItems({
-      project,
-      prd,
-      capabilitiesText: capText,
-      episodicText: formatEpisodicNotesForPrompt(episodicNotes),
-      revisionFeedback,
-    });
+    const episodicText = formatEpisodicNotesForPrompt(episodicNotes);
+    let activeCapText = capText;
+    const loadedSkillIds = new Set<string>();
+    const loadedSkillMap = new Map<string, FactoryCapabilityHydratedNode>();
+    let skillLoadHops = 0;
 
     let lastError = '';
-    for (let attempt = 0; attempt <= MAX_FORMAT_REPAIR_RETRIES; attempt++) {
+    let lastCycleHint = '';
+    let lastParsedCyclicDag: FactoryBlueprintDag | null = null;
+    let validDag: FactoryBlueprintDag | null = null;
+
+    for (let attempt = 0; attempt <= MAX_FORMAT_REPAIR_RETRIES; ) {
+      const baseItems = buildArchitecturePackItems({
+        project,
+        prd,
+        capabilitiesText: activeCapText,
+        episodicText,
+        revisionFeedback,
+      });
+
       const items: FactoryPackItem[] =
         attempt === 0
           ? baseItems
@@ -1251,7 +1266,15 @@ export class FactoryOrchestratorService {
                 bucket: 'working',
                 required: true,
                 priority: 100,
-                content: `DAG / FORMAT REPAIR: Previous output was invalid (${lastError}). Return ONLY valid JSON with an acyclic "files" array ordered dependencies-first.`,
+                content: [
+                  `DAG / FORMAT REPAIR: Previous output was invalid (${lastError}).`,
+                  lastCycleHint
+                    ? `Cyclic edges detected: ${lastCycleHint}. Break these cycles: "dependencies" must ONLY list earlier files in files[] that THIS file imports. Leaf files (e.g. src/lib/types.ts, src/lib/data.ts) MUST have "dependencies": [].`
+                    : '',
+                  'Use ONLY Next.js 16 App Router paths under src/app/ (never src/pages/*). Return ONLY valid JSON with an acyclic "files" array ordered dependencies-first.',
+                ]
+                  .filter(Boolean)
+                  .join(' '),
               },
             ];
 
@@ -1264,43 +1287,115 @@ export class FactoryOrchestratorService {
         signal,
       });
 
+      // Optional bounded progressive-disclosure load_skill hops for Architect
+      const requestedSkillIds = parseLoadSkillAction(raw);
+      if (
+        requestedSkillIds &&
+        requestedSkillIds.length > 0 &&
+        skillLoadHops < FACTORY_MAX_SKILL_LOAD_HOPS
+      ) {
+        skillLoadHops++;
+        const freshIds = requestedSkillIds.filter((id) => !loadedSkillIds.has(id));
+        if (freshIds.length > 0) {
+          freshIds.forEach((id) => loadedSkillIds.add(id));
+          try {
+            const loaded = await this.harness.loadAgentSkills('architect', freshIds);
+            for (const node of loaded.loadedNodes) {
+              loadedSkillMap.set(node.id, node);
+            }
+            const combined: FactoryLoadedSkillResult = {
+              loadedNodes: [...loadedSkillMap.values()],
+              unlockedChildren: loaded.unlockedChildren,
+              totalTokens: loaded.totalTokens,
+            };
+            activeCapText = [capText, formatProgressiveCapabilitiesForPrompt([], combined)]
+              .filter(Boolean)
+              .join('\n\n');
+            this.emitEvent(
+              'rlm_inspected',
+              project.id,
+              'architecture',
+              'architect',
+              `Architect loaded skills: ${freshIds.join(', ')}`,
+            );
+          } catch {
+            // Non-fatal: continue with existing capabilities
+          }
+          continue;
+        }
+      }
+
       const parsed = parseBlueprintDag(raw);
       if (!parsed.ok) {
         lastError = parsed.error;
+        lastCycleHint = '';
+        attempt++;
         continue;
       }
 
       const dagCheck = validateAndSortBlueprintDag(parsed.value);
       if (!dagCheck.ok || !dagCheck.dag) {
         lastError = dagCheck.error ?? 'Blueprint DAG validation failed.';
+        lastCycleHint = describeBlueprintDagCycleEdges(parsed.value, dagCheck.cyclePaths);
+        lastParsedCyclicDag = parsed.value;
+        attempt++;
         continue;
       }
 
-      const validDag = dagCheck.dag;
-      const existing = await this.persistence.listArtifacts(project.id);
-      const version =
-        existing
-          .filter((a) => a.kind === 'blueprint_dag')
-          .reduce((m, a) => Math.max(m, a.version), 0) + 1;
-
-      await this.persistence.upsertArtifact({
-        id: makeId('art'),
-        projectId: project.id,
-        kind: 'blueprint_dag',
-        version,
-        content: validDag as unknown as Record<string, unknown>,
-        createdAt: Date.now(),
-      });
-
-      // Persist architecture decisions inline into factory_episodic_notes (zero auxiliary LLM)
-      for (const decision of validDag.decisions.slice(0, 5)) {
-        await this.saveEpisodicNote(project.id, 'decision', decision, 8.0);
-      }
-
-      return validDag;
+      validDag = dagCheck.dag;
+      break;
     }
 
-    throw new Error(`Phase 2 (Architecture) failed to produce an acyclic Blueprint DAG: ${lastError}`);
+    // Deterministic fallback: if a small model still emitted a cyclic dependency list after retry,
+    // break only the minimal layer-violating / back-pointing edges so Phase 2 succeeds cleanly.
+    if (!validDag && lastParsedCyclicDag) {
+      const repaired = repairCyclicBlueprintDag(lastParsedCyclicDag);
+      const recheck = validateAndSortBlueprintDag(repaired.dag);
+      if (recheck.ok && recheck.dag) {
+        const edgeSummary = repaired.removedEdges
+          .slice(0, 6)
+          .map((e) => `${e.from} -> ${e.to}`)
+          .join(', ');
+        const repairDecision = `Auto-repaired ${repaired.removedEdges.length} cyclic Blueprint DAG edge(s)${edgeSummary ? ` (${edgeSummary})` : ''} to enforce acyclic topological order.`;
+        this.emitEvent(
+          'guardrail_nudge',
+          project.id,
+          'architecture',
+          'architect',
+          repairDecision,
+        );
+        validDag = {
+          ...recheck.dag,
+          decisions: [...recheck.dag.decisions, repairDecision],
+        };
+      }
+    }
+
+    if (!validDag) {
+      throw new Error(`Phase 2 (Architecture) failed to produce an acyclic Blueprint DAG: ${lastError}`);
+    }
+
+    const existing = await this.persistence.listArtifacts(project.id);
+    const version =
+      existing
+        .filter((a) => a.kind === 'blueprint_dag')
+        .reduce((m, a) => Math.max(m, a.version), 0) + 1;
+
+    await this.persistence.upsertArtifact({
+      id: makeId('art'),
+      projectId: project.id,
+      kind: 'blueprint_dag',
+      version,
+      content: validDag as unknown as Record<string, unknown>,
+      createdAt: Date.now(),
+    });
+
+    // Persist architecture decisions inline into factory_episodic_notes (zero auxiliary LLM)
+    for (const decision of validDag.decisions.slice(0, 5)) {
+      await this.saveEpisodicNote(project.id, 'decision', decision, 8.0);
+    }
+
+    return validDag;
   }
 
   // ============================================================================
@@ -4840,7 +4935,10 @@ export class FactoryOrchestratorService {
         ? ['tool:write_file', 'tool:patch_file', 'tool:run_sandbox_cmd']
         : undefined;
       const useProgressive =
-        params.progressive ?? (params.phase === 'coding' || params.phase === 'verification');
+        params.progressive ??
+        (params.phase === 'architecture' ||
+          params.phase === 'coding' ||
+          params.phase === 'verification');
 
       const res = await this.harness.hydrateCapabilities({
         query: params.query,
