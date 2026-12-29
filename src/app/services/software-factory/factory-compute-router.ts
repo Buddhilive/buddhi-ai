@@ -41,6 +41,31 @@ export class FactoryComputeRouter {
   private readonly harness = inject(FactoryHarnessService);
   private readonly runtimeVerifier = inject(FactoryRuntimeVerifierService);
 
+  /**
+   * Task-scoped Developer self-check gate run BEFORE marking any task Ready for QA (`in_review`):
+   * 1. Fast `web-tree-sitter` AST syntax pre-check.
+   * 2. `npx tsc --noEmit` plus any paired task unit test files via `npx vitest run <paths>`.
+   * 3. Hidden verification iframe runtime & console error check (`verifyAppRuntime`).
+   */
+  async verifyDeveloperSmokeCheck(
+    request: FactoryVerificationRequest & { readonly taskTestPaths?: readonly string[] },
+  ): Promise<FactoryVerificationResult> {
+    const testPaths = (request.taskTestPaths ?? [])
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    const uniqueTests = [...new Set(testPaths)];
+    const command =
+      uniqueTests.length > 0
+        ? `npx tsc --noEmit && npx vitest run ${uniqueTests.join(' ')}`
+        : 'npx tsc --noEmit';
+
+    return this.verifyProject({
+      ...request,
+      command,
+      extraVerifyChecks: [],
+    });
+  }
+
   async verifyProject(
     request: FactoryVerificationRequest & { readonly extraVerifyChecks?: readonly string[] },
   ): Promise<FactoryVerificationResult> {

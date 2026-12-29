@@ -25,8 +25,9 @@ export const FACTORY_MAX_OUTPUT_TOKENS =
   FACTORY_MAX_CONTEXT_WINDOW - FACTORY_MAX_ACTIVE_INPUT_TOKENS;
 export const FACTORY_MAX_RLM_DEPTH = 1;
 export const FACTORY_MAX_SKILL_LOAD_HOPS = 2;
-export const FACTORY_MAX_QA_RETRIES = 3;
-export const FACTORY_MAX_TDD_DEV_RETRIES = 3;
+export const FACTORY_MAX_DEV_SELF_FIX_RETRIES = 2;
+export const FACTORY_MAX_QA_RETRIES = 2;
+export const FACTORY_MAX_TDD_DEV_RETRIES = 2;
 export const FACTORY_CHAT_RECENT_WINDOW = 4;
 export const FACTORY_CHAT_COMPACT_THRESHOLD = 6;
 export const FACTORY_CHAT_COMPACT_MAX_TOKENS = 2400;
@@ -1676,8 +1677,13 @@ export function buildDeveloperQaFixPackItems(params: {
   readonly allowRlm: boolean;
   readonly rlmSliceText?: string;
   readonly nudgeMessage?: string;
+  readonly developerNote?: string;
+  readonly stageLabel?: string;
+  readonly maxAttempts?: number;
   readonly attempt: number;
 }): FactoryPackItem[] {
+  const stageLabel = params.stageLabel ?? 'QA-Rejected Task';
+  const maxAttempts = params.maxAttempts ?? FACTORY_MAX_QA_RETRIES;
   const items: FactoryPackItem[] = [
     {
       id: 'sop:dev_qa_fix',
@@ -1685,8 +1691,10 @@ export function buildDeveloperQaFixPackItems(params: {
       required: true,
       priority: 100,
       content: [
-        `ROLE: Software Engineer (Fixing QA-Rejected Task — Cycle ${params.attempt}/${FACTORY_MAX_QA_RETRIES}).`,
-        'QA failed verification and posted a review comment explaining the errors. Fix the root cause cleanly.',
+        `ROLE: Software Engineer (Fixing ${stageLabel} — Cycle ${params.attempt}/${maxAttempts}).`,
+        params.stageLabel
+          ? 'Your self-check failed before handing this task to QA. Fix the root cause cleanly.'
+          : 'QA failed verification and posted a review comment explaining the errors. Fix the root cause cleanly.',
         'Return ONLY valid JSON choosing one action:',
         '1. {"action":"patch_file","path":"...","search":"unique existing block","replace":"fixed block","bugLesson":"short lesson"}',
         '2. {"action":"write_file","path":"...","language":"...","content":"full fixed file","bugLesson":"short lesson"}',
@@ -1734,7 +1742,8 @@ export function buildDeveloperQaFixPackItems(params: {
     required: true,
     priority: 100,
     content: [
-      `QA REVIEW COMMENT:\n${params.qaComment}`,
+      `REVIEW / FAILURE COMMENT:\n${params.qaComment}`,
+      params.developerNote ? `USER FIX GUIDANCE:\n${params.developerNote}` : '',
       `ERROR DETAILS:\n${errorBlock}`,
       params.rlmSliceText ? `RLM DEPTH-1 INSPECTION RESULT:\n${params.rlmSliceText}` : '',
       params.nudgeMessage ? `GUARDRAIL NOTICE:\n${params.nudgeMessage}` : '',

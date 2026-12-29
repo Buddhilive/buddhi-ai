@@ -555,14 +555,14 @@ describe('FactoryOrchestratorService state machine', () => {
     expect(store.files.has('proj-1:src/index.ts')).toBe(false);
 
     // Resume from checkpoint -> only File 1 + Docs execute
-    const resumed = await orchestrator.resumeProject(project.id);
+    const resumed = await orchestrator.resumeProject(project.id, { tddEnabled: false });
     expect(resumed.status).toBe('completed');
     expect(fileCallCount).toBe(2);
     expect(store.files.has('proj-1:src/index.ts')).toBe(true);
     expect(store.files.has('proj-1:README.md')).toBe(true);
   });
 
-  it('self-heals failing QA via FuzzyReplaceEngine and records inline bug_lesson note', async () => {
+  it('self-heals failing task via FuzzyReplaceEngine and records inline bug_lesson note before next task', async () => {
     const project = makeProject();
     let verifyCount = 0;
 
@@ -571,9 +571,9 @@ describe('FactoryOrchestratorService state machine', () => {
       responses: [
         PRD_JSON,
         BLUEPRINT_JSON,
+        // Task 1: src/math.ts (buggy)
         '```ts\nexport function add(a: number, b: number): number {\n  return a - b;\n}\n```',
-        '```ts\nimport { add } from "./math";\nexport const demo = add(2, 3);\n```',
-        // QA patch_file fixing `return a - b;` -> `return a + b;`
+        // Task 1 self-check fails -> Developer patches `return a - b;` -> `return a + b;`
         JSON.stringify({
           action: 'patch_file',
           path: 'src/math.ts',
@@ -581,6 +581,8 @@ describe('FactoryOrchestratorService state machine', () => {
           replace: '  return a + b;',
           bugLesson: 'Ensure add() sums arguments instead of subtracting.',
         }),
+        // Task 2 starts only AFTER Task 1 passes Dev self-check + QA
+        '```ts\nimport { add } from "./math";\nexport const demo = add(2, 3);\n```',
         '# Math Lib\n',
       ],
       verifyFn: async () => {
@@ -620,23 +622,25 @@ describe('FactoryOrchestratorService state machine', () => {
     await orchestrator.startProject(project.id);
     const done = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
     expect(done.status).toBe('completed');
-    expect(verifyCount).toBe(2);
+    // Task 1: fail (1) -> self-check pass (2) -> QA pass (3); Task 2: self-check pass (4) -> QA pass (5)
+    expect(verifyCount).toBe(5);
     expect(store.files.get('proj-1:src/math.ts')?.content).toContain('return a + b;');
     expect(store.episodicNotes.some((n) => n.kind === 'bug_lesson')).toBe(true);
   });
 
-  it('terminates failing QA cleanly at retry 3 and allows continueToDocumentation()', async () => {
+  it('pauses at Dev self-check after 2 retries without marking task ready for QA, then recovers via sendQaFailureToDeveloper()', async () => {
     const project = makeProject();
     let verifyCount = 0;
+    let shouldPass = false;
 
     const { orchestrator, store } = setupOrchestrator({
       project,
       responses: [
         PRD_JSON,
         BLUEPRINT_JSON,
+        // Task 1 initial code (broken)
         '```ts\nexport function add(a: number, b: number): number {\n  return 0;\n}\n```',
-        '```ts\nimport { add } from "./math";\nexport const demo = add(2, 3);\n```',
-        // 3 distinct QA repair attempts that still fail verification
+        // 2 Dev self-fix retries that still fail
         JSON.stringify({
           action: 'patch_file',
           path: 'src/math.ts',
@@ -649,32 +653,47 @@ describe('FactoryOrchestratorService state machine', () => {
           search: '  return 1;',
           replace: '  return 2;',
         }),
+        // After sendQaFailureToDeveloper(): Developer runs fix FIRST, then self-check & QA pass
         JSON.stringify({
           action: 'patch_file',
           path: 'src/math.ts',
           search: '  return 2;',
-          replace: '  return 3;',
+          replace: '  return a + b;',
         }),
-        '# Math Lib (Unverified)\n',
+        // Task 2 starts only after Task 1 is done
+        '```ts\nimport { add } from "./math";\nexport const demo = add(2, 3);\n```',
+        '# Math Lib\n',
       ],
       verifyFn: async () => {
         verifyCount++;
+        if (!shouldPass) {
+          return {
+            tier: 'tier2_sandbox',
+            status: 'failed',
+            verified: false,
+            exitCode: 1,
+            stdout: '',
+            stderr: 'Test failed in src/math.ts:2',
+            durationMs: 30,
+            syntaxErrorFiles: [],
+            digest: {
+              digest: 'Test failed in src/math.ts:2',
+              tokens: 10,
+              file_pointers: ['src/math.ts:2'],
+              error_line_count: 1,
+              truncated: false,
+            },
+          };
+        }
         return {
           tier: 'tier2_sandbox',
-          status: 'failed',
-          verified: false,
-          exitCode: 1,
-          stdout: '',
-          stderr: 'Test failed in src/math.ts:2',
-          durationMs: 30,
+          status: 'verified',
+          verified: true,
+          exitCode: 0,
+          stdout: 'ok',
+          stderr: '',
+          durationMs: 20,
           syntaxErrorFiles: [],
-          digest: {
-            digest: 'Test failed in src/math.ts:2',
-            tokens: 10,
-            file_pointers: ['src/math.ts:2'],
-            error_line_count: 1,
-            truncated: false,
-          },
         };
       },
     });
@@ -682,13 +701,24 @@ describe('FactoryOrchestratorService state machine', () => {
     await orchestrator.startProject(project.id);
     const paused = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
     expect(paused.status).toBe('paused');
-    expect(paused.currentPhase).toBe('verification');
-    // 1 initial check + 3 post-repair checks = 4 verify invocations
-    expect(verifyCount).toBe(4);
-    expect(orchestrator.qaReport()?.haltedReason).toContain('3');
+    expect(paused.currentPhase).toBe('coding');
+    expect(orchestrator.pausedStage()).toBe('dev_self_check');
+    // 1 initial Dev self-check + 2 post-fix Dev self-checks = 3 verify invocations
+    expect(verifyCount).toBe(3);
+    expect(orchestrator.qaReport()?.haltedReason).toContain('2');
+    // Task 2 must NOT have started while Task 1 is blocked
+    expect(store.files.has('proj-1:src/index.ts')).toBe(false);
 
-    const completed = await orchestrator.continueToDocumentation(project.id);
+    // User clicks "Send to developer to fix" -> resets retries & runs Dev fix FIRST
+    shouldPass = true;
+    const completed = await orchestrator.sendQaFailureToDeveloper(
+      project.id,
+      'Return a + b in src/math.ts',
+      { tddEnabled: false },
+    );
     expect(completed.status).toBe('completed');
+    expect(store.files.get('proj-1:src/math.ts')?.content).toContain('return a + b;');
+    expect(store.files.has('proj-1:src/index.ts')).toBe(true);
     expect(store.files.has('proj-1:README.md')).toBe(true);
   });
 

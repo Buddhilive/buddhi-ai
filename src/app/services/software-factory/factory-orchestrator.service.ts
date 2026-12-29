@@ -46,6 +46,7 @@ import {
   deriveTestPathForSourceFile,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
+  FACTORY_MAX_DEV_SELF_FIX_RETRIES,
   FACTORY_MAX_QA_RETRIES,
   FACTORY_MAX_SKILL_LOAD_HOPS,
   FACTORY_MAX_TDD_DEV_RETRIES,
@@ -85,6 +86,7 @@ import {
   type FactoryOrchestratorRunOptions,
   type FactoryPackItem,
   type FactoryPackResult,
+  type FactoryPauseStage,
   type FactoryPhase,
   type FactoryPrdArtifact,
   type FactoryProject,
@@ -94,6 +96,7 @@ import {
   type FactoryTaskRecord,
   type FactoryTaskStatus,
   type FactoryTurnTelemetry,
+  type FactoryVerificationResult,
   type SandboxCommandChunk,
 } from './factory.types';
 
@@ -188,6 +191,7 @@ export class FactoryOrchestratorService {
   readonly qaReport = signal<FactoryQaReportArtifact | null>(null);
   readonly tasks = signal<readonly FactoryTaskRecord[]>([]);
   readonly activeTask = signal<FactoryTaskRecord | null>(null);
+  readonly pausedStage = signal<FactoryPauseStage | null>(null);
   readonly pauseReason = signal<string | null>(null);
   readonly errorMessage = signal<string | null>(null);
 
@@ -408,12 +412,22 @@ export class FactoryOrchestratorService {
       nextTestIndex: 0,
       tddSpecsGenerated: false,
       nextFileIndex: 0,
+      activeTaskIndex: 0,
+      activeTaskId: undefined,
+      pausedStage: undefined,
+      devFixAttempts: 0,
       qaAttempts: 0,
+      pendingDeveloperFix: false,
+      lastFailureSummary: undefined,
+      lastFailurePointers: undefined,
+      lastDeveloperNote: undefined,
+      lastQaDigest: undefined,
+      lastQaStderr: undefined,
       pauseReason: undefined,
       lastError: undefined,
     };
 
-    const nextPhase: FactoryPhase = options?.tddEnabled === false ? 'coding' : 'tdd_specs';
+    const nextPhase: FactoryPhase = 'coding';
     this.blueprint.set(approvedDag);
     await this.syncKanbanTasksFromBlueprint(projectId, approvedDag, nextState.prd);
     this.emitEvent('plan_approved', projectId, 'plan_gate', 'product_manager', 'Blueprint plan approved by user.');
@@ -489,121 +503,62 @@ export class FactoryOrchestratorService {
       await this.harness.seedCapabilities().catch(() => undefined);
       await this.llm.ensureModelReady(project.modelId, controller.signal);
       activeProject = await this.updateProjectState(project, 'running', 'coding');
-      this.setPhaseAndRole('coding', 'engineer', project.id);
 
+      const pendingFilePaths = new Set<string>();
       for (const task of pendingCodingTasks) {
-        if (controller.signal.aborted) {
-          throw new DOMException('Aborted during incremental task run.', 'AbortError');
+        for (const fp of task.linkedFilePaths) {
+          pendingFilePaths.add(fp);
         }
-        await this.moveTaskStatus(
-          project.id,
-          task.id,
-          'in_progress',
-          'engineer',
-          'Working on customer request',
-        );
-
-        for (const filePath of task.linkedFilePaths) {
-          const targetNode: FactoryBlueprintFileNode =
-            mergedBlueprint.files.find((f) => f.path === filePath) ?? {
-              path: filePath,
-              language: inferLanguageFromPath(filePath),
-              purpose: task.description || task.title,
-              dependencies: [],
-            };
-          this.currentFilePath.set(targetNode.path);
-
-          const [capText, episodicNotes, depSignaturesText] = await Promise.all([
-            this.hydrateCapabilityText({
-              query: `implement ${targetNode.path} ${task.title} ${task.description}`,
-              phase: 'coding',
-              role: 'engineer',
-              language: targetNode.language,
-              computeMode: project.computeMode,
-            }),
-            this.fetchTopEpisodicNotes(project.id, `${task.title} ${targetNode.path}`, 3),
-            this.collectDependencyAstSignatures(project.id, targetNode),
-          ]);
-
-          const items = buildCodingPackItems({
-            project,
-            blueprint: mergedBlueprint,
-            targetFile: targetNode,
-            capabilitiesText: capText,
-            episodicText: formatEpisodicNotesForPrompt(episodicNotes),
-            dependencySignaturesText: depSignaturesText,
-            allowRlm: false,
-            rlmSliceText: formatActiveTaskForPrompt(task),
-          });
-
-          const raw = await this.runPackedTurn({
-            project,
-            phase: 'coding',
-            role: 'engineer',
-            items,
-            rlmDepth: 0,
-            signal: controller.signal,
-          });
-          const parsed = parseCodingResponse(raw, false);
-          if (!parsed.ok || parsed.value.kind !== 'code') {
-            await this.moveTaskStatus(
-              project.id,
-              task.id,
-              'blocked',
-              'engineer',
-              'Failed to produce valid code',
-            );
-            continue;
-          }
-
-          const saved = await this.saveFactoryFile(
-            project.id,
-            targetNode.path,
-            targetNode.language,
-            parsed.value.content,
-            'pending',
-            false,
-          );
-          const astRes = await this.harness.indexFileAst(project.id, saved);
-          const hasSyntaxError = astRes.syntaxErrorFiles.includes(targetNode.path);
-          await this.saveFactoryFile(
-            project.id,
-            targetNode.path,
-            targetNode.language,
-            parsed.value.content,
-            hasSyntaxError ? 'syntax_error' : 'valid',
-            false,
-          );
-          this.emitEvent(
-            'file_written',
-            project.id,
-            'coding',
-            'engineer',
-            `[${task.displayKey}] Updated ${targetNode.path}`,
-            targetNode.path,
-          );
-          await this.llm.flushConversation(controller.signal);
-        }
-
-        await this.moveTaskStatus(
-          project.id,
-          task.id,
-          'in_review',
-          'engineer',
-          'Ready for QA verification',
-        );
       }
+      const targetUnits: FactoryBlueprintFileNode[] = [...pendingFilePaths].map(
+        (fp) =>
+          mergedBlueprint.files.find((f) => f.path === fp) ?? {
+            path: fp,
+            language: inferLanguageFromPath(fp),
+            purpose:
+              pendingCodingTasks.find((t) => t.linkedFilePaths.includes(fp))?.description ||
+              `Implement ${fp}`,
+            dependencies: [],
+          },
+      );
 
-      this.setPhaseAndRole('verification', 'qa_engineer', project.id);
-      const qaState: FactoryOrchestratorCheckpointState = {
+      const initialTaskState: FactoryOrchestratorCheckpointState = {
         ...baseState,
         blueprint: mergedBlueprint,
+        activeTaskIndex: 0,
+        nextFileIndex: 0,
+        devFixAttempts: 0,
         qaAttempts: 0,
+        pendingDeveloperFix: false,
+        pausedStage: undefined,
+        pauseReason: undefined,
       };
-      const qaOutcome = await this.runVerificationPhase(activeProject, qaState, controller.signal);
-      if (qaOutcome.paused) {
-        this.pauseReason.set(qaOutcome.pauseReason ?? 'Verification paused.');
-        activeProject = await this.updateProjectState(activeProject, 'paused', 'verification');
+
+      const outcome = await this.runTaskByTaskPipeline({
+        project: activeProject,
+        blueprint: mergedBlueprint,
+        targetFiles: targetUnits,
+        state: initialTaskState,
+        signal: controller.signal,
+        enablePrefixCache: false,
+        rlmEnabled: false,
+        tddEnabled: _options?.tddEnabled ?? true,
+      });
+
+      if (outcome.paused) {
+        const pausedPhase: FactoryPhase =
+          outcome.pausedStage === 'dev_self_check' ? 'coding' : 'verification';
+        this.pausedStage.set(outcome.pausedStage ?? 'qa_verification');
+        this.pauseReason.set(outcome.pauseReason ?? 'Verification paused.');
+        await this.saveCheckpoint(activeProject.id, pausedPhase, this.currentFilePath(), outcome.state);
+        activeProject = await this.updateProjectState(activeProject, 'paused', pausedPhase);
+        this.emitEvent(
+          'project_paused',
+          activeProject.id,
+          pausedPhase,
+          outcome.pausedStage === 'dev_self_check' ? 'engineer' : 'qa_engineer',
+          outcome.pauseReason ?? 'Task paused for user review.',
+        );
         return activeProject;
       }
 
@@ -651,9 +606,10 @@ export class FactoryOrchestratorService {
   }
 
   /**
-   * Directs a paused QA failure back to the Developer (`engineer`) agent:
-   * reopens any blocked/in-review tasks for the engineer, optionally records developer
-   * fix guidance, and resumes the verification -> Developer fix cycle.
+   * Directs a paused Dev self-check or QA failure back to the Developer (`engineer`) agent:
+   * resets per-task retry budgets, records `pendingDeveloperFix = true` + optional guidance
+   * in the checkpoint, reopens blocked/in-review tasks for the engineer, and resumes directly
+   * into a Developer fix turn + Dev self-check before QA re-runs.
    */
   async sendQaFailureToDeveloper(
     projectId: string,
@@ -666,30 +622,47 @@ export class FactoryOrchestratorService {
         .upsertEpisodicNote({
           projectId,
           kind: 'customer_instruction',
-          summary: `Developer QA fix guidance: ${trimmedNote}`,
+          summary: `Developer fix guidance: ${trimmedNote}`,
           importance: 9.5,
         })
         .catch(() => undefined);
     }
 
-    const tasks = await this.persistence.listTasks(projectId);
+    const [checkpoint, artifacts, tasks] = await Promise.all([
+      this.persistence.getLatestCheckpoint(projectId),
+      this.persistence.listArtifacts(projectId),
+      typeof this.persistence.listTasks === 'function'
+        ? this.persistence.listTasks(projectId)
+        : Promise.resolve([] as readonly FactoryTaskRecord[]),
+    ]);
+    const state = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    this.tasks.set(tasks);
+
     const note = trimmedNote
-      ? `QA failure sent to Developer: ${trimmedNote.slice(0, 180)}`
-      : 'QA failure directed to Developer for root-cause fix.';
+      ? `Sent to Developer to fix: ${trimmedNote.slice(0, 180)}`
+      : 'Sent to Developer for root-cause fix and self-check before QA.';
     for (const task of tasks) {
       if (task.status === 'blocked' || task.status === 'in_review') {
         await this.moveTaskStatus(projectId, task.id, 'in_progress', 'engineer', note, 0);
       }
     }
 
+    const nextState: FactoryOrchestratorCheckpointState = {
+      ...state,
+      devFixAttempts: 0,
+      qaAttempts: 0,
+      pendingDeveloperFix: true,
+      lastDeveloperNote: trimmedNote || state.lastDeveloperNote,
+      pauseReason: undefined,
+      pausedStage: undefined,
+    };
+
+    const resumePhase: FactoryPhase = 'coding';
+    await this.saveCheckpoint(projectId, resumePhase, this.currentFilePath(), nextState);
+    this.pausedStage.set(null);
+    this.pauseReason.set(null);
     this.activeRole.set('engineer');
-    this.emitEvent(
-      'role_changed',
-      projectId,
-      'verification',
-      'engineer',
-      note,
-    );
+    this.emitEvent('role_changed', projectId, resumePhase, 'engineer', note);
 
     return this.resumeProject(projectId, options);
   }
@@ -860,15 +833,15 @@ export class FactoryOrchestratorService {
         await this.llm.flushConversation(controller.signal);
 
         if (options?.autoApprovePlanGate) {
-          const nextPhase: FactoryPhase = options?.tddEnabled === false ? 'coding' : 'tdd_specs';
+          const nextPhase: FactoryPhase = 'coding';
           this.emitEvent(
             'plan_approved',
             project.id,
             'plan_gate',
             'product_manager',
-            nextPhase === 'tdd_specs'
-              ? `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting QA TDD Specs.`
-              : `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting Developer.`,
+            options?.tddEnabled === false
+              ? `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting task-by-task build.`
+              : `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting task-by-task TDD build.`,
           );
           currentPhase = nextPhase;
           await this.saveCheckpoint(project.id, nextPhase, null, state);
@@ -885,58 +858,49 @@ export class FactoryOrchestratorService {
         }
       }
 
-      // Phase 2.8: QA-in-the-Loop TDD Test Specification Authoring (Red Phase)
+      // Legacy Phase 2.8 resume compatibility: advance straight into task-by-task coding + TDD
       if (currentPhase === 'tdd_specs') {
-        this.setPhaseAndRole('tdd_specs', 'qa_engineer', project.id);
-        if (!state.blueprint) {
-          throw new Error('Cannot run TDD Specs phase without an approved Blueprint DAG.');
-        }
-        state = await this.runTddSpecsPhase(project, state, controller.signal);
         currentPhase = 'coding';
         await this.saveCheckpoint(project.id, 'coding', null, state);
-        await this.llm.flushConversation(controller.signal);
       }
 
-      // Phase 3: Isolated Per-File Coding (SOLID + TDD Green-Refactor + Optional Depth-1 RLM)
+      // Phase 3 + 4 Unified: Strict One-Task-at-a-Time (TDD Red -> Dev Code -> Dev Self-Check -> Per-Task QA -> Done)
       if (currentPhase === 'coding') {
-        this.setPhaseAndRole('coding', 'engineer', project.id);
         if (!state.blueprint) {
           throw new Error('Cannot run Coding phase without an approved Blueprint DAG.');
         }
-        state = await this.runCodingPhase(
+        const taskOutcome = await this.runTaskByTaskPipeline({
           project,
+          blueprint: state.blueprint,
+          targetFiles: state.blueprint.files,
           state,
-          controller.signal,
-          options?.enablePrefixCache === true,
-          options?.rlmEnabled ?? true,
-          options?.tddEnabled ?? true,
-        );
-        const codedFiles = (await this.persistence.listFiles(project.id)).filter(
-          (f) => !isBuddhiDocPath(f.path),
-        );
-        const fileArtifacts: FactoryMessageFileArtifact[] = codedFiles.slice(-12).map((f) => ({
-          path: f.path,
-          language: f.language,
-          astStatus: f.astStatus,
-          verified: f.verified,
-          action: 'created',
-        }));
-        await this.appendAgentMessage({
-          projectId: project.id,
-          sender: 'engineer',
-          intent: 'code_update',
-          content: `Completed implementation across **${codedFiles.length}** project files. Handing off to QA Engineer for mechanical verification.`,
-          meta: {
-            fileArtifacts,
-            traceId: this.activePhaseTrace?.id,
-            modelId: project.modelId,
-          },
+          signal: controller.signal,
+          enablePrefixCache: options?.enablePrefixCache === true,
+          rlmEnabled: options?.rlmEnabled ?? true,
+          tddEnabled: options?.tddEnabled ?? true,
         });
-        currentPhase = 'verification';
-        await this.saveCheckpoint(project.id, 'verification', null, state);
+        state = taskOutcome.state;
+        if (taskOutcome.paused) {
+          const pausedPhase: FactoryPhase =
+            taskOutcome.pausedStage === 'dev_self_check' ? 'coding' : 'verification';
+          this.pausedStage.set(taskOutcome.pausedStage ?? 'qa_verification');
+          this.pauseReason.set(taskOutcome.pauseReason ?? 'Verification paused.');
+          await this.saveCheckpoint(project.id, pausedPhase, this.currentFilePath(), state);
+          project = await this.updateProjectState(project, 'paused', pausedPhase);
+          this.emitEvent(
+            'project_paused',
+            project.id,
+            pausedPhase,
+            taskOutcome.pausedStage === 'dev_self_check' ? 'engineer' : 'qa_engineer',
+            taskOutcome.pauseReason ?? 'Task paused for user review.',
+          );
+          return project;
+        }
+        currentPhase = 'documentation';
+        await this.saveCheckpoint(project.id, 'documentation', null, state);
       }
 
-      // Phase 4: Mechanical Verification & Bounded QA Loop
+      // Phase 4: Standalone Verification (legacy checkpoints resumed directly in verification)
       if (currentPhase === 'verification') {
         this.setPhaseAndRole('verification', 'qa_engineer', project.id);
         if (!state.blueprint) {
@@ -960,6 +924,7 @@ export class FactoryOrchestratorService {
           });
         }
         if (qaOutcome.paused) {
+          this.pausedStage.set('qa_verification');
           this.pauseReason.set(qaOutcome.pauseReason ?? 'Verification paused.');
           await this.saveCheckpoint(project.id, 'verification', null, state);
           project = await this.updateProjectState(project, 'paused', 'verification');
@@ -1214,7 +1179,1285 @@ export class FactoryOrchestratorService {
   }
 
   // ============================================================================
-  // Phase 2.8: QA-in-the-Loop TDD Test Specification Authoring (Red Phase)
+  // Unified Task-by-Task Pipeline:
+  //   Per Task: TDD Red (optional) -> Dev Code (Green) -> Dev Self-Check Gate
+  //             -> Per-Task QA Verification -> Done (before next task starts)
+  // ============================================================================
+  private async runTaskByTaskPipeline(params: {
+    readonly project: FactoryProject;
+    readonly blueprint: FactoryBlueprintDag;
+    readonly targetFiles: readonly FactoryBlueprintFileNode[];
+    readonly state: FactoryOrchestratorCheckpointState;
+    readonly signal: AbortSignal;
+    readonly enablePrefixCache: boolean;
+    readonly rlmEnabled: boolean;
+    readonly tddEnabled: boolean;
+  }): Promise<{
+    readonly state: FactoryOrchestratorCheckpointState;
+    readonly paused: boolean;
+    readonly pausedStage?: FactoryPauseStage;
+    readonly pauseReason?: string;
+  }> {
+    const { project, blueprint, targetFiles, signal, enablePrefixCache, rlmEnabled, tddEnabled } =
+      params;
+    let state: FactoryOrchestratorCheckpointState = { ...params.state };
+    const startIndex = Math.max(0, state.activeTaskIndex ?? state.nextFileIndex ?? 0);
+    const prefixCacheKey = enablePrefixCache ? `factory:${project.id}:coding` : undefined;
+    const pendingLessons: string[] = [];
+
+    for (let i = startIndex; i < targetFiles.length; i++) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted during task-by-task execution.', 'AbortError');
+      }
+
+      const targetFile = targetFiles[i];
+      this.currentFilePath.set(targetFile.path);
+      const linkedTask =
+        this.tasks().find((t) => t.linkedFilePaths.includes(targetFile.path)) ?? null;
+      this.activeTask.set(linkedTask);
+
+      let pendingDevFix = state.pendingDeveloperFix === true && i === startIndex;
+      let skipInitialCode = false;
+
+      if (pendingDevFix) {
+        skipInitialCode = true;
+        this.setPhaseAndRole('coding', 'engineer', project.id);
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'in_progress',
+            'engineer',
+            state.lastDeveloperNote
+              ? `Fixing issue: ${state.lastDeveloperNote.slice(0, 180)}`
+              : 'Applying Developer fix before re-running self-check',
+            0,
+          );
+        }
+        const allFiles = await this.persistence.listFiles(project.id);
+        const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+        const pointerTarget = extractFilePointerCandidate(
+          state.lastFailurePointers ?? [],
+          appFiles,
+        );
+        const fallbackTarget = appFiles.find((f) => f.path === targetFile.path) ?? appFiles[appFiles.length - 1];
+        const fixTarget = pointerTarget ?? fallbackTarget;
+
+        if (fixTarget) {
+          const fixRes = await this.runDeveloperFixTurn({
+            project,
+            blueprint,
+            targetFile: fixTarget,
+            allFiles: appFiles,
+            failureComment:
+              state.lastFailureSummary ||
+              'Previous check failed — inspect and fix root cause.',
+            digest: state.lastQaDigest,
+            fallbackStderr: state.lastQaStderr || state.lastFailureSummary || '',
+            developerNote: state.lastDeveloperNote,
+            stageLabel: 'Task Fix',
+            maxAttempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES,
+            attempt: 1,
+            rlmEnabled,
+            signal,
+          });
+          if (fixRes.lesson) pendingLessons.push(fixRes.lesson);
+          await this.llm.flushConversation(signal);
+        }
+
+        pendingDevFix = false;
+        state = {
+          ...state,
+          activeTaskIndex: i,
+          activeTaskId: linkedTask?.id,
+          nextFileIndex: i,
+          pendingDeveloperFix: false,
+          devFixAttempts: 0,
+          qaAttempts: 0,
+        };
+        await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+      }
+
+      // Skip test files as standalone implementation targets if already authored in TDD
+      const preFiles = await this.persistence.listFiles(project.id);
+      const derivedTestPath = deriveTestPathForSourceFile(targetFile.path);
+      const explicitTestInFiles = preFiles.find(
+        (f) => isTestFilePath(f.path) && f.path === targetFile.path,
+      );
+      if (!skipInitialCode && tddEnabled && isTestFilePath(targetFile.path) && explicitTestInFiles?.content.trim()) {
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'done',
+            'qa_engineer',
+            `TDD spec ready (${explicitTestInFiles.astStatus})`,
+          );
+        }
+        state = {
+          ...state,
+          activeTaskIndex: i + 1,
+          nextFileIndex: i + 1,
+          devFixAttempts: 0,
+          qaAttempts: 0,
+          pendingDeveloperFix: false,
+        };
+        await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+        continue;
+      }
+
+      // Step 1: Per-Task TDD Red Phase (QA authors paired test spec right before Dev codes)
+      let pairedTestFile = tddEnabled
+        ? preFiles.find(
+            (f) =>
+              isTestFilePath(f.path) &&
+              (f.path === derivedTestPath ||
+                (derivedTestPath !== null && f.path.endsWith(derivedTestPath))),
+          )
+        : undefined;
+
+      if (!skipInitialCode && tddEnabled && !isTestFilePath(targetFile.path) && !pairedTestFile && derivedTestPath) {
+        pairedTestFile = await this.authorPerTaskTddSpec({
+          project,
+          prd: state.prd,
+          blueprint,
+          sourceNode: targetFile,
+          testPath: derivedTestPath,
+          linkedTask,
+          signal,
+        });
+        await this.llm.flushConversation(signal);
+      }
+
+      // Step 2: Developer Coding (Green Phase)
+      if (!skipInitialCode) {
+        this.setPhaseAndRole('coding', 'engineer', project.id);
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'in_progress',
+            'engineer',
+            pairedTestFile
+              ? `Implementing ${targetFile.path} against TDD spec ${pairedTestFile.path}`
+              : `Writing ${targetFile.path}`,
+          );
+        }
+
+        const [capText, episodicNotes, depSignaturesText] = await Promise.all([
+          this.hydrateCapabilityText({
+            query: `implement solid tdd ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
+            phase: 'coding',
+            role: 'engineer',
+            language: targetFile.language,
+            computeMode: project.computeMode,
+          }),
+          this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${targetFile.purpose}`, 3),
+          this.collectDependencyAstSignatures(project.id, targetFile),
+        ]);
+
+        const allowRlm =
+          rlmEnabled && project.preset === 'standard' && targetFile.dependencies.length > 0;
+        let rlmDepth = 0;
+        let rlmSliceText: string | undefined;
+
+        const firstItems = buildCodingPackItems({
+          project,
+          blueprint,
+          targetFile,
+          capabilitiesText: capText,
+          episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+          dependencySignaturesText: depSignaturesText,
+          allowRlm,
+          failingTestSpecText: pairedTestFile?.content,
+        });
+        if (linkedTask) {
+          firstItems.push({
+            id: 'work:active_task',
+            bucket: 'working',
+            priority: 85,
+            content: formatActiveTaskForPrompt(linkedTask),
+          });
+        }
+
+        const firstRaw = await this.runPackedTurn({
+          project,
+          phase: 'coding',
+          role: 'engineer',
+          items: firstItems,
+          rlmDepth: 0,
+          prefixCacheKey,
+          signal,
+        });
+
+        let activeCapText = capText;
+        let skillLoadHops = 0;
+        const loadedSkillIds = new Set<string>();
+        const accumulatedLoaded: FactoryCapabilityHydratedNode[] = [];
+        let parsedCoding = parseCodingResponse(firstRaw, allowRlm, true);
+
+        while (
+          parsedCoding.ok &&
+          parsedCoding.value.kind === 'load_skill' &&
+          skillLoadHops < FACTORY_MAX_SKILL_LOAD_HOPS
+        ) {
+          skillLoadHops++;
+          const requestedIds = parsedCoding.value.skillIds.filter((id) => !loadedSkillIds.has(id));
+          if (requestedIds.length > 0) {
+            const loaded = await this.harness
+              .loadAgentSkills('engineer', requestedIds)
+              .catch(() => null);
+            if (loaded) {
+              for (const n of loaded.loadedNodes) {
+                if (!loadedSkillIds.has(n.id)) {
+                  loadedSkillIds.add(n.id);
+                  accumulatedLoaded.push(n);
+                }
+              }
+              const combined: FactoryLoadedSkillResult = {
+                loadedNodes: accumulatedLoaded,
+                unlockedChildren: loaded.unlockedChildren,
+                totalTokens: accumulatedLoaded.reduce((sum, n) => sum + n.tokenCost, 0),
+              };
+              activeCapText = [capText, formatProgressiveCapabilitiesForPrompt([], combined)]
+                .filter(Boolean)
+                .join('\n\n');
+            }
+          }
+          const hopItems = buildCodingPackItems({
+            project,
+            blueprint,
+            targetFile,
+            capabilitiesText: activeCapText,
+            episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+            dependencySignaturesText: depSignaturesText,
+            allowRlm,
+            rlmSliceText,
+          });
+          const hopRaw = await this.runPackedTurn({
+            project,
+            phase: 'coding',
+            role: 'engineer',
+            items: hopItems,
+            rlmDepth,
+            prefixCacheKey,
+            signal,
+          });
+          parsedCoding = parseCodingResponse(
+            hopRaw,
+            allowRlm,
+            skillLoadHops < FACTORY_MAX_SKILL_LOAD_HOPS,
+          );
+        }
+
+        if (parsedCoding.ok && parsedCoding.value.kind === 'search_memory') {
+          const memQuery = parsedCoding.value.query;
+          const queryEmbedding = await this.tryEmbed(memQuery);
+          const memResult =
+            typeof this.harness.searchProjectMemory === 'function'
+              ? await this.harness.searchProjectMemory({
+                  projectId: project.id,
+                  query: memQuery,
+                  queryEmbedding,
+                  limit: 6,
+                })
+              : { facts: [], relations: [], formatted: '', totalHits: 0 };
+          rlmDepth = 1;
+          rlmSliceText = memResult.formatted || `(No project memory hits for "${memQuery}")`;
+          this.emitEvent(
+            'rlm_inspected',
+            project.id,
+            'coding',
+            'engineer',
+            `Depth-1 memory search for "${memQuery}" (${memResult.totalHits} hits)`,
+            targetFile.path,
+            { kind: 'search_memory', query: memQuery, hits: memResult.totalHits, rlmDepth },
+          );
+          const secondItems = buildCodingPackItems({
+            project,
+            blueprint,
+            targetFile,
+            capabilitiesText: activeCapText,
+            episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+            dependencySignaturesText: depSignaturesText,
+            allowRlm: false,
+            rlmSliceText,
+          });
+          const secondRaw = await this.runPackedTurn({
+            project,
+            phase: 'coding',
+            role: 'engineer',
+            items: secondItems,
+            rlmDepth: 1,
+            prefixCacheKey,
+            signal,
+          });
+          parsedCoding = parseCodingResponse(secondRaw, false, false);
+        } else if (parsedCoding.ok && parsedCoding.value.kind === 'inspect_ast') {
+          const rlmResult = await this.harness.executeRlmQuery({
+            current_depth: 0,
+            project_id: project.id,
+            query: parsedCoding.value.query,
+          });
+          rlmDepth = Math.min(1, rlmResult.nextDepth);
+          rlmSliceText = rlmResult.allowed
+            ? rlmResult.content
+            : `(RLM query denied: ${rlmResult.reason ?? 'policy'})`;
+          this.emitEvent(
+            'rlm_inspected',
+            project.id,
+            'coding',
+            'engineer',
+            `RLM depth-${rlmDepth} inspection for ${targetFile.path}`,
+            targetFile.path,
+            { allowed: rlmResult.allowed, tokens: rlmResult.tokens, rlmDepth },
+          );
+          const secondItems = buildCodingPackItems({
+            project,
+            blueprint,
+            targetFile,
+            capabilitiesText: activeCapText,
+            episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+            dependencySignaturesText: depSignaturesText,
+            allowRlm: false,
+            rlmSliceText,
+          });
+          const secondRaw = await this.runPackedTurn({
+            project,
+            phase: 'coding',
+            role: 'engineer',
+            items: secondItems,
+            rlmDepth,
+            prefixCacheKey,
+            signal,
+          });
+          parsedCoding = parseCodingResponse(secondRaw, false, false);
+        }
+
+        if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
+          const repairItems: FactoryPackItem[] = [
+            ...buildCodingPackItems({
+              project,
+              blueprint,
+              targetFile,
+              capabilitiesText: capText,
+              episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+              dependencySignaturesText: depSignaturesText,
+              allowRlm: false,
+              rlmSliceText,
+            }),
+            {
+              id: 'work:coding_format_repair',
+              bucket: 'working',
+              required: true,
+              priority: 100,
+              content: `FORMAT REPAIR: Return ONLY the complete source code for ${targetFile.path} inside a single fenced code block.`,
+            },
+          ];
+          const repairedRaw = await this.runPackedTurn({
+            project,
+            phase: 'coding',
+            role: 'engineer',
+            items: repairItems,
+            rlmDepth,
+            prefixCacheKey,
+            signal,
+          });
+          parsedCoding = parseCodingResponse(repairedRaw, false);
+        }
+
+        if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
+          throw new Error(
+            `Task coding failed to produce valid code for "${targetFile.path}".`,
+          );
+        }
+
+        let codeContent = parsedCoding.value.content;
+        let fileRecord = await this.saveFactoryFile(
+          project.id,
+          targetFile.path,
+          targetFile.language,
+          codeContent,
+          'pending',
+          false,
+        );
+        let astResult = await this.harness.indexFileAst(project.id, fileRecord);
+        let hasSyntaxError = astResult.syntaxErrorFiles.includes(targetFile.path);
+
+        if (hasSyntaxError) {
+          const repairRaw = await this.runPackedTurn({
+            project,
+            phase: 'coding',
+            role: 'engineer',
+            items: buildSyntaxRepairPackItems({
+              targetFile,
+              brokenContent: codeContent,
+            }),
+            rlmDepth,
+            prefixCacheKey,
+            signal,
+          });
+          const repairedParsed = parseCodingResponse(repairRaw, false);
+          if (repairedParsed.ok && repairedParsed.value.kind === 'code') {
+            codeContent = repairedParsed.value.content;
+            fileRecord = await this.saveFactoryFile(
+              project.id,
+              targetFile.path,
+              targetFile.language,
+              codeContent,
+              'pending',
+              false,
+            );
+            astResult = await this.harness.indexFileAst(project.id, fileRecord);
+            hasSyntaxError = astResult.syntaxErrorFiles.includes(targetFile.path);
+          }
+        }
+
+        fileRecord = await this.saveFactoryFile(
+          project.id,
+          targetFile.path,
+          targetFile.language,
+          codeContent,
+          hasSyntaxError ? 'syntax_error' : 'valid',
+          false,
+        );
+
+        this.emitEvent(
+          'file_written',
+          project.id,
+          'coding',
+          'engineer',
+          linkedTask
+            ? `[${linkedTask.displayKey}] Wrote ${targetFile.path} (${fileRecord.astStatus})`
+            : `Wrote ${targetFile.path} (${fileRecord.astStatus})`,
+          targetFile.path,
+          { index: i, total: targetFiles.length, astStatus: fileRecord.astStatus },
+        );
+
+        if (!enablePrefixCache) {
+          await this.llm.flushConversation(signal);
+        }
+      }
+
+      // Step 3: Mandatory Developer Self-Check Gate (AST + tsc --noEmit + task tests + verifyAppRuntime)
+      const taskTestPaths = pairedTestFile ? [pairedTestFile.path] : [];
+      const selfCheck = await this.runDeveloperSelfCheckLoop({
+        project,
+        blueprint,
+        targetFile,
+        linkedTask,
+        taskTestPaths,
+        developerNote: state.lastDeveloperNote,
+        initialAttempts: state.devFixAttempts ?? 0,
+        rlmEnabled,
+        signal,
+      });
+      if (selfCheck.lessons.length > 0) {
+        pendingLessons.push(...selfCheck.lessons);
+      }
+
+      if (!selfCheck.passed) {
+        const pausedReason = selfCheck.pauseReason ?? `Dev self-check failed for ${targetFile.path}.`;
+        const report = await this.persistQaReport(
+          project.id,
+          {
+            tier: selfCheck.lastResult?.tier ?? 'webcontainer',
+            status: selfCheck.lastResult?.status ?? 'failed',
+            verified: false,
+            exitCode: selfCheck.lastResult?.exitCode ?? 1,
+            attempts: selfCheck.attempts,
+            stdout: selfCheck.lastResult?.stdout ?? '',
+            stderr: selfCheck.lastResult?.stderr ?? pausedReason,
+            digest: selfCheck.lastResult?.digest,
+            runtimeCheck: selfCheck.lastResult?.runtimeCheck,
+            haltedReason: pausedReason,
+            updatedAt: Date.now(),
+          },
+          project.title,
+          state.requirementFolder,
+        );
+        this.qaReport.set(report);
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'blocked',
+            'engineer',
+            pausedReason.slice(0, 240),
+            selfCheck.attempts,
+          );
+        }
+        state = {
+          ...state,
+          activeTaskIndex: i,
+          activeTaskId: linkedTask?.id,
+          nextFileIndex: i,
+          pausedStage: 'dev_self_check',
+          devFixAttempts: selfCheck.attempts,
+          pendingDeveloperFix: false,
+          lastFailureSummary: pausedReason,
+          lastFailurePointers: selfCheck.lastResult?.digest?.file_pointers ?? [],
+          lastQaDigest: selfCheck.lastResult?.digest,
+          lastQaStderr: selfCheck.lastResult?.stderr,
+          qaReport: report,
+          pauseReason: pausedReason,
+        };
+        this.emitEvent('guardrail_pause', project.id, 'coding', 'engineer', pausedReason, targetFile.path);
+        return { state, paused: true, pausedStage: 'dev_self_check', pauseReason: pausedReason };
+      }
+
+      // Developer self-check PASSED -> NOW mark task Ready for QA (`in_review`)
+      if (linkedTask) {
+        await this.moveTaskStatus(
+          project.id,
+          linkedTask.id,
+          'in_review',
+          'engineer',
+          selfCheck.status === 'ast_only'
+            ? `AST valid · Ready for QA`
+            : `Dev self-check passed (AST + tsc + app runtime) — Ready for QA`,
+        );
+      }
+
+      // Step 4: Per-Task QA Verification (full project verification + runtime check)
+      let qaPassed = false;
+      let lastQaResult: FactoryVerificationResult | undefined;
+      for (let qaAttempt = state.qaAttempts; qaAttempt <= FACTORY_MAX_QA_RETRIES; qaAttempt++) {
+        if (signal.aborted) {
+          throw new DOMException('Aborted during per-task QA verification.', 'AbortError');
+        }
+        this.setPhaseAndRole('verification', 'qa_engineer', project.id);
+        this.emitEvent(
+          'verification_started',
+          project.id,
+          'verification',
+          'qa_engineer',
+          linkedTask
+            ? `[${linkedTask.displayKey}] QA verifying full app & tests (cycle ${qaAttempt + 1})...`
+            : `QA verifying ${targetFile.path} (cycle ${qaAttempt + 1})...`,
+          targetFile.path,
+        );
+
+        const allFiles = await this.persistence.listFiles(project.id);
+        const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+        let extraVerifyChecks: readonly string[] = [];
+        try {
+          const capRes = await this.harness.hydrateCapabilities({
+            query: `nextjs verify ${blueprint.verificationCommand}`,
+            context: {
+              phase: 'verification',
+              role: 'qa_engineer',
+              language: 'typescript',
+              compute_mode: 'webcontainer',
+              flags: [],
+            },
+            tokenBudget: 1200,
+          });
+          extraVerifyChecks = extractVerifyChecksFromCapabilities(capRes.nodes);
+        } catch {
+          extraVerifyChecks = [];
+        }
+
+        const verifyRes = await this.computeRouter.verifyProject({
+          projectId: project.id,
+          files: appFiles,
+          command: blueprint.verificationCommand,
+          computeMode: project.computeMode,
+          extraVerifyChecks,
+          signal,
+          onChunk: (chunk) => this.appendConsoleChunk(chunk),
+        });
+        lastQaResult = verifyRes;
+
+        this.emitEvent(
+          'verification_finished',
+          project.id,
+          'verification',
+          'qa_engineer',
+          `Verification ${verifyRes.status} (tier=${verifyRes.tier}, exitCode=${verifyRes.exitCode ?? 'n/a'})`,
+          targetFile.path,
+          { tier: verifyRes.tier, status: verifyRes.status, exitCode: verifyRes.exitCode },
+        );
+
+        if (verifyRes.verified || verifyRes.status === 'ast_only') {
+          if (verifyRes.verified) {
+            for (const file of appFiles) {
+              await this.saveFactoryFile(
+                project.id,
+                file.path,
+                file.language,
+                file.content,
+                'valid',
+                true,
+              );
+            }
+          }
+          for (const lesson of pendingLessons) {
+            await this.saveEpisodicNote(project.id, 'bug_lesson', lesson, 8.5);
+          }
+          pendingLessons.length = 0;
+
+          const report = await this.persistQaReport(
+            project.id,
+            {
+              tier: verifyRes.tier,
+              status: verifyRes.status,
+              verified: verifyRes.verified,
+              exitCode: verifyRes.exitCode,
+              attempts: qaAttempt + 1,
+              stdout: verifyRes.stdout,
+              stderr: verifyRes.stderr,
+              digest: verifyRes.digest,
+              runtimeCheck: verifyRes.runtimeCheck,
+              fallbackReason: verifyRes.fallbackReason,
+              updatedAt: Date.now(),
+            },
+            project.title,
+            state.requirementFolder,
+          );
+          this.qaReport.set(report);
+          if (linkedTask) {
+            await this.moveTaskStatus(
+              project.id,
+              linkedTask.id,
+              'done',
+              'qa_engineer',
+              verifyRes.verified ? 'QA Passed (full suite + runtime)' : 'AST verified',
+              qaAttempt + 1,
+            );
+          }
+          state = {
+            ...state,
+            activeTaskIndex: i + 1,
+            activeTaskId: undefined,
+            nextFileIndex: i + 1,
+            devFixAttempts: 0,
+            qaAttempts: 0,
+            pendingDeveloperFix: false,
+            pausedStage: undefined,
+            lastFailureSummary: undefined,
+            lastFailurePointers: undefined,
+            lastDeveloperNote: undefined,
+            lastQaDigest: undefined,
+            lastQaStderr: undefined,
+            qaReport: report,
+            pauseReason: undefined,
+          };
+          await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+          qaPassed = true;
+          break;
+        }
+
+        // QA failed — check retry cap
+        if (qaAttempt >= FACTORY_MAX_QA_RETRIES) {
+          const haltedReason = linkedTask
+            ? `[${linkedTask.displayKey}] QA failed after ${FACTORY_MAX_QA_RETRIES} QA → Developer fix cycles.`
+            : `QA failed after ${FACTORY_MAX_QA_RETRIES} QA → Developer fix cycles.`;
+          const report = await this.persistQaReport(
+            project.id,
+            {
+              tier: verifyRes.tier,
+              status: verifyRes.status,
+              verified: false,
+              exitCode: verifyRes.exitCode,
+              attempts: qaAttempt,
+              stdout: verifyRes.stdout,
+              stderr: verifyRes.stderr,
+              digest: verifyRes.digest,
+              runtimeCheck: verifyRes.runtimeCheck,
+              haltedReason,
+              updatedAt: Date.now(),
+            },
+            project.title,
+            state.requirementFolder,
+          );
+          this.qaReport.set(report);
+          if (linkedTask) {
+            await this.moveTaskStatus(
+              project.id,
+              linkedTask.id,
+              'blocked',
+              'qa_engineer',
+              haltedReason,
+              qaAttempt,
+            );
+          }
+          state = {
+            ...state,
+            activeTaskIndex: i,
+            activeTaskId: linkedTask?.id,
+            nextFileIndex: i,
+            pausedStage: 'qa_verification',
+            qaAttempts: qaAttempt,
+            pendingDeveloperFix: false,
+            lastFailureSummary: haltedReason,
+            lastFailurePointers: verifyRes.digest?.file_pointers ?? [],
+            lastQaDigest: verifyRes.digest,
+            lastQaStderr: verifyRes.stderr,
+            qaReport: report,
+            pauseReason: haltedReason,
+          };
+          this.emitEvent('guardrail_pause', project.id, 'verification', 'qa_engineer', haltedReason, targetFile.path);
+          return { state, paused: true, pausedStage: 'qa_verification', pauseReason: haltedReason };
+        }
+
+        // QA hands failing task back to Developer to fix + re-run Dev self-check before QA re-runs
+        const pointerTarget = extractFilePointerCandidate(
+          verifyRes.digest?.file_pointers ?? [],
+          appFiles,
+        );
+        const syntaxTarget =
+          verifyRes.syntaxErrorFiles.length > 0
+            ? (appFiles.find((f) => f.path === verifyRes.syntaxErrorFiles[0]) ?? null)
+            : null;
+        const runtimeTarget =
+          verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok && verifyRes.runtimeCheck.entryPath
+            ? (appFiles.find((f) => f.path === verifyRes.runtimeCheck!.entryPath) ?? null)
+            : null;
+        const fixTarget =
+          pointerTarget ??
+          syntaxTarget ??
+          runtimeTarget ??
+          appFiles.find((f) => f.path === targetFile.path) ??
+          appFiles[appFiles.length - 1];
+
+        const qaErrorSummary = [
+          verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
+            ? `Runtime/Console errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
+            : '',
+          verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
+        ]
+          .filter((s) => s.trim().length > 0)
+          .join('\n')
+          .slice(0, 500);
+
+        const qaComment = `QA Failed (cycle ${qaAttempt + 1}/${FACTORY_MAX_QA_RETRIES}) on ${fixTarget?.path ?? targetFile.path}: ${qaErrorSummary || 'Verification failed — inspect and fix root cause.'}`;
+
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'in_progress',
+            'engineer',
+            qaComment.slice(0, 240),
+            qaAttempt + 1,
+          );
+        }
+        this.emitEvent('task_updated', project.id, 'verification', 'qa_engineer', qaComment.slice(0, 200), targetFile.path);
+        this.activeRole.set('engineer');
+
+        if (fixTarget) {
+          const fixRes = await this.runDeveloperFixTurn({
+            project,
+            blueprint,
+            targetFile: fixTarget,
+            allFiles: appFiles,
+            failureComment: qaComment,
+            digest: verifyRes.digest,
+            fallbackStderr: verifyRes.stderr || verifyRes.error || '',
+            developerNote: state.lastDeveloperNote,
+            maxAttempts: FACTORY_MAX_QA_RETRIES,
+            attempt: qaAttempt + 1,
+            rlmEnabled,
+            signal,
+          });
+          if (fixRes.lesson) pendingLessons.push(fixRes.lesson);
+        }
+
+        // Re-run Developer self-check before handing back to QA
+        const postFixSelfCheck = await this.runDeveloperSelfCheckLoop({
+          project,
+          blueprint,
+          targetFile,
+          linkedTask,
+          taskTestPaths,
+          developerNote: state.lastDeveloperNote,
+          initialAttempts: 0,
+          rlmEnabled,
+          signal,
+        });
+        if (postFixSelfCheck.lessons.length > 0) {
+          pendingLessons.push(...postFixSelfCheck.lessons);
+        }
+        if (!postFixSelfCheck.passed) {
+          const haltedReason =
+            postFixSelfCheck.pauseReason ?? `Dev self-check failed after QA fix for ${targetFile.path}.`;
+          if (linkedTask) {
+            await this.moveTaskStatus(
+              project.id,
+              linkedTask.id,
+              'blocked',
+              'engineer',
+              haltedReason.slice(0, 240),
+              postFixSelfCheck.attempts,
+            );
+          }
+          state = {
+            ...state,
+            activeTaskIndex: i,
+            activeTaskId: linkedTask?.id,
+            nextFileIndex: i,
+            pausedStage: 'dev_self_check',
+            devFixAttempts: postFixSelfCheck.attempts,
+            qaAttempts: qaAttempt + 1,
+            pendingDeveloperFix: false,
+            lastFailureSummary: haltedReason,
+            lastFailurePointers: postFixSelfCheck.lastResult?.digest?.file_pointers ?? [],
+            lastQaDigest: postFixSelfCheck.lastResult?.digest,
+            lastQaStderr: postFixSelfCheck.lastResult?.stderr,
+            pauseReason: haltedReason,
+          };
+          this.emitEvent('guardrail_pause', project.id, 'coding', 'engineer', haltedReason, targetFile.path);
+          return { state, paused: true, pausedStage: 'dev_self_check', pauseReason: haltedReason };
+        }
+
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'in_review',
+            'engineer',
+            `Fix verified by Dev self-check — resubmitted to QA`,
+            qaAttempt + 1,
+          );
+        }
+
+        state = {
+          ...state,
+          activeTaskIndex: i,
+          nextFileIndex: i,
+          qaAttempts: qaAttempt + 1,
+          lastFailureSummary: qaComment,
+          lastFailurePointers: verifyRes.digest?.file_pointers ?? [],
+          lastQaDigest: verifyRes.digest,
+          lastQaStderr: verifyRes.stderr,
+        };
+        await this.saveCheckpoint(project.id, 'verification', targetFile.path, state);
+        await this.llm.flushConversation(signal);
+      }
+
+      if (!qaPassed && lastQaResult) {
+        return {
+          state,
+          paused: true,
+          pausedStage: 'qa_verification',
+          pauseReason: state.pauseReason ?? 'QA verification did not pass.',
+        };
+      }
+    }
+
+    // Mark any leftover verification/in_review tasks done once all target tasks passed
+    for (const t of this.tasks()) {
+      if (t.status === 'in_review' || t.phase === 'verification') {
+        await this.moveTaskStatus(
+          project.id,
+          t.id,
+          'done',
+          'qa_engineer',
+          'All tasks verified in Browser WebContainer',
+        );
+      }
+    }
+
+    this.currentFilePath.set(null);
+    this.activeTask.set(null);
+    return { state, paused: false };
+  }
+
+  private async authorPerTaskTddSpec(params: {
+    readonly project: FactoryProject;
+    readonly prd?: FactoryPrdArtifact;
+    readonly blueprint: FactoryBlueprintDag;
+    readonly sourceNode: FactoryBlueprintFileNode;
+    readonly testPath: string;
+    readonly linkedTask: FactoryTaskRecord | null;
+    readonly signal: AbortSignal;
+  }): Promise<FactoryFileRecord | undefined> {
+    const { project, prd, blueprint, sourceNode, testPath, signal } = params;
+    this.setPhaseAndRole('tdd_specs', 'qa_engineer', project.id);
+    this.currentFilePath.set(testPath);
+    const testLang = inferLanguageFromPath(testPath);
+    const [capText, episodicNotes] = await Promise.all([
+      this.hydrateCapabilityText({
+        query: `tdd vitest rtl test spec ${sourceNode.path} ${sourceNode.purpose}`,
+        phase: 'tdd_specs',
+        role: 'qa_engineer',
+        language: testLang,
+        computeMode: project.computeMode,
+      }),
+      this.fetchTopEpisodicNotes(project.id, `${sourceNode.path} ${sourceNode.purpose}`, 3),
+    ]);
+    const items = buildTddSpecPackItems({
+      project,
+      prd,
+      blueprint,
+      targetSourceFile: sourceNode,
+      targetTestPath: testPath,
+      capabilitiesText: capText,
+      episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+    });
+    const raw = await this.runPackedTurn({
+      project,
+      phase: 'tdd_specs',
+      role: 'qa_engineer',
+      items,
+      rlmDepth: 0,
+      signal,
+    });
+    const parsed = parseCodingResponse(raw, false, false);
+    if (!parsed.ok || parsed.value.kind !== 'code') {
+      return undefined;
+    }
+    let testRecord = await this.saveFactoryFile(
+      project.id,
+      testPath,
+      testLang,
+      parsed.value.content,
+      'pending',
+      false,
+    );
+    const astRes = await this.harness.indexFileAst(project.id, testRecord);
+    const hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+    testRecord = await this.saveFactoryFile(
+      project.id,
+      testPath,
+      testLang,
+      parsed.value.content,
+      hasSyntaxError ? 'syntax_error' : 'valid',
+      false,
+    );
+    this.emitEvent(
+      'file_written',
+      project.id,
+      'tdd_specs',
+      'qa_engineer',
+      `QA authored per-task TDD spec ${testPath} (${testRecord.astStatus})`,
+      testPath,
+      { astStatus: testRecord.astStatus },
+    );
+    return testRecord;
+  }
+
+  private async runDeveloperSelfCheckLoop(params: {
+    readonly project: FactoryProject;
+    readonly blueprint: FactoryBlueprintDag;
+    readonly targetFile: FactoryBlueprintFileNode;
+    readonly linkedTask: FactoryTaskRecord | null;
+    readonly taskTestPaths: readonly string[];
+    readonly developerNote?: string;
+    readonly initialAttempts: number;
+    readonly rlmEnabled: boolean;
+    readonly signal: AbortSignal;
+  }): Promise<{
+    readonly passed: boolean;
+    readonly status?: FactoryVerificationResult['status'];
+    readonly attempts: number;
+    readonly pauseReason?: string;
+    readonly lastResult?: FactoryVerificationResult;
+    readonly lessons: readonly string[];
+  }> {
+    const { project, blueprint, targetFile, linkedTask, taskTestPaths, developerNote, rlmEnabled, signal } =
+      params;
+    const lessons: string[] = [];
+    let lastResult: FactoryVerificationResult | undefined;
+
+    for (let attempt = params.initialAttempts; attempt <= FACTORY_MAX_DEV_SELF_FIX_RETRIES; attempt++) {
+      if (signal.aborted) {
+        throw new DOMException('Aborted during Developer self-check.', 'AbortError');
+      }
+      this.setPhaseAndRole('coding', 'engineer', project.id);
+      const allFiles = await this.persistence.listFiles(project.id);
+      const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+
+      const verifyRes =
+        typeof this.computeRouter.verifyDeveloperSmokeCheck === 'function'
+          ? await this.computeRouter.verifyDeveloperSmokeCheck({
+              projectId: project.id,
+              files: appFiles,
+              command: blueprint.verificationCommand,
+              taskTestPaths,
+              computeMode: project.computeMode,
+              signal,
+              onChunk: (chunk) => this.appendConsoleChunk(chunk),
+            })
+          : await this.computeRouter.verifyProject({
+              projectId: project.id,
+              files: appFiles,
+              command: blueprint.verificationCommand,
+              computeMode: project.computeMode,
+              signal,
+              onChunk: (chunk) => this.appendConsoleChunk(chunk),
+            });
+      lastResult = verifyRes;
+
+      if (verifyRes.verified || verifyRes.status === 'ast_only') {
+        return { passed: true, status: verifyRes.status, attempts: attempt, lastResult: verifyRes, lessons };
+      }
+
+      if (attempt >= FACTORY_MAX_DEV_SELF_FIX_RETRIES) {
+        const errorPreview = [
+          verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
+            ? `Runtime errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
+            : '',
+          verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
+        ]
+          .filter((s) => s.trim().length > 0)
+          .join(' — ')
+          .slice(0, 260);
+        const pauseReason = linkedTask
+          ? `[${linkedTask.displayKey}] Dev self-check failed after ${FACTORY_MAX_DEV_SELF_FIX_RETRIES} retries: ${errorPreview || 'App failed to build or render.'}`
+          : `Dev self-check failed on ${targetFile.path} after ${FACTORY_MAX_DEV_SELF_FIX_RETRIES} retries: ${errorPreview || 'App failed to build or render.'}`;
+        return { passed: false, status: verifyRes.status, attempts: attempt, pauseReason, lastResult: verifyRes, lessons };
+      }
+
+      const pointerTarget = extractFilePointerCandidate(
+        verifyRes.digest?.file_pointers ?? [],
+        appFiles,
+      );
+      const syntaxTarget =
+        verifyRes.syntaxErrorFiles.length > 0
+          ? (appFiles.find((f) => f.path === verifyRes.syntaxErrorFiles[0]) ?? null)
+          : null;
+      const runtimeTarget =
+        verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok && verifyRes.runtimeCheck.entryPath
+          ? (appFiles.find((f) => f.path === verifyRes.runtimeCheck!.entryPath) ?? null)
+          : null;
+      const fixTarget =
+        pointerTarget ??
+        syntaxTarget ??
+        runtimeTarget ??
+        appFiles.find((f) => f.path === targetFile.path) ??
+        appFiles[appFiles.length - 1];
+
+      const summary = [
+        verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
+          ? `Runtime/Console errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
+          : '',
+        verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
+      ]
+        .filter((s) => s.trim().length > 0)
+        .join('\n')
+        .slice(0, 500);
+
+      const selfCheckComment = `Dev self-check failed (${attempt + 1}/${FACTORY_MAX_DEV_SELF_FIX_RETRIES}) on ${fixTarget?.path ?? targetFile.path}: ${summary}`;
+      this.emitEvent(
+        'guardrail_nudge',
+        project.id,
+        'coding',
+        'engineer',
+        selfCheckComment.slice(0, 200),
+        fixTarget?.path ?? targetFile.path,
+      );
+
+      if (fixTarget) {
+        const fixRes = await this.runDeveloperFixTurn({
+          project,
+          blueprint,
+          targetFile: fixTarget,
+          allFiles: appFiles,
+          failureComment: selfCheckComment,
+          digest: verifyRes.digest,
+          fallbackStderr: verifyRes.stderr || verifyRes.error || '',
+          developerNote,
+          stageLabel: 'Dev Self-Check',
+          maxAttempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES,
+          attempt: attempt + 1,
+          rlmEnabled,
+          signal,
+        });
+        if (fixRes.lesson) lessons.push(fixRes.lesson);
+      }
+      await this.llm.flushConversation(signal);
+    }
+
+    return { passed: false, attempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES, lastResult, lessons };
+  }
+
+  private async runDeveloperFixTurn(params: {
+    readonly project: FactoryProject;
+    readonly blueprint: FactoryBlueprintDag;
+    readonly targetFile: FactoryFileRecord;
+    readonly allFiles: readonly FactoryFileRecord[];
+    readonly failureComment: string;
+    readonly digest?: FactoryVerificationResult['digest'];
+    readonly fallbackStderr: string;
+    readonly developerNote?: string;
+    readonly stageLabel?: string;
+    readonly maxAttempts?: number;
+    readonly attempt: number;
+    readonly rlmEnabled: boolean;
+    readonly signal: AbortSignal;
+  }): Promise<{ readonly mutated: boolean; readonly lesson?: string }> {
+    const {
+      project,
+      blueprint,
+      targetFile,
+      allFiles,
+      failureComment,
+      digest,
+      fallbackStderr,
+      developerNote,
+      stageLabel,
+      maxAttempts,
+      attempt,
+      rlmEnabled,
+      signal,
+    } = params;
+
+    const [capText, episodicNotes] = await Promise.all([
+      this.hydrateCapabilityText({
+        query: `fix error ${targetFile.path} ${failureComment.slice(0, 200)}`,
+        phase: 'verification',
+        role: 'engineer',
+        language: targetFile.language,
+        computeMode: project.computeMode,
+      }),
+      this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${failureComment.slice(0, 120)}`, 3),
+    ]);
+
+    let rlmDepth = 0;
+    let rlmSliceText: string | undefined;
+    let nudgeMessage: string | undefined;
+
+    for (let step = 0; step < 2; step++) {
+      const fixItems = buildDeveloperQaFixPackItems({
+        blueprint,
+        targetFile,
+        qaComment: failureComment,
+        digest,
+        fallbackStderr,
+        capabilitiesText: capText,
+        episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+        allowRlm: rlmEnabled && rlmDepth === 0,
+        rlmSliceText,
+        nudgeMessage,
+        developerNote,
+        stageLabel,
+        maxAttempts,
+        attempt,
+      });
+
+      const fixRaw = await this.runPackedTurn({
+        project,
+        phase: stageLabel === 'Dev Self-Check' ? 'coding' : 'verification',
+        role: 'engineer',
+        items: fixItems,
+        rlmDepth,
+        signal,
+      });
+
+      const parsedAction = parseQaActionResponse(fixRaw);
+      if (!parsedAction.ok) {
+        nudgeMessage = `Previous fix response was invalid (${parsedAction.error}). Return valid JSON.`;
+        continue;
+      }
+
+      const action = parsedAction.value;
+      if (action.action === 'load_skill') {
+        const loaded = await this.harness
+          .loadAgentSkills('engineer', action.skillIds)
+          .catch(() => null);
+        if (loaded && loaded.loadedNodes.length > 0) {
+          rlmSliceText = [rlmSliceText, formatProgressiveCapabilitiesForPrompt([], loaded)]
+            .filter(Boolean)
+            .join('\n\n');
+        }
+        continue;
+      }
+
+      if (action.action === 'inspect_ast' && rlmDepth === 0) {
+        const rlmRes = await this.harness.executeRlmQuery({
+          current_depth: 0,
+          project_id: project.id,
+          query: action.query,
+        });
+        rlmDepth = Math.min(1, rlmRes.nextDepth);
+        rlmSliceText = rlmRes.allowed
+          ? rlmRes.content
+          : `(RLM query denied: ${rlmRes.reason ?? 'policy'})`;
+        continue;
+      }
+
+      if (action.action === 'patch_file') {
+        const fileToPatch = allFiles.find((f) => f.path === action.path) ?? targetFile;
+        const patchRes = this.fuzzyReplace.replace(
+          fileToPatch.content,
+          action.search,
+          action.replace,
+        );
+        if (patchRes.ok) {
+          const updated = await this.saveFactoryFile(
+            project.id,
+            fileToPatch.path,
+            fileToPatch.language,
+            patchRes.content,
+            'pending',
+            false,
+          );
+          const astRes = await this.harness.indexFileAst(project.id, updated);
+          const astOk = !astRes.syntaxErrorFiles.includes(updated.path);
+          await this.saveFactoryFile(
+            project.id,
+            updated.path,
+            updated.language,
+            updated.content,
+            astOk ? 'valid' : 'syntax_error',
+            false,
+          );
+          this.emitEvent(
+            'file_patched',
+            project.id,
+            stageLabel === 'Dev Self-Check' ? 'coding' : 'verification',
+            'engineer',
+            `Developer patched ${updated.path} via ${patchRes.stage}`,
+            updated.path,
+            { stage: patchRes.stage },
+          );
+          return { mutated: true, lesson: action.bugLesson };
+        }
+        nudgeMessage = `patch_file failed (${patchRes.reason}). Use write_file or provide a unique search block.`;
+        if (step === 0) continue;
+        return { mutated: false };
+      }
+
+      if (action.action === 'write_file') {
+        const existing = allFiles.find((f) => f.path === action.path);
+        const lang = action.language ?? existing?.language ?? inferLanguageFromPath(action.path);
+        const updated = await this.saveFactoryFile(
+          project.id,
+          action.path,
+          lang,
+          action.content,
+          'pending',
+          false,
+        );
+        const astRes = await this.harness.indexFileAst(project.id, updated);
+        const astOk = !astRes.syntaxErrorFiles.includes(updated.path);
+        await this.saveFactoryFile(
+          project.id,
+          updated.path,
+          updated.language,
+          updated.content,
+          astOk ? 'valid' : 'syntax_error',
+          false,
+        );
+        this.emitEvent(
+          'file_written',
+          project.id,
+          stageLabel === 'Dev Self-Check' ? 'coding' : 'verification',
+          'engineer',
+          `Developer rewrote ${updated.path} to resolve failure`,
+          updated.path,
+        );
+        return { mutated: true, lesson: action.bugLesson };
+      }
+    }
+
+    return { mutated: false };
+  }
+
+  // ============================================================================
+  // Phase 2.8 (Legacy): QA-in-the-Loop TDD Test Specification Authoring
   // ============================================================================
   private async runTddSpecsPhase(
     project: FactoryProject,
@@ -3030,7 +4273,17 @@ export class FactoryOrchestratorService {
       blueprint: raw.blueprint ?? latestDag,
       requirementFolder: raw.requirementFolder,
       nextFileIndex: typeof raw.nextFileIndex === 'number' ? raw.nextFileIndex : 0,
+      activeTaskIndex: typeof raw.activeTaskIndex === 'number' ? raw.activeTaskIndex : undefined,
+      activeTaskId: raw.activeTaskId,
+      pausedStage: raw.pausedStage,
+      devFixAttempts: typeof raw.devFixAttempts === 'number' ? raw.devFixAttempts : 0,
       qaAttempts: typeof raw.qaAttempts === 'number' ? raw.qaAttempts : 0,
+      pendingDeveloperFix: raw.pendingDeveloperFix === true,
+      lastFailureSummary: raw.lastFailureSummary,
+      lastFailurePointers: raw.lastFailurePointers,
+      lastDeveloperNote: raw.lastDeveloperNote,
+      lastQaDigest: raw.lastQaDigest,
+      lastQaStderr: raw.lastQaStderr,
       qaReport: raw.qaReport ?? latestQa,
       pauseReason: raw.pauseReason,
       lastError: raw.lastError,
@@ -3047,6 +4300,7 @@ export class FactoryOrchestratorService {
     this.prd.set(state.prd ?? null);
     this.blueprint.set(state.blueprint ?? null);
     this.qaReport.set(state.qaReport ?? null);
+    this.pausedStage.set(state.pausedStage ?? null);
     this.pauseReason.set(state.pauseReason ?? null);
     this.errorMessage.set(state.lastError ?? null);
   }

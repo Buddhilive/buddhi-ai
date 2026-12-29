@@ -65,7 +65,11 @@ export interface FactoryPlanRevisionRequest {
                   Phase 2.5 Plan Gate — Review Blueprint DAG
                 }
                 @case ('qa_stall') {
-                  QA Verification Paused — Review Required
+                  @if (pausedStage() === 'dev_self_check') {
+                    Dev Self-Check Paused — Review Required
+                  } @else {
+                    QA Verification Paused — Review Required
+                  }
                 }
                 @default {
                   Project Plan &amp; Blueprint DAG
@@ -78,7 +82,7 @@ export interface FactoryPlanRevisionRequest {
                   Reorder, add, or remove planned files and confirm the verification command before coding starts.
                 }
                 @case ('qa_stall') {
-                  {{ pauseReason() || 'QA found errors that need Developer fixes before delivery.' }}
+                  {{ pauseReason() || 'Verification found errors that need Developer fixes before delivery.' }}
                 }
                 @default {
                   Approved architecture plan and verification command for this Next.js project.
@@ -241,7 +245,19 @@ export interface FactoryPlanRevisionRequest {
             <p role="alert" class="text-xs text-destructive">{{ err }}</p>
           }
         } @else if (mode() === 'qa_stall') {
-          <!-- QA Stall Summary -->
+          <!-- Unified Task Stall Summary (Dev Self-Check or QA Verification) -->
+          @if (failingTaskLabel() || pausedStage()) {
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              @if (pausedStage(); as stage) {
+                <span lkBadge variant="secondary">
+                  {{ stage === 'dev_self_check' ? 'Dev Self-Check' : 'QA Verification' }}
+                </span>
+              }
+              @if (failingTaskLabel(); as label) {
+                <span lkBadge variant="outline" class="font-mono">{{ label }}</span>
+              }
+            </div>
+          }
           @if (qaReport(); as report) {
             <div class="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
               <div class="flex flex-wrap items-center gap-2">
@@ -363,7 +379,7 @@ export interface FactoryPlanRevisionRequest {
             </button>
           } @else {
             <span class="text-[11px] text-muted-foreground">
-              QA will hand this error report back to the Developer agent to fix and re-verify.
+              Clicking below resets retry limits and runs a Developer fix + self-check before QA re-runs.
             </span>
 
             <button
@@ -388,6 +404,8 @@ export class FactoryPlanGateComponent {
   readonly blueprint = input<FactoryBlueprintDag | null>(null);
   readonly qaReport = input<FactoryQaReportArtifact | null>(null);
   readonly pauseReason = input<string | null>(null);
+  readonly pausedStage = input<'dev_self_check' | 'qa_verification' | null>(null);
+  readonly failingTaskLabel = input<string | null>(null);
   readonly isBusy = input<boolean>(false);
 
   readonly approvePlan = output<FactoryBlueprintDag>();

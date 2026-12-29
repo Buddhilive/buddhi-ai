@@ -396,6 +396,8 @@ export interface FactoryQaReportArtifact {
   readonly updatedAt: number;
 }
 
+export type FactoryPauseStage = 'dev_self_check' | 'qa_verification';
+
 export interface FactoryOrchestratorCheckpointState {
   readonly prd?: FactoryPrdArtifact;
   readonly blueprint?: FactoryBlueprintDag;
@@ -403,7 +405,17 @@ export interface FactoryOrchestratorCheckpointState {
   readonly nextTestIndex?: number;
   readonly tddSpecsGenerated?: boolean;
   readonly nextFileIndex: number;
+  readonly activeTaskIndex?: number;
+  readonly activeTaskId?: string;
+  readonly pausedStage?: FactoryPauseStage;
+  readonly devFixAttempts?: number;
   readonly qaAttempts: number;
+  readonly pendingDeveloperFix?: boolean;
+  readonly lastFailureSummary?: string;
+  readonly lastFailurePointers?: readonly string[];
+  readonly lastDeveloperNote?: string;
+  readonly lastQaDigest?: FactoryLogDigestResult;
+  readonly lastQaStderr?: string;
   readonly qaReport?: FactoryQaReportArtifact;
   readonly pauseReason?: string;
   readonly lastError?: string;

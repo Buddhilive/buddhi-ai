@@ -274,6 +274,8 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [planGateMode]="planGateMode()"
               [planAttention]="showPlanGate()"
               [pauseReason]="effectivePauseReason()"
+              [pausedStage]="effectivePausedStage()"
+              [failingTaskLabel]="effectiveFailingTaskLabel()"
               [isBusy]="isActiveProjectRunning()"
               (tabChange)="activeTab.set($event)"
               (deleteFile)="deleteFile($event)"
@@ -428,6 +430,19 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     this.isThisActiveProject() ? this.orchestrator.pauseReason() : null,
   );
 
+  protected readonly effectivePausedStage = computed<'dev_self_check' | 'qa_verification' | null>(
+    () => (this.isThisActiveProject() ? this.orchestrator.pausedStage() : null),
+  );
+
+  protected readonly effectiveFailingTaskLabel = computed<string | null>(() => {
+    const active = this.isThisActiveProject() ? this.orchestrator.activeTask() : null;
+    if (active) {
+      return `${active.displayKey} · ${active.title}`;
+    }
+    const blocked = this.effectiveTasks().find((t) => t.status === 'blocked');
+    return blocked ? `${blocked.displayKey} · ${blocked.title}` : null;
+  });
+
   protected readonly effectiveTelemetry = computed<FactoryTurnTelemetry | null>(() => {
     if (this.isThisActiveProject() && this.orchestrator.lastTelemetry()) {
       return this.orchestrator.lastTelemetry();
@@ -452,10 +467,11 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected readonly showPlanGate = computed(() => {
     const status = this.effectiveStatus();
     if (status === 'waiting_plan') return true;
+    const phase = this.effectivePhase();
     if (
       status === 'paused' &&
-      this.effectivePhase() === 'verification' &&
-      Boolean(this.effectivePauseReason() || this.effectiveQaReport())
+      (phase === 'verification' || phase === 'coding') &&
+      Boolean(this.effectivePauseReason() || this.effectivePausedStage() || this.effectiveQaReport())
     ) {
       return true;
     }

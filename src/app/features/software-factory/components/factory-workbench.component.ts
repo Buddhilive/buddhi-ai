@@ -177,6 +177,8 @@ export type FactoryWorkbenchTab =
             [blueprint]="blueprint()"
             [qaReport]="qaReport()"
             [pauseReason]="pauseReason()"
+            [pausedStage]="pausedStage()"
+            [failingTaskLabel]="failingTaskLabel()"
             [isBusy]="isBusy()"
             (approvePlan)="approvePlan.emit($event)"
             (revisePlan)="revisePlan.emit($event)"
@@ -480,6 +482,8 @@ export class FactoryWorkbenchComponent {
   readonly planGateMode = input<'plan_gate' | 'qa_stall' | 'overview'>('overview');
   readonly planAttention = input<boolean>(false);
   readonly pauseReason = input<string | null>(null);
+  readonly pausedStage = input<'dev_self_check' | 'qa_verification' | null>(null);
+  readonly failingTaskLabel = input<string | null>(null);
   readonly isBusy = input<boolean>(false);
 
   readonly tabChange = output<FactoryWorkbenchTab>();
