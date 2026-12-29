@@ -181,6 +181,7 @@ export type FactoryWorkbenchTab =
             (approvePlan)="approvePlan.emit($event)"
             (revisePlan)="revisePlan.emit($event)"
             (resumeRequested)="resumeRequested.emit()"
+            (sendToDeveloperRequested)="sendToDeveloperRequested.emit($event)"
             (continueToDocsRequested)="continueToDocsRequested.emit()"
           />
         }
@@ -486,6 +487,7 @@ export class FactoryWorkbenchComponent {
   readonly approvePlan = output<FactoryBlueprintDag>();
   readonly revisePlan = output<FactoryPlanRevisionRequest>();
   readonly resumeRequested = output<void>();
+  readonly sendToDeveloperRequested = output<string>();
   readonly continueToDocsRequested = output<void>();
   readonly sendPmMessage = output<string>();
   readonly chatAgentChange = output<'business_analyst' | 'product_manager'>();

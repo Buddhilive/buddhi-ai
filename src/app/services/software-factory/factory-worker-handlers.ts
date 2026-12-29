@@ -1993,10 +1993,17 @@ function mapMessageRow(row: Record<string, unknown>): FactoryMessageRecord {
   const intent =
     row['intent'] == null ? undefined : (String(row['intent']) as FactoryMessageIntent);
   const rawChannel = row['channel'] == null ? '' : String(row['channel']);
-  const channel: FactoryChatChannel =
-    rawChannel === 'product_manager' || rawChannel === 'business_analyst'
+  const isPipelineMessage =
+    sender === 'qa_engineer' ||
+    sender === 'engineer' ||
+    sender === 'architect' ||
+    sender === 'system' ||
+    intent === 'task_breakdown';
+  const channel: FactoryChatChannel = isPipelineMessage
+    ? 'pipeline'
+    : rawChannel === 'product_manager' || rawChannel === 'business_analyst' || rawChannel === 'pipeline'
       ? rawChannel
-      : sender === 'product_manager' && intent !== 'task_breakdown'
+      : sender === 'product_manager'
         ? 'product_manager'
         : 'business_analyst';
   return {

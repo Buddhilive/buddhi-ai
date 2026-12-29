@@ -132,14 +132,18 @@ const ROLE_FILTERS: readonly (FactoryRole | 'all')[] = [
           No traces match the current filter.
         </div>
       } @else {
-        <!-- Stacked split layout optimized for the Workbench pane -->
-        <div class="grid min-h-0 flex-1 grid-rows-[minmax(180px,44%)_1fr] divide-y divide-border">
+        <!-- Stacked split layout: trace tree fills space, inspector sizes to content (up to 50%) -->
+        <div class="flex min-h-0 flex-1 flex-col divide-y divide-border">
           <app-factory-trace-tree
+            class="min-h-0 flex-1"
             [traces]="filteredTraces()"
             [selectedId]="selectedId()"
             (selectNode)="onSelect($event)"
           />
-          <app-factory-trace-inspector [selection]="effectiveSelection()" />
+          <app-factory-trace-inspector
+            class="max-h-[50%] shrink-0"
+            [selection]="effectiveSelection()"
+          />
         </div>
       }
     }

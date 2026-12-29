@@ -287,11 +287,6 @@ const PM_QUICK_PROMPTS = [
           <lk-icon [icon]="SparklesIcon" size="xs" />
         </span>
         <span class="truncate font-medium text-foreground">Factory Agent Chat</span>
-        @if (activeRole(); as role) {
-          <span lkBadge variant="secondary" class="h-5 px-1.5 text-[10px]">
-            {{ roleLabel(role) }}
-          </span>
-        }
       </div>
 
       <div class="flex shrink-0 items-center gap-1.5">
@@ -864,8 +859,8 @@ const PM_QUICK_PROMPTS = [
             }
           }
 
-          <!-- Live Agent Activity (lk-chain-of-thought + lk-shimmer) -->
-          @if (isResponding() || isBuildRunning()) {
+          <!-- Live Chat Agent Activity (only while BA/PM is responding to chat; pipeline progress lives on 2D canvas & Trace) -->
+          @if (isResponding()) {
             <lk-message align="start" [attr.aria-busy]="true">
               <lk-message-content class="w-full gap-2">
                 <lk-chain-of-thought [open]="true">
@@ -1005,7 +1000,7 @@ const PM_QUICK_PROMPTS = [
 })
 export class FactoryPmChatComponent {
   readonly messages = input<readonly FactoryMessageRecord[]>([]);
-  readonly activeAgent = input<'business_analyst' | 'product_manager'>('business_analyst');
+  readonly activeAgent = input<'business_analyst' | 'product_manager' | 'all'>('business_analyst');
   readonly isResponding = input<boolean>(false);
   readonly activeToolStatus = input<string | null>(null);
   readonly isBuildRunning = input<boolean>(false);
@@ -1054,6 +1049,9 @@ export class FactoryPmChatComponent {
   );
   protected readonly visibleMessages = computed(() => {
     const channel = this.activeAgent();
+    if (channel === 'all') {
+      return this.messages();
+    }
     return this.messages().filter((m) => resolveFactoryMessageChannel(m) === channel);
   });
   protected readonly baMessageCount = computed(

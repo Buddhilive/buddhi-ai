@@ -276,6 +276,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               (approvePlan)="onApprovePlan($event)"
               (revisePlan)="onRevisePlan($event)"
               (resumeRequested)="resumeBuild()"
+              (sendToDeveloperRequested)="onSendQaToDeveloper($event)"
               (continueToDocsRequested)="onContinueToDocs()"
               (sendPmMessage)="onSendPmMessage($event)"
               (chatAgentChange)="activeChatAgent.set($event)"
@@ -682,6 +683,19 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
       await this.refreshProjectData(proj.id);
     } catch (err) {
       this.toast.error(err instanceof Error ? err.message : 'Failed to execute pending tasks.');
+    }
+  }
+
+  protected async onSendQaToDeveloper(developerNote: string): Promise<void> {
+    const proj = this.project();
+    if (!proj) return;
+    try {
+      await this.orchestrator.sendQaFailureToDeveloper(proj.id, developerNote);
+      await this.refreshProjectData(proj.id);
+    } catch (err) {
+      this.toast.error(
+        err instanceof Error ? err.message : 'Failed to send QA errors to Developer.',
+      );
     }
   }
 

@@ -48,10 +48,23 @@ import type {
 } from './factory.types';
 
 export function resolveFactoryMessageChannel(msg: FactoryMessageRecord): FactoryChatChannel {
-  if (msg.channel === 'product_manager' || msg.channel === 'business_analyst') {
+  if (
+    msg.sender === 'qa_engineer' ||
+    msg.sender === 'engineer' ||
+    msg.sender === 'architect' ||
+    msg.sender === 'system' ||
+    msg.intent === 'task_breakdown'
+  ) {
+    return 'pipeline';
+  }
+  if (
+    msg.channel === 'product_manager' ||
+    msg.channel === 'business_analyst' ||
+    msg.channel === 'pipeline'
+  ) {
     return msg.channel;
   }
-  if (msg.sender === 'product_manager' && msg.intent !== 'task_breakdown') {
+  if (msg.sender === 'product_manager') {
     return 'product_manager';
   }
   return 'business_analyst';

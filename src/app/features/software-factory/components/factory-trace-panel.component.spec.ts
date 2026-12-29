@@ -129,10 +129,19 @@ describe('Software Factory Redesigned Chat UI & Trace Panel', () => {
     fixture.detectChanges();
 
     const host = fixture.nativeElement as HTMLElement;
+    // Default BA channel shows BA elements only and excludes QA / pipeline clutter
     expect(host.querySelector('lk-tool')).toBeTruthy();
     expect(host.querySelector('lk-sources')).toBeTruthy();
     expect(host.querySelector('lk-plan')).toBeTruthy();
     expect(host.querySelector('lk-confirmation')).toBeTruthy();
+    expect(host.querySelector('lk-test-results')).toBeNull();
+    expect(host.querySelector('lk-subagent')).toBeNull();
+    expect(host.querySelector('lk-task')).toBeNull();
+    expect(host.querySelector('lk-checkpoint')).toBeNull();
+
+    // Switching to 'all' renders every specialized element
+    fixture.componentRef.setInput('activeAgent', 'all');
+    fixture.detectChanges();
     expect(host.querySelector('lk-subagent')).toBeTruthy();
     expect(host.querySelector('lk-task')).toBeTruthy();
     expect(host.querySelector('lk-task-item-file')).toBeTruthy();

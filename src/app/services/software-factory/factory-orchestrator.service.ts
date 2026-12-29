@@ -642,6 +642,50 @@ export class FactoryOrchestratorService {
   }
 
   /**
+   * Directs a paused QA failure back to the Developer (`engineer`) agent:
+   * reopens any blocked/in-review tasks for the engineer, optionally records developer
+   * fix guidance, and resumes the verification -> Developer fix cycle.
+   */
+  async sendQaFailureToDeveloper(
+    projectId: string,
+    developerNote?: string,
+    options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    const trimmedNote = developerNote?.trim() ?? '';
+    if (trimmedNote) {
+      await this.harness
+        .upsertEpisodicNote({
+          projectId,
+          kind: 'customer_instruction',
+          summary: `Developer QA fix guidance: ${trimmedNote}`,
+          importance: 9.5,
+        })
+        .catch(() => undefined);
+    }
+
+    const tasks = await this.persistence.listTasks(projectId);
+    const note = trimmedNote
+      ? `QA failure sent to Developer: ${trimmedNote.slice(0, 180)}`
+      : 'QA failure directed to Developer for root-cause fix.';
+    for (const task of tasks) {
+      if (task.status === 'blocked' || task.status === 'in_review') {
+        await this.moveTaskStatus(projectId, task.id, 'in_progress', 'engineer', note, 0);
+      }
+    }
+
+    this.activeRole.set('engineer');
+    this.emitEvent(
+      'role_changed',
+      projectId,
+      'verification',
+      'engineer',
+      note,
+    );
+
+    return this.resumeProject(projectId, options);
+  }
+
+  /**
    * Proceeds directly to Phase 5 (Documentation) after a Phase 4 QA pause so the user
    * can still package and export the project.
    */
@@ -2596,7 +2640,7 @@ export class FactoryOrchestratorService {
       const msg: FactoryMessageRecord = {
         id: makeId(`msg-${params.sender}`),
         projectId: params.projectId,
-        channel: 'business_analyst',
+        channel: params.sender === 'business_analyst' ? 'business_analyst' : 'pipeline',
         sender: params.sender,
         intent: params.intent,
         content: params.content,

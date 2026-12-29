@@ -39,7 +39,7 @@ export type FactoryArtifactKind =
   | 'chat_compaction_ba'
   | 'chat_compaction_pm';
 
-export type FactoryChatChannel = 'business_analyst' | 'product_manager';
+export type FactoryChatChannel = 'business_analyst' | 'product_manager' | 'pipeline';
 
 export interface FactoryChatCompactionArtifact {
   readonly channel: FactoryChatChannel;

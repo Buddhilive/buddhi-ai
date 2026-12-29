@@ -78,7 +78,7 @@ export interface FactoryPlanRevisionRequest {
                   Reorder, add, or remove planned files and confirm the verification command before coding starts.
                 }
                 @case ('qa_stall') {
-                  {{ pauseReason() || 'Bounded QA retries reached without a passing check.' }}
+                  {{ pauseReason() || 'QA found errors that need Developer fixes before delivery.' }}
                 }
                 @default {
                   Approved architecture plan and verification command for this Next.js project.
@@ -256,6 +256,20 @@ export interface FactoryPlanRevisionRequest {
               }
             </div>
           }
+
+          <div class="space-y-1.5">
+            <label for="qa-dev-note" class="text-xs font-medium text-muted-foreground">
+              Optional Fix Guidance for Developer
+            </label>
+            <input
+              id="qa-dev-note"
+              type="text"
+              class="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+              placeholder="e.g. Fix missing component imports and add 'use client' to error.tsx"
+              [value]="developerFixNote()"
+              (input)="developerFixNote.set($any($event.target).value)"
+            />
+          </div>
         } @else {
           <!-- Overview Mode (read-only approved plan summary) -->
           @if (blueprint(); as bp) {
@@ -348,18 +362,9 @@ export interface FactoryPlanRevisionRequest {
               <span>Approve &amp; Build</span>
             </button>
           } @else {
-            <button
-              lkButton
-              type="button"
-              variant="outline"
-              size="sm"
-              class="h-8 gap-1.5 text-xs"
-              [disabled]="isBusy()"
-              (click)="resumeRequested.emit()"
-            >
-              <lk-icon [icon]="RefreshIcon" size="xs" />
-              <span>Retry Verification</span>
-            </button>
+            <span class="text-[11px] text-muted-foreground">
+              QA will hand this error report back to the Developer agent to fix and re-verify.
+            </span>
 
             <button
               lkButton
@@ -367,10 +372,10 @@ export interface FactoryPlanRevisionRequest {
               size="sm"
               class="h-8 gap-1.5 text-xs"
               [disabled]="isBusy()"
-              (click)="continueToDocsRequested.emit()"
+              (click)="onSendToDeveloper()"
             >
-              <lk-icon [icon]="CheckIcon" size="xs" />
-              <span>Continue to Docs &amp; Export</span>
+              <lk-icon [icon]="RefreshIcon" size="xs" />
+              <span>Send to Developer to Fix</span>
             </button>
           }
         </div>
@@ -388,6 +393,7 @@ export class FactoryPlanGateComponent {
   readonly approvePlan = output<FactoryBlueprintDag>();
   readonly revisePlan = output<FactoryPlanRevisionRequest>();
   readonly resumeRequested = output<void>();
+  readonly sendToDeveloperRequested = output<string>();
   readonly continueToDocsRequested = output<void>();
 
   protected readonly AlertIcon = LucideAlertTriangle;
@@ -403,6 +409,7 @@ export class FactoryPlanGateComponent {
   protected readonly editableFiles = signal<EditableFileRow[]>([]);
   protected readonly verificationCommand = signal<string>('');
   protected readonly revisionFeedback = signal<string>('');
+  protected readonly developerFixNote = signal<string>('');
   protected readonly validationError = signal<string | null>(null);
 
   constructor() {
@@ -425,6 +432,12 @@ export class FactoryPlanGateComponent {
       this.verificationCommand.set(dag.verificationCommand);
       this.validationError.set(null);
     });
+  }
+
+  protected onSendToDeveloper(): void {
+    const note = this.developerFixNote().trim();
+    this.sendToDeveloperRequested.emit(note);
+    this.developerFixNote.set('');
   }
 
   protected addFileRow(): void {

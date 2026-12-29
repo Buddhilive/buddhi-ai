@@ -160,7 +160,7 @@ describe('Phase 5 Software Factory UI Components', () => {
       expect(emitted.verificationCommand).toBe('vitest run');
     });
 
-    it('renders QA stall mode and emits continueToDocsRequested', () => {
+    it('renders QA stall mode directing errors to Developer without Continue to Docs button', () => {
       TestBed.configureTestingModule({
         imports: [FactoryPlanGateComponent],
       });
@@ -169,15 +169,23 @@ describe('Phase 5 Software Factory UI Components', () => {
       fixture.componentRef.setInput('pauseReason', 'Max QA retries reached');
       fixture.detectChanges();
 
-      const continueSpy = vi.fn();
-      fixture.componentInstance.continueToDocsRequested.subscribe(continueSpy);
+      const sendToDevSpy = vi.fn();
+      fixture.componentInstance.sendToDeveloperRequested.subscribe(sendToDevSpy);
 
-      const continueBtn = Array.from(
+      const buttons = Array.from(
         fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
-      ).find((b) => b.textContent?.includes('Continue to Docs'));
-      expect(continueBtn).toBeTruthy();
-      continueBtn!.click();
-      expect(continueSpy).toHaveBeenCalledTimes(1);
+      );
+      expect(buttons.find((b) => b.textContent?.includes('Continue to Docs'))).toBeUndefined();
+
+      const input = fixture.nativeElement.querySelector('#qa-dev-note') as HTMLInputElement;
+      input.value = 'Fix missing Header import';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      const devBtn = buttons.find((b) => b.textContent?.includes('Send to Developer to Fix'));
+      expect(devBtn).toBeTruthy();
+      devBtn!.click();
+      expect(sendToDevSpy).toHaveBeenCalledWith('Fix missing Header import');
     });
   });
 

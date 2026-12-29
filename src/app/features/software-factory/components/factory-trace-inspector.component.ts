@@ -30,14 +30,19 @@ function formatJson(value: unknown): string {
   selector: 'app-factory-trace-inspector',
   imports: [LkIcon],
   host: {
-    class: 'flex min-h-0 flex-1 flex-col overflow-y-auto',
+    class: 'flex min-h-0 flex-col overflow-y-auto',
   },
   template: `
     @if (selection(); as sel) {
       @let item = sel.kind === 'span' ? sel.span : sel.trace;
       <div class="flex flex-col gap-3.5 p-3.5" data-testid="factory-trace-inspector-detail">
         <!-- Header -->
-        <div class="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+        <div
+          class="flex flex-wrap items-start justify-between gap-2"
+          [class.border-b]="hasDetailSections()"
+          [class.border-border]="hasDetailSections()"
+          [class.pb-3]="hasDetailSections()"
+        >
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
               <span
@@ -261,6 +266,19 @@ export class FactoryTraceInspectorComponent implements OnDestroy {
     const { packBudget: _omit, ...rest } = sel.span.metadata as Record<string, unknown>;
     if (Object.keys(rest).length === 0) return '';
     return formatJson(rest);
+  });
+
+  protected readonly hasDetailSections = computed(() => {
+    const sel = this.selection();
+    if (!sel) return false;
+    const item = sel.kind === 'span' ? sel.span : sel.trace;
+    return Boolean(
+      item.error ||
+        this.packBudget() ||
+        this.formattedInput() ||
+        this.formattedOutput() ||
+        this.formattedMetadata(),
+    );
   });
 
   protected phaseLabel(phase: keyof typeof FACTORY_PHASE_LABELS): string {
