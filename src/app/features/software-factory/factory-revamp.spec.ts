@@ -225,7 +225,8 @@ describe('Software Factory Revamp (PM Chat, Kanban, Side-Panel Plan Gate & Next.
       snapshotWorkspaceFiles: () =>
         starter.map((f) => ({ path: `/workspace/${f.path}`, content: f.content })),
       exists: (p: string) => p === '/workspace/package.json',
-      readFile: () => new TextEncoder().encode(starter[0].content),
+      readFile: () =>
+        new TextEncoder().encode(starter.find((f) => f.path === 'package.json')!.content),
     } as unknown as WebContainerWasmKernelLike;
 
     const tcRes = runBrowserTypecheck(fakeKernel);

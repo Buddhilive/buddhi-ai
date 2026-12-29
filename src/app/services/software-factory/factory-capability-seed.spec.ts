@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { estimateAgentCapabilityFootprint } from './factory-agent-profiles';
 import {
   BUILTIN_CAPABILITY_SEED_VERSION,
   FACTORY_AGENT_SEED_MAP,
@@ -9,6 +10,7 @@ import {
   resetAgentCapabilities,
   seedFactoryCapabilities,
 } from './factory-capability-seed';
+import { buildNextJsStarterFiles } from './factory-nextjs-starter';
 import { FACTORY_SCHEMA_SQL } from './factory-db.sql';
 import {
   formatProgressiveCapabilitiesForPrompt,
@@ -334,5 +336,83 @@ describe('Phase 2: Procedural Capability Graph Seeding & Hydration', () => {
     expect(check.rows.find((r) => r.id === 'skill:nextjs-rsc-vs-client')?.description).toBe(
       'USER_CUSTOM',
     );
+  });
+
+  it('seeds official Next.js 16 AI-agent skills, breaking-changes rule, 1-hop unlocks, cascade disables, and starter AGENTS.md', async () => {
+    expect(BUILTIN_CAPABILITY_SEED_VERSION).toBeGreaterThanOrEqual(4);
+    await seedFactoryCapabilities(db, wasm);
+
+    const engSnap = await handleFactoryListAgentCapabilities(db, 'engineer');
+    const engIds = engSnap.nodes.map((n) => n.id);
+    const expectedNewIds = [
+      'skill:nextjs-cache-components',
+      'skill:nextjs-bundle-optimization',
+      'skill:nextjs-devtools-runtime-debug',
+      'skill:nextjs-metadata-and-assets',
+      'skill:nextjs-upgrade-and-migration',
+      'rule:nextjs-16-breaking-changes',
+    ];
+    expect(engIds).toEqual(expect.arrayContaining(expectedNewIds));
+
+    // Progressive disclosure compresses full graph significantly vs full verbatim injection
+    const footprint = estimateAgentCapabilityFootprint(engSnap.nodes);
+    expect(footprint.compactIndexTokens).toBeLessThan(footprint.fullGraphTokens * 0.5);
+
+    // 1-hop progressive disclosure unlocks
+    const dataLoaded = await handleFactoryLoadAgentSkills(db, 'engineer', [
+      'skill:nextjs-data-fetching-and-caching',
+    ]);
+    expect(dataLoaded.unlockedChildren.map((c) => c.id)).toContain('skill:nextjs-cache-components');
+
+    const diagLoaded = await handleFactoryLoadAgentSkills(db, 'engineer', [
+      'skill:nextjs-troubleshooting-diagnostics',
+    ]);
+    expect(diagLoaded.unlockedChildren.map((c) => c.id)).toContain(
+      'skill:nextjs-devtools-runtime-debug',
+    );
+
+    const rscLoaded = await handleFactoryLoadAgentSkills(db, 'engineer', [
+      'skill:nextjs-rsc-vs-client',
+    ]);
+    expect(rscLoaded.unlockedChildren.map((c) => c.id)).toContain(
+      'skill:nextjs-bundle-optimization',
+    );
+
+    // Hydration surfaces newly seeded Next.js 16 skills for targeted queries
+    const cacheHydrated = await handleFactoryHydrateCapabilities(db, wasm, {
+      query: 'use cache cacheLife cacheTag suspense ppr',
+      context: {
+        phase: 'coding',
+        role: 'engineer',
+        language: 'tsx',
+        compute_mode: 'webcontainer',
+        flags: [],
+      },
+      tokenBudget: 800,
+      progressive: true,
+    });
+    expect(cacheHydrated.nodes.map((n) => n.id)).toContain('skill:nextjs-cache-components');
+    expect(cacheHydrated.totalTokens).toBeLessThanOrEqual(800);
+
+    // Disabling root skill cascades through Tier 1 -> Tier 2 children
+    await handleFactoryToggleAgentCapability(db, 'engineer', 'skill:nextjs-app-router', false);
+    const afterDisable = await handleFactoryListAgentCapabilities(db, 'engineer');
+    expect(
+      afterDisable.nodes.find((n) => n.id === 'skill:nextjs-cache-components')?.cascadedDisabled,
+    ).toBe(true);
+    expect(
+      afterDisable.nodes.find((n) => n.id === 'skill:nextjs-devtools-runtime-debug')
+        ?.cascadedDisabled,
+    ).toBe(true);
+    expect(
+      afterDisable.nodes.find((n) => n.id === 'skill:nextjs-bundle-optimization')?.cascadedDisabled,
+    ).toBe(true);
+
+    // Starter AGENTS.md carries the official Next.js managed rules block
+    const starter = buildNextJsStarterFiles('Demo Next App');
+    const agentsMd = starter.find((f) => f.path === 'AGENTS.md');
+    expect(agentsMd?.content).toContain('<!-- BEGIN:nextjs-agent-rules -->');
+    expect(agentsMd?.content).toContain('This is NOT the Next.js you know');
+    expect(agentsMd?.content).toContain('<!-- END:nextjs-agent-rules -->');
   });
 });

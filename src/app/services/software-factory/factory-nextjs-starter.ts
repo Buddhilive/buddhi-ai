@@ -25,6 +25,22 @@ export function buildNextJsStarterFiles(projectTitle: string): readonly NextJsSt
 
   return [
     {
+      path: 'AGENTS.md',
+      language: 'markdown',
+      content: `<!-- BEGIN:nextjs-agent-rules -->
+## This is NOT the Next.js you know
+
+This version (${FACTORY_NEXTJS_STACK_VERSION}) has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in \`node_modules/next/dist/docs/\` before writing any code. Heed deprecation notices.
+<!-- END:nextjs-agent-rules -->
+
+## BuddhiAI WebContainer Notes
+- Bundler: Next.js ${FACTORY_NEXTJS_STACK_VERSION} running in webpack mode with \`@next/swc-wasm-nodejs\`.
+- Images: Keep \`images: { unoptimized: true }\` in \`next.config.mjs\`.
+- Tests: Write deterministic synchronous Vitest + React Testing Library specs (\`npx vitest run\`).
+- In BuddhiAI Software Factory, call \`load_skill\` for any unfamiliar Next.js 16 capability before writing code.
+`,
+    },
+    {
       path: 'package.json',
       language: 'json',
       content: JSON.stringify(

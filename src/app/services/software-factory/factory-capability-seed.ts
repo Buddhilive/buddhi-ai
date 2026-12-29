@@ -17,7 +17,7 @@ import {
  *   (`playbook`, `starter_snippet`, `verify_check`)
  * - Scoped rules attached via APPLIES_TO / REQUIRES / DEPENDS_ON
  */
-export const BUILTIN_CAPABILITY_SEED_VERSION = 3;
+export const BUILTIN_CAPABILITY_SEED_VERSION = 4;
 
 export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNode[] = [
   // ---- Core Tools (4) ----
@@ -222,8 +222,9 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
         '1. Place routes under src/app/ with layout.tsx, page.tsx, loading.tsx, error.tsx, and not-found.tsx.',
         '2. Every page.tsx and layout.tsx MUST have a default export (NEXT_APP_01).',
         '3. Export static metadata or generateMetadata() from Server Components only (never in "use client" files — NEXT_RSC_03).',
-        '4. In Next.js 16, params, searchParams, cookies(), and headers() are async Promises — always await them.',
+        '4. In Next.js 16, params, searchParams, cookies(), headers(), and draftMode() are async Promises — always await them.',
         '5. Wrap client components calling useSearchParams() in a <Suspense> boundary.',
+        '6. Use global-error.tsx (with "use client", <html>, and <body>) for root-level error recovery.',
       ].join('\n'),
       starter_snippet: `import type { Metadata } from 'next';
 
@@ -318,8 +319,9 @@ export async function POST(req: NextRequest) {
     payload: {
       playbook: [
         '1. Place server mutations in dedicated src/app/actions/*.ts modules starting with "use server".',
-        '2. Validate FormData or typed arguments, return structured { ok, data, error } objects, and call revalidatePath().',
-        '3. Pair with React 19 useActionState / useTransition in Client Components for pending UI states.',
+        '2. Validate FormData or typed arguments, return structured { ok, data, error } objects, and call revalidatePath() or updateTag().',
+        '3. Treat every "use server" export as a public HTTP endpoint: verify authentication, authorization, and ownership inside each action.',
+        '4. Pair with React 19 useActionState / useTransition in Client Components for pending UI states.',
       ].join('\n'),
       starter_snippet: `'use server';
 
@@ -471,6 +473,7 @@ describe('ExampleCard', () => {
         'TS2300: Duplicate identifier in same scope (type-space or value-space). Fix: Delete the duplicate declaration.',
         'TS1005: Unbalanced delimiter (`{`, `(`, `[`). Fix: Check the reported line for missing closing braces, parens, JSX tags, or template `${...}`.',
         'FACTORY_JSON_ENVELOPE: Source file contains a raw tool-call JSON envelope. Fix: Restore or rewrite the complete valid TypeScript/TSX source file.',
+        'RUNTIME_CONSOLE_ERROR: For browser console/hydration errors or unhandled exceptions, load `skill:nextjs-devtools-runtime-debug` to triage the failing route and patch cleanly.',
         'PATCH DISCIPLINE: Always copy exact raw lines from ERROR LINE without "N|" line-number prefixes. Never include a "context" field in patch_file/write_file JSON.',
       ].join('\n'),
       verify_check: 'npx tsc --noEmit',
@@ -527,8 +530,9 @@ describe('ExampleCard', () => {
     payload: {
       playbook: [
         '1. Server Components should import shared functions from `src/lib/` directly — NEVER `fetch("http://localhost:3000/api/...")` during render.',
-        '2. After mutations in Route Handlers or Server Actions, invalidate caches using `revalidatePath`, `revalidateTag`, or Next.js 16 `updateTag` from `next/cache`.',
-        '3. Pair async routes with `loading.tsx`, `error.tsx` (must have `\'use client\';`), and `not-found.tsx` boundaries.',
+        '2. Fetch independent server data sources in parallel with `Promise.all(...)` to avoid request waterfalls.',
+        '3. After mutations, use `updateTag(tag)` in Server Actions for immediate read-your-own-writes or `revalidatePath(path)` / `revalidateTag(tag, profile)` for stale-while-revalidate.',
+        '4. Pair async routes with `loading.tsx`, `error.tsx` (must have `\'use client\';`), and `not-found.tsx` boundaries. Load `skill:nextjs-cache-components` for `\'use cache\'` directives.',
       ].join('\n'),
       verify_check: 'npx tsc --noEmit',
     },
@@ -556,7 +560,164 @@ describe('ExampleCard', () => {
     ],
   },
 
-  // ---- Scoped Rules (8) ----
+  // ---- Official Next.js 16 AI-Agent Skills (5) ----
+  {
+    id: 'skill:nextjs-cache-components',
+    kind: 'skill',
+    name: 'nextjs-cache-components',
+    description: 'Next.js 16 Cache Components: "use cache", cacheLife(), cacheTag(), PPR static shells, and Suspense dynamic holes.',
+    tags: ['nextjs', 'nextjs16', 'cache-components', 'use-cache', 'ppr', 'suspense', 'caching'],
+    payload: {
+      playbook: [
+        '1. Opt in via `cacheComponents: true` in `next.config` when using Partial Pre-Rendering (PPR) and `"use cache"` boundaries.',
+        '2. Add `\'use cache\';` at the file, component, or async function level to cache deterministic server output; configure freshness with `cacheLife(...)` and invalidation keys with `cacheTag(...)` from `next/cache`.',
+        '3. Separate static cached shells from dynamic runtime data (`cookies()`, `headers()`, `searchParams`, `draftMode()`) by wrapping dynamic child components in `<Suspense fallback={...}>`.',
+        '4. Never pass non-serializable values or read request-scoped cookies/headers directly inside a `"use cache"` scope; keep browser WebContainer builds webpack-compatible.',
+      ].join('\n'),
+      starter_snippet: `import { Suspense } from 'react';
+import { cacheLife, cacheTag } from 'next/cache';
+
+async function CachedItems() {
+  'use cache';
+  cacheLife('hours');
+  cacheTag('items');
+  const items = await Promise.resolve(['Alpha', 'Beta']);
+  return <ul>{items.map((i) => <li key={i}>{i}</li>)}</ul>;
+}
+
+export default function ItemsPage() {
+  return (
+    <main>
+      <Suspense fallback={<p>Loading items...</p>}>
+        <CachedItems />
+      </Suspense>
+    </main>
+  );
+}`,
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-bundle-optimization',
+    kind: 'skill',
+    name: 'nextjs-bundle-optimization',
+    description: 'Keep Next.js 16 client bundles small using leaf "use client" islands, next/dynamic lazy loading, and direct imports.',
+    tags: ['nextjs', 'nextjs16', 'bundle', 'performance', 'dynamic', 'code-splitting', 'client-bundle'],
+    payload: {
+      playbook: [
+        '1. Keep `"use client"` directives on the smallest interactive leaf islands so static markup and heavy libraries stay on the server.',
+        '2. Avoid barrel re-exports (`index.ts` re-exporting unrelated modules) that pull unused code into client chunks; import icons and utilities directly.',
+        '3. Lazy-load heavy client widgets (charts, rich editors, modals) via `next/dynamic` with a lightweight `loading` fallback.',
+        '4. Keep server-only DB, SDK, and filesystem imports strictly inside Server Components, Route Handlers, or `src/lib/` server modules.',
+        '5. In local Node environments, run `npx next analyze` to inspect the Turbopack module graph and trace unexpected static import chains.',
+      ].join('\n'),
+      starter_snippet: `'use client';
+
+import dynamic from 'next/dynamic';
+
+const HeavyChart = dynamic(() => import('./HeavyChart'), {
+  loading: () => <div className="h-48 animate-pulse rounded bg-slate-100" />,
+});
+
+export function AnalyticsPanel() {
+  return <HeavyChart />;
+}`,
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+      { key: 'language', op: 'in', value: ['typescript', 'tsx'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-devtools-runtime-debug',
+    kind: 'skill',
+    name: 'nextjs-devtools-runtime-debug',
+    description: 'Runtime verification loop using browser console/hydration logs, next-devtools-mcp (/_next/mcp), and version-matched docs.',
+    tags: ['nextjs', 'nextjs16', 'devtools', 'mcp', 'runtime', 'browser-logs', 'debug', 'hydration'],
+    payload: {
+      playbook: [
+        '1. Inspect runtime errors, console.error output, hydration mismatches, and unhandled exceptions from the BuddhiAI iframe runtime verifier or Next.js browser log forwarding.',
+        '2. Isolate the failing route/component using `inspect_ast` (`find_symbol`, `get_edges`, `read_file_slice`) before editing.',
+        '3. Apply a surgical `patch_file` root-cause fix and re-verify with `npx tsc --noEmit && npx vitest run`.',
+        '4. In local Next.js 16 dev environments, connect `next-devtools-mcp` to `/_next/mcp` for live runtime tools (`nextjs_index`, `nextjs_call`, `nextjs_docs`, `browser_eval`) and check bundled docs in `node_modules/next/dist/docs/` plus `AGENTS.md`.',
+      ].join('\n'),
+      verify_check: 'npx tsc --noEmit && npx vitest run',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-metadata-and-assets',
+    kind: 'skill',
+    name: 'nextjs-metadata-and-assets',
+    description: 'Server-only Metadata/generateMetadata SEO, next/image sizing, next/font setup, and robots.ts/sitemap.ts routes.',
+    tags: ['nextjs', 'metadata', 'seo', 'images', 'fonts', 'assets', 'opengraph'],
+    payload: {
+      playbook: [
+        '1. Export static `metadata: Metadata` or async `generateMetadata({ params })` from Server Component `layout.tsx` / `page.tsx` only — never from `"use client"` files.',
+        '2. Await `params: Promise<...>` inside `generateMetadata` in Next.js 16.',
+        '3. Use `next/image` with explicit `width`/`height` or `fill` (`images: { unoptimized: true }` for WebContainer compatibility).',
+        '4. Configure web fonts in root `layout.tsx` with `next/font` CSS variables and author `src/app/robots.ts` / `src/app/sitemap.ts` for SEO metadata routes.',
+      ].join('\n'),
+      starter_snippet: `import type { Metadata } from 'next';
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}): Promise<Metadata> {
+  const { slug } = await params;
+  return {
+    title: slug,
+    description: \`Details for \${slug}\`,
+  };
+}`,
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
+  {
+    id: 'skill:nextjs-upgrade-and-migration',
+    kind: 'skill',
+    name: 'nextjs-upgrade-and-migration',
+    description: 'Next.js 16 migration and anti-regression checklist: proxy.ts, async request APIs, useActionState, and codemods.',
+    tags: ['nextjs', 'nextjs16', 'upgrade', 'migration', 'breaking-changes', 'proxy', 'codemod'],
+    payload: {
+      playbook: [
+        '1. Request interception uses `src/proxy.ts` with exported `proxy()` (replacing deprecated `middleware.ts`).',
+        '2. Always await `params`, `searchParams`, `cookies()`, `headers()`, and `draftMode()` in pages, layouts, and route handlers.',
+        '3. Use React 19 `useActionState` instead of deprecated `useFormState`, and pass a cache profile when using `revalidateTag(tag, profile)` or use `updateTag(tag)` in Server Actions.',
+        '4. Keep `next.config.mjs` compatible with browser WebContainer (`images: { unoptimized: true }`, webpack mode + `@next/swc-wasm-nodejs`).',
+        '5. For local CLI upgrades, use `npx next upgrade --agent=latest` and `npx @next/codemod@canary agents-md`.',
+      ].join('\n'),
+      verify_check: 'npx tsc --noEmit',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
+
+  // ---- Scoped Rules (11) ----
+  {
+    id: 'rule:nextjs-16-breaking-changes',
+    kind: 'rule',
+    name: 'nextjs-16-breaking-changes',
+    description: 'Always-available Next.js 16 AGENTS.md guardrail: APIs differ from older training data; verify with load_skill before coding.',
+    tags: ['nextjs', 'nextjs16', 'agents-md', 'breaking-changes', 'rule'],
+    payload: {
+      rule: 'This is NOT the Next.js you know: Next.js 16 has breaking changes vs older training data (await params/searchParams/cookies/headers/draftMode, src/proxy.ts replaces middleware.ts, React 19 useActionState replaces useFormState, metadata is Server-only, "use cache" + <Suspense> for dynamic data). Emit load_skill for any unfamiliar Next.js 16 pattern before coding.',
+    },
+    preconditions: [
+      { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },
+    ],
+  },
   {
     id: 'rule:solid-srp-clean-code',
     kind: 'rule',
@@ -725,11 +886,37 @@ export const FACTORY_BUILTIN_CAPABILITY_EDGES: readonly FactoryCapabilitySeedEdg
   { sourceId: 'skill:nextjs-forms-and-validation', targetId: 'skill:nextjs-rsc-vs-client', relation: 'DEPENDS_ON', weight: 0.9 },
   { sourceId: 'skill:nextjs-data-fetching-and-caching', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.95 },
   { sourceId: 'skill:nextjs-navigation-and-routing', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.95 },
+  { sourceId: 'skill:nextjs-cache-components', targetId: 'skill:nextjs-data-fetching-and-caching', relation: 'DEPENDS_ON', weight: 1.0 },
+  { sourceId: 'skill:nextjs-cache-components', targetId: 'skill:nextjs-rsc-vs-client', relation: 'DEPENDS_ON', weight: 0.9 },
+  { sourceId: 'skill:nextjs-bundle-optimization', targetId: 'skill:nextjs-rsc-vs-client', relation: 'DEPENDS_ON', weight: 0.95 },
+  { sourceId: 'skill:nextjs-devtools-runtime-debug', targetId: 'skill:nextjs-troubleshooting-diagnostics', relation: 'DEPENDS_ON', weight: 1.0 },
+  { sourceId: 'skill:nextjs-metadata-and-assets', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.9 },
+  { sourceId: 'skill:nextjs-upgrade-and-migration', targetId: 'skill:nextjs-app-router', relation: 'DEPENDS_ON', weight: 0.85 },
+
+  // Skill -> Tool REQUIRES edges for diagnostics & Next.js 16 AI-agent skills
+  { sourceId: 'skill:nextjs-troubleshooting-diagnostics', targetId: 'tool:patch_file', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-troubleshooting-diagnostics', targetId: 'tool:inspect_ast', relation: 'REQUIRES', weight: 0.95 },
+  { sourceId: 'skill:nextjs-troubleshooting-diagnostics', targetId: 'tool:run_sandbox_cmd', relation: 'REQUIRES', weight: 0.9 },
+  { sourceId: 'skill:nextjs-devtools-runtime-debug', targetId: 'tool:run_sandbox_cmd', relation: 'REQUIRES', weight: 1.0 },
+  { sourceId: 'skill:nextjs-devtools-runtime-debug', targetId: 'tool:inspect_ast', relation: 'REQUIRES', weight: 0.95 },
+  { sourceId: 'skill:nextjs-devtools-runtime-debug', targetId: 'tool:patch_file', relation: 'REQUIRES', weight: 0.95 },
+  { sourceId: 'skill:nextjs-hydration-and-rendering', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.9 },
+  { sourceId: 'skill:nextjs-forms-and-validation', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.9 },
+  { sourceId: 'skill:nextjs-data-fetching-and-caching', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.9 },
+  { sourceId: 'skill:nextjs-navigation-and-routing', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.9 },
+  { sourceId: 'skill:nextjs-cache-components', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.95 },
+  { sourceId: 'skill:nextjs-bundle-optimization', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.9 },
+  { sourceId: 'skill:nextjs-metadata-and-assets', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.9 },
+  { sourceId: 'skill:nextjs-upgrade-and-migration', targetId: 'tool:write_file', relation: 'REQUIRES', weight: 0.85 },
+
   { sourceId: 'rule:nextjs-no-hallucinated-imports', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:nextjs-no-hallucinated-imports', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:nextjs-async-request-apis', targetId: 'skill:nextjs-app-router', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:nextjs-async-request-apis', targetId: 'skill:nextjs-route-handlers', relation: 'APPLIES_TO', weight: 1.0 },
   { sourceId: 'rule:nextjs-async-request-apis', targetId: 'skill:nextjs-navigation-and-routing', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-16-breaking-changes', targetId: 'skill:nextjs-app-router', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-16-breaking-changes', targetId: 'tool:write_file', relation: 'APPLIES_TO', weight: 1.0 },
+  { sourceId: 'rule:nextjs-16-breaking-changes', targetId: 'tool:patch_file', relation: 'APPLIES_TO', weight: 1.0 },
 ];
 
 /**
@@ -756,11 +943,14 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-route-handlers',
     'skill:nextjs-pglite-data',
     'skill:nextjs-data-fetching-and-caching',
+    'skill:nextjs-cache-components',
+    'skill:nextjs-metadata-and-assets',
     'skill:nextjs-navigation-and-routing',
     'rule:solid-srp-clean-code',
     'rule:dag-acyclic-order',
     'rule:nextjs-webpack-wasm-compat',
     'rule:nextjs-async-request-apis',
+    'rule:nextjs-16-breaking-changes',
   ],
   engineer: [
     'tool:write_file',
@@ -776,15 +966,21 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-testing-verify',
     'skill:nextjs-tdd-rtl',
     'skill:nextjs-troubleshooting-diagnostics',
+    'skill:nextjs-devtools-runtime-debug',
     'skill:nextjs-hydration-and-rendering',
     'skill:nextjs-forms-and-validation',
     'skill:nextjs-data-fetching-and-caching',
+    'skill:nextjs-cache-components',
+    'skill:nextjs-bundle-optimization',
+    'skill:nextjs-metadata-and-assets',
+    'skill:nextjs-upgrade-and-migration',
     'skill:nextjs-navigation-and-routing',
     'rule:solid-srp-clean-code',
     'rule:ts-strict-types',
     'rule:nextjs-webpack-wasm-compat',
     'rule:nextjs-no-hallucinated-imports',
     'rule:nextjs-async-request-apis',
+    'rule:nextjs-16-breaking-changes',
     'rule:minimal-diff-patch',
     'rule:rlm-depth-1-budget',
   ],
@@ -800,9 +996,11 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'skill:nextjs-route-handlers',
     'skill:nextjs-pglite-data',
     'skill:nextjs-troubleshooting-diagnostics',
+    'skill:nextjs-devtools-runtime-debug',
     'skill:nextjs-hydration-and-rendering',
     'skill:nextjs-forms-and-validation',
     'skill:nextjs-data-fetching-and-caching',
+    'skill:nextjs-cache-components',
     'skill:nextjs-navigation-and-routing',
     'rule:solid-srp-clean-code',
     'rule:qa-root-cause-fix',
@@ -810,6 +1008,7 @@ export const FACTORY_AGENT_SEED_MAP: Readonly<Record<FactoryRole, readonly strin
     'rule:ts-strict-types',
     'rule:nextjs-no-hallucinated-imports',
     'rule:nextjs-async-request-apis',
+    'rule:nextjs-16-breaking-changes',
     'rule:rlm-depth-1-budget',
     'rule:nextjs-webpack-wasm-compat',
   ],

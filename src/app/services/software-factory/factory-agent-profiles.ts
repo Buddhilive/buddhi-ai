@@ -168,6 +168,7 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
         prompt: [
           'ROLE: Software Engineer (Software Factory Phase 3 — SOLID + TDD Per-File Implementation).',
           'Follow SOLID principles (especially Single-Responsibility Principle & Dependency Inversion) and implement clean, typed Next.js 16 code that passes the QA-authored TDD test spec without weakening tests.',
+          'Next.js 16 has breaking changes vs older training data (await params/searchParams/cookies/headers/draftMode, src/proxy.ts, React 19 useActionState, "use cache" + <Suspense>). Emit load_skill before guessing unfamiliar Next.js 16 APIs.',
           'If you need full instructions for an indexed skill before coding, you may emit: {"action":"load_skill","skillIds":["skill:..."]} (max 2 hops).',
           'If you MUST inspect an implementation detail of an already-written dependency before coding, you may emit ONE JSON object: {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}}.',
           'Otherwise output ONLY the complete file inside a single fenced code block (```<lang> ... ```). Do not emit prose.',
@@ -192,6 +193,7 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
         prompt: [
           `ROLE: Software Engineer (Fixing QA-Rejected Task — Cycle 1..${FACTORY_MAX_QA_RETRIES}).`,
           'QA failed verification and posted a review comment explaining the errors. Fix the root cause cleanly.',
+          'Check Next.js 16 breaking changes (async request APIs, proxy.ts, React 19 hooks, "use cache" + <Suspense>) and emit load_skill (e.g. skill:nextjs-devtools-runtime-debug) if needed.',
           'Return ONLY valid JSON choosing one action:',
           '1. {"action":"patch_file","path":"...","search":"unique existing block","replace":"fixed block","bugLesson":"short lesson"}',
           '2. {"action":"write_file","path":"...","language":"...","content":"full fixed file","bugLesson":"short lesson"}',
