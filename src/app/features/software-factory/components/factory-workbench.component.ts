@@ -39,7 +39,10 @@ import {
   FactoryPlanGateComponent,
   type FactoryPlanRevisionRequest,
 } from './factory-plan-gate.component';
-import { FactoryPmChatComponent } from './factory-pm-chat.component';
+import {
+  FactoryPmChatComponent,
+  type FactoryPrdApprovalEvent,
+} from './factory-pm-chat.component';
 
 export type FactoryWorkbenchTab =
   | 'chat'
@@ -136,12 +139,19 @@ export type FactoryWorkbenchTab =
           <app-factory-pm-chat
             [messages]="messages()"
             [isResponding]="isPmResponding()"
+            [activeToolStatus]="activeToolStatus()"
             [isBuildRunning]="isBusy()"
             [pendingTaskCount]="pendingCodingTasksCount()"
             [prefillText]="chatPrefill()"
+            [kbEnabled]="kbEnabled()"
+            [openAlexEnabled]="openAlexEnabled()"
             (sendMessage)="sendPmMessage.emit($event)"
             (openBoard)="tabChange.emit('board')"
             (runPendingTasks)="runPendingTasks.emit()"
+            (approvePrd)="approvePrd.emit($event)"
+            (requestPrdChanges)="requestPrdChanges.emit($event)"
+            (kbEnabledChange)="kbEnabledChange.emit($event)"
+            (openAlexEnabledChange)="openAlexEnabledChange.emit($event)"
           />
         }
 
@@ -507,6 +517,9 @@ export class FactoryWorkbenchComponent {
   readonly activeTaskId = input<string | null>(null);
   readonly messages = input<readonly FactoryMessageRecord[]>([]);
   readonly isPmResponding = input<boolean>(false);
+  readonly activeToolStatus = input<string | null>(null);
+  readonly kbEnabled = input<boolean>(true);
+  readonly openAlexEnabled = input<boolean>(true);
   readonly consoleLogs = input<readonly SandboxCommandChunk[]>([]);
   readonly streamingText = input<string>('');
   readonly prd = input<FactoryPrdArtifact | null>(null);
@@ -527,6 +540,10 @@ export class FactoryWorkbenchComponent {
   readonly continueToDocsRequested = output<void>();
   readonly sendPmMessage = output<string>();
   readonly runPendingTasks = output<void>();
+  readonly approvePrd = output<FactoryPrdApprovalEvent>();
+  readonly requestPrdChanges = output<FactoryMessageRecord>();
+  readonly kbEnabledChange = output<boolean>();
+  readonly openAlexEnabledChange = output<boolean>();
 
   protected readonly ActivityIcon = LucideActivity;
   protected readonly CheckCircleIcon = LucideCheckCircle2;
@@ -538,7 +555,7 @@ export class FactoryWorkbenchComponent {
   protected readonly XCircleIcon = LucideXCircle;
 
   protected readonly tabs = [
-    { id: 'chat' as const, label: 'PM Chat', icon: LucideMessageSquare },
+    { id: 'chat' as const, label: 'BA Chat', icon: LucideMessageSquare },
     { id: 'board' as const, label: 'Kanban', icon: LucideKanban },
     { id: 'plan' as const, label: 'Plan', icon: LucideClipboardCheck },
     { id: 'preview' as const, label: 'Preview', icon: LucideEye },

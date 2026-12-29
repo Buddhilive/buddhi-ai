@@ -224,8 +224,11 @@ CREATE TABLE IF NOT EXISTS factory_messages (
   intent          TEXT,
   content         TEXT NOT NULL,
   linked_task_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  meta_json       JSONB,
   created_at      BIGINT NOT NULL
 );
+
+ALTER TABLE factory_messages ADD COLUMN IF NOT EXISTS meta_json JSONB;
 
 CREATE INDEX IF NOT EXISTS idx_factory_messages_project_created
   ON factory_messages (project_id, created_at ASC);

@@ -8,6 +8,15 @@ import {
   isWebGpuRecoverableError,
   LiteRtLmEngineService,
 } from '../ai-engines/litert-lm-engine.service';
+import {
+  buildBuddhiDocPath,
+  computeNextRequirementFolder,
+  formatArchitectureMarkdown,
+  formatPrdMarkdown,
+  formatQaReportMarkdown,
+  formatTasksMarkdown,
+  isBuddhiDocPath,
+} from './factory-buddhi-docs';
 import { FactoryComputeRouter } from './factory-compute-router';
 import {
   EvidenceLedger,
@@ -19,9 +28,9 @@ import { FactoryPersistenceService } from './factory-persistence.service';
 import {
   buildArchitecturePackItems,
   buildCodingPackItems,
+  buildDeveloperQaFixPackItems,
   buildDocumentationPackItems,
   buildKanbanTasksFromBlueprint,
-  buildQaPackItems,
   buildRequirementsPackItems,
   buildSyntaxRepairPackItems,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
@@ -206,7 +215,7 @@ export class FactoryOrchestratorService {
 
   /**
    * Starts a fresh or idle Software Factory project from Phase 1 (Requirements),
-   * pausing at Phase 2.5 (`waiting_plan`) for human Plan Gate review.
+   * pausing at Phase 2.5 (`waiting_plan`) for human Plan Gate review unless `autoApprovePlanGate` is set.
    */
   async startProject(
     projectId: string,
@@ -218,6 +227,71 @@ export class FactoryOrchestratorService {
       qaAttempts: 0,
     };
     return this.executeLifecycle(project, 'requirements', state, options);
+  }
+
+  /**
+   * Called when the customer approves a BA-drafted PRD in chat.
+   * Persists the approved PRD into `.buddhi/<NNN>-<slug>/prd.md`, then runs:
+   * Architect (SOLID/SRP breakdown) -> PM (8K-token Kanban tasks) -> Developer -> QA <-> Dev loop -> BA Docs.
+   * Auto-starts Developer without blocking on the legacy Phase 2.5 Plan Gate.
+   */
+  async approvePrdAndStartBuild(
+    projectId: string,
+    prd: FactoryPrdArtifact,
+    requirementFolder?: string,
+    options?: FactoryOrchestratorRunOptions,
+  ): Promise<FactoryProject> {
+    const project = await this.requireProject(projectId);
+    const existingFiles = await this.persistence.listFiles(projectId);
+    const folder =
+      requirementFolder || computeNextRequirementFolder(existingFiles, project.title);
+
+    const prdPath = buildBuddhiDocPath(folder, 'prd.md');
+    if (!existingFiles.some((f) => f.path === prdPath)) {
+      await this.saveFactoryFile(
+        projectId,
+        prdPath,
+        'markdown',
+        formatPrdMarkdown({ requirementFolder: folder, projectTitle: project.title, prd }),
+        'valid',
+        true,
+      );
+    }
+
+    const existingArtifacts = await this.persistence.listArtifacts(projectId);
+    const prdVersion =
+      existingArtifacts
+        .filter((a) => a.kind === 'prd')
+        .reduce((m, a) => Math.max(m, a.version), 0) + 1;
+    await this.persistence.upsertArtifact({
+      id: makeId('art'),
+      projectId,
+      kind: 'prd',
+      version: prdVersion,
+      content: prd as unknown as Record<string, unknown>,
+      createdAt: Date.now(),
+    });
+
+    const state: FactoryOrchestratorCheckpointState = {
+      prd,
+      requirementFolder: folder,
+      nextFileIndex: 0,
+      qaAttempts: 0,
+    };
+    this.prd.set(prd);
+    this.emitEvent(
+      'plan_approved',
+      projectId,
+      'requirements',
+      'business_analyst',
+      `PRD approved (${folder}). Handing off to Architect -> PM -> Developer.`,
+    );
+    await this.saveCheckpoint(projectId, 'architecture', null, state);
+
+    return this.executeLifecycle(project, 'architecture', state, {
+      ...options,
+      autoApprovePlanGate: true,
+    });
   }
 
   /**
@@ -611,38 +685,74 @@ export class FactoryOrchestratorService {
 
       project = await this.updateProjectState(project, 'running', currentPhase);
 
-      // Phase 1: Requirements (PRD)
+      // Phase 1: Requirements (PRD — Business Analyst)
       if (currentPhase === 'requirements') {
-        this.setPhaseAndRole('requirements', 'product_manager', project.id);
+        this.setPhaseAndRole('requirements', 'business_analyst', project.id);
         const prdArtifact = await this.runRequirementsPhase(
           project,
           controller.signal,
           revisionFeedback,
         );
-        state = { ...state, prd: prdArtifact };
+        const existingFiles = await this.persistence.listFiles(project.id);
+        const folder =
+          state.requirementFolder || computeNextRequirementFolder(existingFiles, project.title);
+        await this.saveFactoryFile(
+          project.id,
+          buildBuddhiDocPath(folder, 'prd.md'),
+          'markdown',
+          formatPrdMarkdown({
+            requirementFolder: folder,
+            projectTitle: project.title,
+            prd: prdArtifact,
+          }),
+          'valid',
+          true,
+        );
+        state = { ...state, prd: prdArtifact, requirementFolder: folder };
         this.prd.set(prdArtifact);
         await this.saveCheckpoint(project.id, 'architecture', null, state);
         await this.llm.flushConversation(controller.signal);
         currentPhase = 'architecture';
       }
 
-      // Phase 2: Architecture (Blueprint DAG)
+      // Phase 2: Architecture (SOLID/SRP Blueprint DAG) -> PM Task Breakdown
       if (currentPhase === 'architecture') {
         this.setPhaseAndRole('architecture', 'architect', project.id);
         if (!state.prd) {
           throw new Error('Cannot run Architecture phase without a PRD artifact.');
         }
+        const existingFiles = await this.persistence.listFiles(project.id);
+        const folder =
+          state.requirementFolder || computeNextRequirementFolder(existingFiles, project.title);
         const blueprintDag = await this.runArchitecturePhase(
           project,
           state.prd,
           controller.signal,
           revisionFeedback,
         );
-        state = { ...state, blueprint: blueprintDag, nextFileIndex: 0, qaAttempts: 0 };
+        await this.saveFactoryFile(
+          project.id,
+          buildBuddhiDocPath(folder, 'architecture.md'),
+          'markdown',
+          formatArchitectureMarkdown({
+            requirementFolder: folder,
+            projectTitle: project.title,
+            blueprint: blueprintDag,
+          }),
+          'valid',
+          true,
+        );
+        state = {
+          ...state,
+          blueprint: blueprintDag,
+          requirementFolder: folder,
+          nextFileIndex: 0,
+          qaAttempts: 0,
+        };
         this.blueprint.set(blueprintDag);
-        await this.syncKanbanTasksFromBlueprint(project.id, blueprintDag, state.prd);
+        await this.syncKanbanTasksFromBlueprint(project.id, blueprintDag, state.prd, folder);
 
-        // Phase 2.5: Human Plan Review Gate
+        // Phase 2.5: Plan Review Gate (auto-proceeds when PRD was approved in BA Chat)
         currentPhase = 'plan_gate';
         this.setPhaseAndRole('plan_gate', 'product_manager', project.id);
         await this.saveCheckpoint(project.id, 'plan_gate', null, state);
@@ -654,7 +764,7 @@ export class FactoryOrchestratorService {
             project.id,
             'plan_gate',
             'product_manager',
-            `Blueprint auto-approved (${blueprintDag.files.length} files) for benchmark run.`,
+            `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting Developer.`,
           );
           currentPhase = 'coding';
           await this.saveCheckpoint(project.id, 'coding', null, state);
@@ -713,9 +823,9 @@ export class FactoryOrchestratorService {
         await this.saveCheckpoint(project.id, 'documentation', null, state);
       }
 
-      // Phase 5: Documentation & Packaging
+      // Phase 5: Documentation & Packaging (owned by Business Analyst — no approval gate)
       if (currentPhase === 'documentation') {
-        this.setPhaseAndRole('documentation', 'product_manager', project.id);
+        this.setPhaseAndRole('documentation', 'business_analyst', project.id);
         if (!state.blueprint) {
           throw new Error('Cannot run Documentation phase without a Blueprint DAG.');
         }
@@ -785,7 +895,7 @@ export class FactoryOrchestratorService {
     const capText = await this.hydrateCapabilityText({
       query: `prd requirements ${project.title} ${project.brief}`,
       phase: 'requirements',
-      role: 'product_manager',
+      role: 'business_analyst',
       computeMode: project.computeMode,
     });
 
@@ -814,7 +924,7 @@ export class FactoryOrchestratorService {
       const raw = await this.runPackedTurn({
         project,
         phase: 'requirements',
-        role: 'product_manager',
+        role: 'business_analyst',
         items,
         rlmDepth: 0,
         signal,
@@ -1217,13 +1327,15 @@ export class FactoryOrchestratorService {
         throw new DOMException('Aborted during verification phase.', 'AbortError');
       }
 
-      const files = await this.persistence.listFiles(project.id);
+      const allFiles = await this.persistence.listFiles(project.id);
+      const files = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+      this.setPhaseAndRole('verification', 'qa_engineer', project.id);
       this.emitEvent(
         'verification_started',
         project.id,
         'verification',
         'qa_engineer',
-        `Running verification (attempt ${attempt + 1})...`,
+        `QA verifying build, tests & app runtime (attempt ${attempt + 1})...`,
       );
 
       let extraVerifyChecks: readonly string[] = [];
@@ -1291,18 +1403,24 @@ export class FactoryOrchestratorService {
         for (const lesson of pendingLessons) {
           await this.saveEpisodicNote(project.id, 'bug_lesson', lesson, 8.5);
         }
-        const report = await this.persistQaReport(project.id, {
-          tier: verifyRes.tier,
-          status: verifyRes.status,
-          verified: true,
-          exitCode: verifyRes.exitCode,
-          attempts: attempt + 1,
-          stdout: verifyRes.stdout,
-          stderr: verifyRes.stderr,
-          digest: verifyRes.digest,
-          fallbackReason: verifyRes.fallbackReason,
-          updatedAt: Date.now(),
-        });
+        const report = await this.persistQaReport(
+          project.id,
+          {
+            tier: verifyRes.tier,
+            status: verifyRes.status,
+            verified: true,
+            exitCode: verifyRes.exitCode,
+            attempts: attempt + 1,
+            stdout: verifyRes.stdout,
+            stderr: verifyRes.stderr,
+            digest: verifyRes.digest,
+            runtimeCheck: verifyRes.runtimeCheck,
+            fallbackReason: verifyRes.fallbackReason,
+            updatedAt: Date.now(),
+          },
+          project.title,
+          state.requirementFolder,
+        );
         state = { ...state, qaAttempts: attempt + 1, qaReport: report };
         this.qaReport.set(report);
         await this.llm.flushConversation(signal);
@@ -1338,22 +1456,28 @@ export class FactoryOrchestratorService {
         return { state, paused: false };
       }
 
-      // Case 3: Failed or error — check retry budget (max 3 repair attempts)
+      // Case 3: Failed or error — check retry budget (max 3 QA -> Dev fix cycles)
       if (attempt >= FACTORY_MAX_QA_RETRIES) {
-        const haltedReason = `Verification failed after ${FACTORY_MAX_QA_RETRIES} QA repair attempts.`;
-        const report = await this.persistQaReport(project.id, {
-          tier: verifyRes.tier,
-          status: verifyRes.status,
-          verified: false,
-          exitCode: verifyRes.exitCode,
-          attempts: attempt,
-          stdout: verifyRes.stdout,
-          stderr: verifyRes.stderr,
-          digest: verifyRes.digest,
-          fallbackReason: verifyRes.fallbackReason,
-          haltedReason,
-          updatedAt: Date.now(),
-        });
+        const haltedReason = `Verification failed after ${FACTORY_MAX_QA_RETRIES} QA -> Developer fix cycles.`;
+        const report = await this.persistQaReport(
+          project.id,
+          {
+            tier: verifyRes.tier,
+            status: verifyRes.status,
+            verified: false,
+            exitCode: verifyRes.exitCode,
+            attempts: attempt,
+            stdout: verifyRes.stdout,
+            stderr: verifyRes.stderr,
+            digest: verifyRes.digest,
+            runtimeCheck: verifyRes.runtimeCheck,
+            fallbackReason: verifyRes.fallbackReason,
+            haltedReason,
+            updatedAt: Date.now(),
+          },
+          project.title,
+          state.requirementFolder,
+        );
         state = { ...state, qaAttempts: attempt, qaReport: report, pauseReason: haltedReason };
         this.qaReport.set(report);
         const qaTask = this.tasks().find((t) => t.phase === 'verification');
@@ -1371,7 +1495,7 @@ export class FactoryOrchestratorService {
         return { state, paused: true, pauseReason: haltedReason };
       }
 
-      // Select failing target file
+      // Select failing target file (pointer -> syntax error -> runtime entry -> last app file)
       const pointerTarget = extractFilePointerCandidate(
         verifyRes.digest?.file_pointers ?? [],
         files,
@@ -1380,25 +1504,48 @@ export class FactoryOrchestratorService {
         verifyRes.syntaxErrorFiles.length > 0
           ? (files.find((f) => f.path === verifyRes.syntaxErrorFiles[0]) ?? null)
           : null;
-      const targetFile = pointerTarget ?? syntaxTarget ?? files[files.length - 1];
+      const runtimeTarget =
+        verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok && verifyRes.runtimeCheck.entryPath
+          ? (files.find((f) => f.path === verifyRes.runtimeCheck!.entryPath) ?? null)
+          : null;
+      const targetFile = pointerTarget ?? syntaxTarget ?? runtimeTarget ?? files[files.length - 1];
 
       if (!targetFile) {
         const haltedReason = 'Verification failed and no project files exist to repair.';
-        const report = await this.persistQaReport(project.id, {
-          tier: verifyRes.tier,
-          status: 'error',
-          verified: false,
-          exitCode: verifyRes.exitCode,
-          attempts: attempt + 1,
-          stdout: verifyRes.stdout,
-          stderr: verifyRes.stderr,
-          haltedReason,
-          updatedAt: Date.now(),
-        });
+        const report = await this.persistQaReport(
+          project.id,
+          {
+            tier: verifyRes.tier,
+            status: 'error',
+            verified: false,
+            exitCode: verifyRes.exitCode,
+            attempts: attempt + 1,
+            stdout: verifyRes.stdout,
+            stderr: verifyRes.stderr,
+            runtimeCheck: verifyRes.runtimeCheck,
+            haltedReason,
+            updatedAt: Date.now(),
+          },
+          project.title,
+          state.requirementFolder,
+        );
         state = { ...state, qaReport: report, pauseReason: haltedReason };
         this.qaReport.set(report);
         return { state, paused: true, pauseReason: haltedReason };
       }
+
+      // QA is strictly verification-only: fail the task, post structured comment, and hand back to Developer
+      const qaErrorSummary = [
+        verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
+          ? `Runtime/Console errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
+          : '',
+        verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
+      ]
+        .filter((s) => s.trim().length > 0)
+        .join('\n')
+        .slice(0, 500);
+
+      const qaComment = `QA Failed (cycle ${attempt + 1}/${FACTORY_MAX_QA_RETRIES}) on ${targetFile.path}: ${qaErrorSummary || 'Verification failed — inspect and fix root cause.'}`;
 
       this.currentFilePath.set(targetFile.path);
       const failingTask = this.tasks().find((t) => t.linkedFilePaths.includes(targetFile.path));
@@ -1407,20 +1554,40 @@ export class FactoryOrchestratorService {
           project.id,
           failingTask.id,
           'in_progress',
-          'qa_engineer',
-          (verifyRes.digest?.digest || verifyRes.stderr || 'QA repair in progress').slice(0, 140),
+          'engineer',
+          qaComment.slice(0, 240),
           attempt + 1,
         );
       }
+      this.emitEvent(
+        'task_updated',
+        project.id,
+        'verification',
+        'qa_engineer',
+        qaComment.slice(0, 200),
+        targetFile.path,
+      );
+
+      // Hand off to Developer (engineer) to apply the fix
+      this.activeRole.set('engineer');
+      this.emitEvent(
+        'role_changed',
+        project.id,
+        'verification',
+        'engineer',
+        `Developer fixing QA failure in ${targetFile.path} (cycle ${attempt + 1}/${FACTORY_MAX_QA_RETRIES})`,
+        targetFile.path,
+      );
+
       const [capText, episodicNotes] = await Promise.all([
         this.hydrateCapabilityText({
-          query: `fix qa error ${targetFile.path} ${verifyRes.digest?.digest ?? verifyRes.stderr.slice(0, 200)}`,
+          query: `fix error ${targetFile.path} ${qaErrorSummary.slice(0, 200)}`,
           phase: 'verification',
-          role: 'qa_engineer',
+          role: 'engineer',
           language: targetFile.language,
           computeMode: project.computeMode,
         }),
-        this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${verifyRes.stderr.slice(0, 120)}`, 3),
+        this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${qaErrorSummary.slice(0, 120)}`, 3),
       ]);
 
       let rlmDepth = 0;
@@ -1428,11 +1595,12 @@ export class FactoryOrchestratorService {
       let nudgeMessage: string | undefined;
       let mutatedFiles: { readonly path: string; readonly content: string }[] = [];
 
-      // Up to 2 inner exchanges: optional depth-1 inspect_ast (or 1 repeat nudge), then patch/write
+      // Up to 2 inner exchanges: optional depth-1 inspect_ast (or 1 repeat nudge), then patch/write by Developer
       for (let step = 0; step < 2; step++) {
-        const qaItems = buildQaPackItems({
+        const devFixItems = buildDeveloperQaFixPackItems({
           blueprint,
           targetFile,
+          qaComment,
           digest: verifyRes.digest,
           fallbackStderr: verifyRes.stderr || verifyRes.error || '',
           capabilitiesText: capText,
@@ -1443,37 +1611,43 @@ export class FactoryOrchestratorService {
           attempt: attempt + 1,
         });
 
-        const qaRaw = await this.runPackedTurn({
+        const fixRaw = await this.runPackedTurn({
           project,
           phase: 'verification',
-          role: 'qa_engineer',
-          items: qaItems,
+          role: 'engineer',
+          items: devFixItems,
           rlmDepth,
           signal,
         });
 
-        const parsedAction = parseQaActionResponse(qaRaw);
+        const parsedAction = parseQaActionResponse(fixRaw);
         if (!parsedAction.ok) {
-          nudgeMessage = `Previous QA response was invalid (${parsedAction.error}). Return valid JSON.`;
+          nudgeMessage = `Previous fix response was invalid (${parsedAction.error}). Return valid JSON.`;
           continue;
         }
 
         const action = parsedAction.value;
         const repeatDecision = repeatTracker.record(action.action, action);
         if (repeatDecision.action === 'abort') {
-          const haltedReason = repeatDecision.message ?? 'RepeatCallTracker halted QA loop.';
-          const report = await this.persistQaReport(project.id, {
-            tier: verifyRes.tier,
-            status: verifyRes.status,
-            verified: false,
-            exitCode: verifyRes.exitCode,
-            attempts: attempt + 1,
-            stdout: verifyRes.stdout,
-            stderr: verifyRes.stderr,
-            digest: verifyRes.digest,
-            haltedReason,
-            updatedAt: Date.now(),
-          });
+          const haltedReason = repeatDecision.message ?? 'RepeatCallTracker halted QA -> Dev fix loop.';
+          const report = await this.persistQaReport(
+            project.id,
+            {
+              tier: verifyRes.tier,
+              status: verifyRes.status,
+              verified: false,
+              exitCode: verifyRes.exitCode,
+              attempts: attempt + 1,
+              stdout: verifyRes.stdout,
+              stderr: verifyRes.stderr,
+              digest: verifyRes.digest,
+              runtimeCheck: verifyRes.runtimeCheck,
+              haltedReason,
+              updatedAt: Date.now(),
+            },
+            project.title,
+            state.requirementFolder,
+          );
           state = { ...state, qaAttempts: attempt + 1, qaReport: report, pauseReason: haltedReason };
           this.qaReport.set(report);
           this.emitEvent('guardrail_pause', project.id, 'verification', 'qa_engineer', haltedReason);
@@ -1485,7 +1659,7 @@ export class FactoryOrchestratorService {
             'guardrail_nudge',
             project.id,
             'verification',
-            'qa_engineer',
+            'engineer',
             repeatDecision.message ?? 'Injected repeat-call corrective nudge.',
             targetFile.path,
           );
@@ -1506,8 +1680,8 @@ export class FactoryOrchestratorService {
             'rlm_inspected',
             project.id,
             'verification',
-            'qa_engineer',
-            `QA RLM depth-${rlmDepth} inspection for ${targetFile.path}`,
+            'engineer',
+            `Developer RLM depth-${rlmDepth} inspection for ${targetFile.path}`,
             targetFile.path,
             { allowed: rlmRes.allowed, tokens: rlmRes.tokens, rlmDepth },
           );
@@ -1546,8 +1720,8 @@ export class FactoryOrchestratorService {
               'file_patched',
               project.id,
               'verification',
-              'qa_engineer',
-              `Patched ${updated.path} via ${patchRes.stage}`,
+              'engineer',
+              `Developer patched ${updated.path} via ${patchRes.stage}`,
               updated.path,
               { stage: patchRes.stage },
             );
@@ -1585,12 +1759,23 @@ export class FactoryOrchestratorService {
             'file_written',
             project.id,
             'verification',
-            'qa_engineer',
-            `Rewrote ${updated.path} during QA fix`,
+            'engineer',
+            `Developer rewrote ${updated.path} to resolve QA feedback`,
             updated.path,
           );
           break;
         }
+      }
+
+      if (failingTask && mutatedFiles.length > 0) {
+        await this.moveTaskStatus(
+          project.id,
+          failingTask.id,
+          'in_review',
+          'engineer',
+          `Developer fixed ${targetFile.path} — resubmitted to QA`,
+          attempt + 1,
+        );
       }
 
       const refreshedFiles = await this.persistence.listFiles(project.id);
@@ -1628,7 +1813,7 @@ export class FactoryOrchestratorService {
   }
 
   // ============================================================================
-  // Phase 5: Documentation & Packaging
+  // Phase 5: Documentation & Packaging (Business Analyst — automatic, no approval gate)
   // ============================================================================
   private async runDocumentationPhase(
     project: FactoryProject,
@@ -1638,18 +1823,19 @@ export class FactoryOrchestratorService {
     const [files, capText] = await Promise.all([
       this.persistence.listFiles(project.id),
       this.hydrateCapabilityText({
-        query: `documentation readme ${project.title}`,
+        query: `business analyst documentation readme ${project.title}`,
         phase: 'documentation',
-        role: 'product_manager',
+        role: 'business_analyst',
         computeMode: project.computeMode,
       }),
     ]);
 
+    const appFiles = files.filter((f) => !isBuddhiDocPath(f.path));
     const items = buildDocumentationPackItems({
       project,
       prd: state.prd,
       blueprint: state.blueprint!,
-      files,
+      files: appFiles,
       qaReport: state.qaReport,
       capabilitiesText: capText,
     });
@@ -1657,7 +1843,7 @@ export class FactoryOrchestratorService {
     const rawReadme = await this.runPackedTurn({
       project,
       phase: 'documentation',
-      role: 'product_manager',
+      role: 'business_analyst',
       items,
       rlmDepth: 0,
       signal,
@@ -1677,6 +1863,17 @@ export class FactoryOrchestratorService {
       'valid',
       state.qaReport?.verified ?? false,
     );
+
+    if (state.requirementFolder) {
+      await this.saveFactoryFile(
+        project.id,
+        buildBuddhiDocPath(state.requirementFolder, 'docs.md'),
+        'markdown',
+        readmeContent,
+        'valid',
+        true,
+      );
+    }
 
     const existing = await this.persistence.listArtifacts(project.id);
     const version =
@@ -1996,6 +2193,8 @@ export class FactoryOrchestratorService {
   private async persistQaReport(
     projectId: string,
     report: FactoryQaReportArtifact,
+    projectTitle?: string,
+    requirementFolder?: string,
   ): Promise<FactoryQaReportArtifact> {
     const existing = await this.persistence.listArtifacts(projectId);
     const version =
@@ -2009,6 +2208,16 @@ export class FactoryOrchestratorService {
       content: report as unknown as Record<string, unknown>,
       createdAt: Date.now(),
     });
+    if (requirementFolder && projectTitle) {
+      await this.saveFactoryFile(
+        projectId,
+        buildBuddhiDocPath(requirementFolder, 'qa-report.md'),
+        'markdown',
+        formatQaReportMarkdown({ requirementFolder, projectTitle, report }),
+        'valid',
+        report.verified,
+      ).catch(() => undefined);
+    }
     return report;
   }
 
@@ -2065,6 +2274,7 @@ export class FactoryOrchestratorService {
     return {
       prd: raw.prd ?? latestPrd,
       blueprint: raw.blueprint ?? latestDag,
+      requirementFolder: raw.requirementFolder,
       nextFileIndex: typeof raw.nextFileIndex === 'number' ? raw.nextFileIndex : 0,
       qaAttempts: typeof raw.qaAttempts === 'number' ? raw.qaAttempts : 0,
       qaReport: raw.qaReport ?? latestQa,
@@ -2134,6 +2344,7 @@ export class FactoryOrchestratorService {
     projectId: string,
     blueprint: FactoryBlueprintDag,
     prd?: FactoryPrdArtifact,
+    requirementFolder?: string,
   ): Promise<void> {
     if (typeof this.persistence.listTasks !== 'function') return;
     try {
@@ -2146,12 +2357,27 @@ export class FactoryOrchestratorService {
       });
       await this.persistence.upsertTasks(tasks);
       this.tasks.set(tasks);
+      if (requirementFolder) {
+        const proj = this.activeProject();
+        await this.saveFactoryFile(
+          projectId,
+          buildBuddhiDocPath(requirementFolder, 'tasks.md'),
+          'markdown',
+          formatTasksMarkdown({
+            requirementFolder,
+            projectTitle: proj?.title ?? projectId,
+            tasks,
+          }),
+          'valid',
+          true,
+        ).catch(() => undefined);
+      }
       this.emitEvent(
         'task_created',
         projectId,
         this.phase(),
         'product_manager',
-        `PM created ${tasks.length} Kanban tasks from Blueprint DAG.`,
+        `PM created ${tasks.length} SOLID/SRP Kanban tasks from Architect Blueprint.`,
       );
     } catch {
       // Keep build resilient if task persistence is mocked in legacy unit tests

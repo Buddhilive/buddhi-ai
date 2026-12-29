@@ -457,7 +457,15 @@ describe('FactoryOrchestratorService state machine', () => {
     expect(completed.currentPhase).toBe('completed');
 
     const files = Array.from(store.files.values());
-    expect(files.map((f) => f.path).sort()).toEqual(['README.md', 'src/index.ts', 'src/math.ts']);
+    expect(files.map((f) => f.path).sort()).toEqual([
+      '.buddhi/001-math-lib/architecture.md',
+      '.buddhi/001-math-lib/docs.md',
+      '.buddhi/001-math-lib/prd.md',
+      '.buddhi/001-math-lib/qa-report.md',
+      'README.md',
+      'src/index.ts',
+      'src/math.ts',
+    ]);
     expect(files.every((f) => f.verified)).toBe(true);
     expect(store.metrics.length).toBe(5);
     expect(store.metrics.every((m) => m.inputTokens <= FACTORY_MAX_ACTIVE_INPUT_TOKENS)).toBe(true);

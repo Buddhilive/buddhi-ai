@@ -1,3 +1,4 @@
+import { isBuddhiDocPath } from './factory-buddhi-docs';
 import type { FactoryFileRecord } from './factory.types';
 
 export type FactoryPreviewMode =
@@ -1708,7 +1709,8 @@ export function buildFactoryLivePreview(
   files: readonly FactoryFileRecord[],
   requestedEntryPath?: string | null,
 ): FactoryLivePreviewResult {
-  if (files.length === 0) {
+  const appFiles = files.filter((f) => !isBuddhiDocPath(f.path));
+  if (appFiles.length === 0) {
     return {
       mode: 'empty',
       entryPath: null,
@@ -1719,11 +1721,11 @@ export function buildFactoryLivePreview(
   }
 
   const fileMap = new Map<string, FactoryFileRecord>();
-  for (const file of files) {
+  for (const file of appFiles) {
     fileMap.set(normalizePreviewPath(file.path), file);
   }
 
-  const baseEntries = listAvailableEntries(files);
+  const baseEntries = listAvailableEntries(appFiles);
   const nextJsPriorityEntries = NEXTJS_ENTRY_PRIORITY.filter((p) => fileMap.has(p));
   const nextJsSubPageEntries = baseEntries
     .filter(

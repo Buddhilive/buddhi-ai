@@ -33,6 +33,7 @@ const KANBAN_COLUMNS: readonly KanbanColumnDef[] = [
 ];
 
 const ROLE_DOT_CLASS: Readonly<Record<FactoryRole, string>> = {
+  business_analyst: 'bg-sky-500',
   product_manager: 'bg-amber-500',
   architect: 'bg-teal-500',
   engineer: 'bg-indigo-500',
@@ -79,6 +80,7 @@ const ROLE_DOT_CLASS: Readonly<Record<FactoryRole, string>> = {
           (change)="roleFilter.set($any($event.target).value)"
         >
           <option value="all">All Roles</option>
+          <option value="business_analyst">Business Analyst</option>
           <option value="product_manager">Product Manager</option>
           <option value="architect">Architect</option>
           <option value="engineer">Engineer</option>

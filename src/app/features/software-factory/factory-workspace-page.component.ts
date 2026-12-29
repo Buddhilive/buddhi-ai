@@ -33,7 +33,10 @@ import { LkButton } from '../../components/ui/button';
 import { LkIcon } from '../../components/ui/icon/icon';
 import { FactoryOrchestratorService } from '../../services/software-factory/factory-orchestrator.service';
 import { FactoryPersistenceService } from '../../services/software-factory/factory-persistence.service';
-import { FactoryPmChatService } from '../../services/software-factory/factory-pm-chat.service';
+import {
+  FactoryPmChatService,
+  makeFactoryMsgId,
+} from '../../services/software-factory/factory-pm-chat.service';
 import {
   type FactoryBlueprintDag,
   type FactoryCheckpointRecord,
@@ -54,6 +57,7 @@ import { LkToastService } from '../../services/toast.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
 import type { FactoryStationId } from './components/factory-pixel-art';
 import type { FactoryPlanRevisionRequest } from './components/factory-plan-gate.component';
+import type { FactoryPrdApprovalEvent } from './components/factory-pm-chat.component';
 import { FactorySimulationCanvasComponent } from './components/factory-simulation-canvas.component';
 import { FactoryWhiteboardComponent } from './components/factory-whiteboard.component';
 import {
@@ -230,6 +234,9 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               [activeTaskId]="isThisActiveProject() ? (orchestrator.activeTask()?.id ?? null) : null"
               [messages]="messages()"
               [isPmResponding]="pmChat.isResponding()"
+              [activeToolStatus]="pmChat.activeToolStatus()"
+              [kbEnabled]="pmChat.kbEnabled()"
+              [openAlexEnabled]="pmChat.openAlexEnabled()"
               [consoleLogs]="isThisActiveProject() ? orchestrator.consoleLogs() : []"
               [streamingText]="isThisActiveProject() ? orchestrator.streamingText() : ''"
               [prd]="effectivePrd()"
@@ -249,6 +256,10 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
               (continueToDocsRequested)="onContinueToDocs()"
               (sendPmMessage)="onSendPmMessage($event)"
               (runPendingTasks)="onRunPendingTasks()"
+              (approvePrd)="onApprovePrd($event)"
+              (requestPrdChanges)="onRequestPrdChanges($event)"
+              (kbEnabledChange)="pmChat.kbEnabled.set($event)"
+              (openAlexEnabledChange)="pmChat.openAlexEnabled.set($event)"
             />
           </aside>
         }
@@ -319,8 +330,8 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected readonly isCheckingSandbox = signal<boolean>(false);
 
   protected readonly workbenchOpen = signal<boolean>(true);
-  protected readonly activeTab = signal<FactoryWorkbenchTab>('preview');
-  protected readonly selectedRole = signal<FactoryRole>('product_manager');
+  protected readonly activeTab = signal<FactoryWorkbenchTab>('chat');
+  protected readonly selectedRole = signal<FactoryRole>('business_analyst');
   protected readonly leaveDialogOpen = signal<boolean>(false);
 
   private leaveResolver: ((allow: boolean) => void) | null = null;
@@ -387,7 +398,11 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected readonly showPlanGate = computed(() => {
     const status = this.effectiveStatus();
     if (status === 'waiting_plan') return true;
-    if (status === 'paused' && Boolean(this.effectivePauseReason() || this.effectiveQaReport())) {
+    if (
+      status === 'paused' &&
+      this.effectivePhase() === 'verification' &&
+      Boolean(this.effectivePauseReason() || this.effectiveQaReport())
+    ) {
       return true;
     }
     return false;
@@ -537,21 +552,74 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
   protected async onSendPmMessage(text: string): Promise<void> {
     const proj = this.project();
     if (!proj) return;
+
+    const trimmed = text.trim();
+    if (!trimmed) return;
+
+    // Optimistic UI update: display the customer's message immediately before LLM inference
+    const customerMessageId = makeFactoryMsgId('msg-cust');
+    const createdAt = Date.now();
+    const optimisticMessage: FactoryMessageRecord = {
+      id: customerMessageId,
+      projectId: proj.id,
+      sender: 'customer',
+      intent: 'change_request',
+      content: trimmed,
+      linkedTaskIds: [],
+      createdAt,
+    };
+    this.messages.update((prev) => [...prev, optimisticMessage]);
+
     try {
       const res = await this.pmChat.sendCustomerMessage({
         project: proj,
-        text,
+        text: trimmed,
         prd: this.effectivePrd(),
         blueprint: this.effectiveBlueprint(),
+        customerMessageId,
+        createdAt,
       });
       await this.refreshProjectData(proj.id);
-      if (res.createdTasks.length > 0 || res.reopenedTasks.length > 0) {
+      if (res.prdDraft) {
+        this.toast.info('Business Analyst drafted a PRD — click Approve PRD to start Architect & PM.');
+      } else if (res.createdTasks.length > 0 || res.reopenedTasks.length > 0) {
         this.toast.success(
-          `PM updated the Kanban board (${res.createdTasks.length} new, ${res.reopenedTasks.length} reopened).`,
+          `Updated the Kanban board (${res.createdTasks.length} new, ${res.reopenedTasks.length} reopened).`,
         );
       }
     } catch (err) {
-      this.toast.error(err instanceof Error ? err.message : 'PM failed to respond.');
+      this.toast.error(err instanceof Error ? err.message : 'Business Analyst failed to respond.');
+    }
+  }
+
+  protected async onApprovePrd(ev: FactoryPrdApprovalEvent): Promise<void> {
+    const proj = this.project();
+    if (!proj) return;
+    try {
+      const updatedMsg = await this.pmChat.updatePrdMessageStatus(ev.message, 'approved');
+      this.messages.update((list) =>
+        list.map((m) => (m.id === updatedMsg.id ? updatedMsg : m)),
+      );
+      this.toast.success('PRD approved — Architect & PM are breaking down SOLID/SRP tasks.');
+      await this.orchestrator.approvePrdAndStartBuild(
+        proj.id,
+        ev.prd,
+        ev.requirementFolder,
+      );
+      await this.refreshProjectData(proj.id);
+    } catch (err) {
+      this.toast.error(err instanceof Error ? err.message : 'Failed to start build from PRD.');
+    }
+  }
+
+  protected async onRequestPrdChanges(message: FactoryMessageRecord): Promise<void> {
+    try {
+      const updatedMsg = await this.pmChat.updatePrdMessageStatus(message, 'revision_requested');
+      this.messages.update((list) =>
+        list.map((m) => (m.id === updatedMsg.id ? updatedMsg : m)),
+      );
+    } catch {
+      // Non-fatal UI status update
     }
   }
 
@@ -581,8 +649,11 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
     this.selectedRole.set(role);
     this.workbenchOpen.set(true);
     switch (role) {
-      case 'product_manager':
+      case 'business_analyst':
         this.activeTab.set('chat');
+        break;
+      case 'product_manager':
+        this.activeTab.set('board');
         break;
       case 'architect':
         this.activeTab.set('plan');
@@ -675,13 +746,30 @@ export class FactoryWorkspacePageComponent implements OnInit, CanDeactivateFacto
       if (proj && proj.status === 'waiting_plan') {
         this.openPlanTab();
       } else if (proj && autoStart && proj.status === 'idle' && !this.orchestrator.isRunning()) {
-        void this.startBuild();
+        this.workbenchOpen.set(true);
+        this.activeTab.set('chat');
+        void this.kickoffBaChat(proj);
       }
     } catch (err) {
       console.error('[FactoryWorkspacePage] Failed to load project:', err);
       this.project.set(null);
     } finally {
       this.isLoading.set(false);
+    }
+  }
+
+  private async kickoffBaChat(proj: FactoryProject): Promise<void> {
+    try {
+      const res = await this.pmChat.kickoffInitialPrd({
+        project: proj,
+        prd: this.effectivePrd(),
+        blueprint: this.effectiveBlueprint(),
+      });
+      if (res) {
+        await this.refreshProjectData(proj.id);
+      }
+    } catch (err) {
+      this.toast.error(err instanceof Error ? err.message : 'Business Analyst failed to draft initial PRD.');
     }
   }
 

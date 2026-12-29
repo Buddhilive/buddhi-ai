@@ -2,7 +2,12 @@ export const FACTORY_DEFAULT_MODEL_ID = 'litert-gemma-4-e4b-it';
 export const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
 export const FACTORY_DEFAULT_BRIDGE_URL = 'http://localhost:8080';
 
-export type FactoryRole = 'product_manager' | 'architect' | 'engineer' | 'qa_engineer';
+export type FactoryRole =
+  | 'business_analyst'
+  | 'product_manager'
+  | 'architect'
+  | 'engineer'
+  | 'qa_engineer';
 
 export type FactoryPhase =
   | 'idle'
@@ -62,7 +67,11 @@ export interface FactoryTaskRecord {
   readonly updatedAt: number;
 }
 
-export type FactoryMessageSender = 'customer' | 'product_manager' | 'system';
+export type FactoryMessageSender =
+  | 'customer'
+  | 'business_analyst'
+  | 'product_manager'
+  | 'system';
 
 export type FactoryMessageIntent =
   | 'brief'
@@ -70,7 +79,17 @@ export type FactoryMessageIntent =
   | 'change_request'
   | 'status'
   | 'plan_delta'
-  | 'delivery';
+  | 'delivery'
+  | 'prd_draft'
+  | 'prd_approved'
+  | 'prd_revision';
+
+export interface FactoryMessageMeta {
+  readonly prdDraft?: FactoryPrdArtifact;
+  readonly prdStatus?: 'draft' | 'approved' | 'revision_requested';
+  readonly requirementFolder?: string;
+  readonly researchSources?: readonly string[];
+}
 
 export interface FactoryMessageRecord {
   readonly id: string;
@@ -79,6 +98,7 @@ export interface FactoryMessageRecord {
   readonly intent?: FactoryMessageIntent;
   readonly content: string;
   readonly linkedTaskIds: readonly string[];
+  readonly meta?: FactoryMessageMeta;
   readonly createdAt: number;
 }
 
@@ -102,6 +122,7 @@ export const FACTORY_PHASE_LABELS: Readonly<Record<FactoryPhase, string>> = {
 };
 
 export const FACTORY_ROLE_LABELS: Readonly<Record<FactoryRole, string>> = {
+  business_analyst: 'Business Analyst',
   product_manager: 'Product Manager',
   architect: 'Architect',
   engineer: 'Engineer',
@@ -206,6 +227,15 @@ export interface FactoryPrdArtifact {
   readonly clarifyingQuestions?: readonly string[];
 }
 
+export interface FactoryQaRuntimeCheckResult {
+  readonly ok: boolean;
+  readonly entryPath: string | null;
+  readonly errors: readonly string[];
+  readonly consoleErrors: readonly string[];
+  readonly renderSummary?: string;
+  readonly durationMs: number;
+}
+
 export interface FactoryQaReportArtifact {
   readonly tier: FactoryComputeTier;
   readonly status: FactoryVerificationStatus;
@@ -215,6 +245,7 @@ export interface FactoryQaReportArtifact {
   readonly stdout: string;
   readonly stderr: string;
   readonly digest?: FactoryLogDigestResult;
+  readonly runtimeCheck?: FactoryQaRuntimeCheckResult;
   readonly fallbackReason?: string;
   readonly haltedReason?: string;
   readonly updatedAt: number;
@@ -223,6 +254,7 @@ export interface FactoryQaReportArtifact {
 export interface FactoryOrchestratorCheckpointState {
   readonly prd?: FactoryPrdArtifact;
   readonly blueprint?: FactoryBlueprintDag;
+  readonly requirementFolder?: string;
   readonly nextFileIndex: number;
   readonly qaAttempts: number;
   readonly qaReport?: FactoryQaReportArtifact;
@@ -770,6 +802,7 @@ export interface FactoryVerificationResult {
   readonly durationMs: number;
   readonly syntaxErrorFiles: readonly string[];
   readonly digest?: FactoryLogDigestResult;
+  readonly runtimeCheck?: FactoryQaRuntimeCheckResult;
   readonly fallbackReason?: string;
   readonly error?: string;
 }

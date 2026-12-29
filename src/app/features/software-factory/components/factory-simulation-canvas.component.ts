@@ -92,13 +92,15 @@ export const FACTORY_STATIONS: readonly FactoryStationDef[] = [
 const USER_APPROVAL_DESK_ANCHOR: GridPos = { col: 10, row: 11 };
 
 const HOME_POSITIONS: Readonly<Record<FactoryRole, GridPos>> = {
-  product_manager: { col: 5, row: 6 },
+  business_analyst: { col: 5, row: 5 },
+  product_manager: { col: 5, row: 7 },
   architect: { col: 11, row: 4 },
   engineer: { col: 15, row: 6 },
   qa_engineer: { col: 15, row: 10 },
 };
 
 const ROLE_ORDER: readonly FactoryRole[] = [
+  'business_analyst',
   'product_manager',
   'architect',
   'engineer',

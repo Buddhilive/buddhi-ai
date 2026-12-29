@@ -1595,6 +1595,7 @@ function mapTaskRow(row: Record<string, unknown>): FactoryTaskRecord {
 }
 
 function mapMessageRow(row: Record<string, unknown>): FactoryMessageRecord {
+  const rawMeta = parseJsonObject(row['meta_json']);
   return {
     id: String(row['id']),
     projectId: String(row['project_id']),
@@ -1602,6 +1603,7 @@ function mapMessageRow(row: Record<string, unknown>): FactoryMessageRecord {
     intent: row['intent'] == null ? undefined : (String(row['intent']) as FactoryMessageIntent),
     content: String(row['content'] ?? ''),
     linkedTaskIds: parseJsonStringArray(row['linked_task_ids']),
+    ...(Object.keys(rawMeta).length > 0 ? { meta: rawMeta as FactoryMessageRecord['meta'] } : {}),
     createdAt: toNumber(row['created_at']),
   };
 }
@@ -1727,12 +1729,13 @@ export async function handleFactoryAppendMessage(
 ): Promise<FactoryMessageRecord> {
   await db.query(
     `INSERT INTO factory_messages (
-      id, project_id, sender, intent, content, linked_task_ids, created_at
-    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+      id, project_id, sender, intent, content, linked_task_ids, meta_json, created_at
+    ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
     ON CONFLICT (id) DO UPDATE SET
       content = EXCLUDED.content,
       intent = EXCLUDED.intent,
-      linked_task_ids = EXCLUDED.linked_task_ids`,
+      linked_task_ids = EXCLUDED.linked_task_ids,
+      meta_json = COALESCE(EXCLUDED.meta_json, factory_messages.meta_json)`,
     [
       message.id,
       message.projectId,
@@ -1740,6 +1743,7 @@ export async function handleFactoryAppendMessage(
       message.intent ?? null,
       message.content,
       JSON.stringify(message.linkedTaskIds),
+      message.meta ? JSON.stringify(message.meta) : null,
       message.createdAt,
     ],
   );

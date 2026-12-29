@@ -174,7 +174,7 @@ const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
             </button>
             <button lkButton type="submit" class="gap-1.5" [disabled]="isSaving()">
               <lk-icon [icon]="PlayIcon" size="xs" />
-              <span>{{ isSaving() ? 'Creating…' : 'Create & Start Build' }}</span>
+              <span>{{ isSaving() ? 'Creating…' : 'Create & Chat with BA' }}</span>
             </button>
           </div>
         </form>

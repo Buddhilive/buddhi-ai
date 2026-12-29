@@ -1,5 +1,7 @@
 import { inject, Injectable } from '@angular/core';
+import { isBuddhiDocPath } from './factory-buddhi-docs';
 import { FactoryHarnessService } from './factory-harness.service';
+import { FactoryRuntimeVerifierService } from './factory-runtime-verifier.service';
 import type {
   FactoryFileRecord,
   FactoryLogDigestResult,
@@ -37,22 +39,24 @@ export function inferVerificationCommand(
 export class FactoryComputeRouter {
   private readonly webcontainer = inject(WebContainerService);
   private readonly harness = inject(FactoryHarnessService);
+  private readonly runtimeVerifier = inject(FactoryRuntimeVerifierService);
 
   async verifyProject(
     request: FactoryVerificationRequest & { readonly extraVerifyChecks?: readonly string[] },
   ): Promise<FactoryVerificationResult> {
     const started = performance.now();
+    const appFiles = request.files.filter((f) => !isBuddhiDocPath(f.path));
 
     // 1. Fast AST syntax pre-check
     let syntaxErrorFiles: readonly string[] = [];
     try {
-      const astResult = await this.harness.indexProjectAst(request.projectId, request.files);
+      const astResult = await this.harness.indexProjectAst(request.projectId, appFiles);
       syntaxErrorFiles = astResult.syntaxErrorFiles;
     } catch {
       syntaxErrorFiles = [];
     }
 
-    const baseCmd = request.command?.trim() || inferVerificationCommand(request.files);
+    const baseCmd = request.command?.trim() || inferVerificationCommand(appFiles);
     const extraChecks = (request.extraVerifyChecks ?? [])
       .map((c) => c.trim())
       .filter((c) => c.length > 0 && c !== baseCmd);
@@ -62,7 +66,7 @@ export class FactoryComputeRouter {
     try {
       await this.webcontainer.syncFiles(
         request.projectId,
-        request.files.map((f) => ({ path: f.path, content: f.content })),
+        appFiles.map((f) => ({ path: f.path, content: f.content })),
       );
 
       const execRes = await this.webcontainer.executeCommand(request.projectId, fullCommand, {
@@ -78,19 +82,48 @@ export class FactoryComputeRouter {
           : undefined,
       });
 
-      const verified = execRes.exitCode === 0 && !execRes.timedOut && syntaxErrorFiles.length === 0;
-      const digest = verified ? undefined : await this.tryDigestLog(execRes.stdout, execRes.stderr);
+      // 2. Hidden verification iframe runtime & console error check
+      const runtimeCheck = await this.runtimeVerifier.verifyAppRuntime(appFiles, {
+        signal: request.signal,
+      });
+      if (!runtimeCheck.ok) {
+        const runtimeMsg = [...runtimeCheck.errors, ...runtimeCheck.consoleErrors].join('\n');
+        request.onChunk?.({
+          stream: 'stderr',
+          data: `[QA Runtime Check Failed]\n${runtimeMsg}\n`,
+          timestamp: Date.now(),
+        });
+      }
+
+      const combinedStderr = [
+        execRes.stderr,
+        !runtimeCheck.ok
+          ? `[Runtime Verification Errors]\n${[...runtimeCheck.errors, ...runtimeCheck.consoleErrors].join('\n')}`
+          : '',
+      ]
+        .filter((s) => s.trim().length > 0)
+        .join('\n\n');
+
+      const verified =
+        execRes.exitCode === 0 &&
+        !execRes.timedOut &&
+        syntaxErrorFiles.length === 0 &&
+        runtimeCheck.ok;
+      const digest = verified
+        ? undefined
+        : await this.tryDigestLog(execRes.stdout, combinedStderr);
 
       return {
         tier: 'webcontainer',
         status: verified ? 'verified' : 'failed',
         verified,
-        exitCode: execRes.exitCode,
+        exitCode: runtimeCheck.ok ? execRes.exitCode : execRes.exitCode || 1,
         stdout: execRes.stdout,
-        stderr: execRes.stderr,
+        stderr: combinedStderr,
         durationMs: Math.round(performance.now() - started),
         syntaxErrorFiles,
         digest,
+        runtimeCheck,
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

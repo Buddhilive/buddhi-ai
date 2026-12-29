@@ -106,8 +106,8 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     kind: 'tool',
     name: 'pm_manage_kanban',
     description:
-      'Create new Kanban tasks or reopen existing tasks on the Software Factory board from Customer <-> PM chat instructions.',
-    tags: ['core', 'pm', 'kanban'],
+      'Create new Kanban tasks or reopen existing tasks on the Software Factory board from Customer <-> BA/PM chat instructions.',
+    tags: ['core', 'pm', 'ba', 'kanban'],
     payload: {
       schema: {
         type: 'object',
@@ -120,8 +120,50 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
       },
     },
     preconditions: [
-      { key: 'role', op: 'eq', value: 'product_manager' },
+      { key: 'role', op: 'in', value: ['business_analyst', 'product_manager'] },
       { key: 'flags', op: 'has', value: 'pm_chat' },
+    ],
+  },
+  {
+    id: 'tool:search_knowledge_base',
+    kind: 'tool',
+    name: 'search_knowledge_base',
+    description:
+      'Search the user local Knowledge Base (RAG) for domain specifications, guidelines, or existing documentation.',
+    tags: ['core', 'ba', 'rag', 'knowledge-base'],
+    payload: {
+      schema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search query for local Knowledge Base.' },
+          topK: { type: 'integer', description: 'Max number of passages to retrieve (default 4).' },
+        },
+        required: ['query'],
+      },
+    },
+    preconditions: [
+      { key: 'role', op: 'eq', value: 'business_analyst' },
+    ],
+  },
+  {
+    id: 'tool:search_openalex',
+    kind: 'tool',
+    name: 'search_openalex',
+    description:
+      'Search OpenAlex academic literature for algorithms, domain research, or best-practice references.',
+    tags: ['core', 'ba', 'research', 'openalex'],
+    payload: {
+      schema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Academic search query for OpenAlex.' },
+          perPage: { type: 'integer', description: 'Number of papers to retrieve (default 3).' },
+        },
+        required: ['query'],
+      },
+    },
+    preconditions: [
+      { key: 'role', op: 'eq', value: 'business_analyst' },
     ],
   },
 
@@ -141,19 +183,19 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     },
     preconditions: [
       { key: 'phase', op: 'eq', value: 'requirements' },
-      { key: 'role', op: 'eq', value: 'product_manager' },
+      { key: 'role', op: 'in', value: ['business_analyst', 'product_manager'] },
     ],
   },
   {
     id: 'skill:blueprint-dag-architect',
     kind: 'skill',
     name: 'blueprint-dag-architect',
-    description: 'Design a topological Next.js 16.x App Router File DAG Blueprint with interfaces and verification command.',
-    tags: ['sop', 'architecture', 'nextjs'],
+    description: 'Design a topological SOLID/SRP Next.js 16.x App Router File DAG Blueprint sized for an 8,000-token context window.',
+    tags: ['sop', 'architecture', 'nextjs', 'solid', 'srp'],
     payload: {
       playbook: [
-        '1. Order files[] topologically: shared types/lib/db first, components and API routes next, app/page.tsx and Vitest tests last.',
-        '2. Follow Next.js App Router conventions (src/app/layout.tsx, src/app/page.tsx, src/app/api/**/route.ts).',
+        '1. Follow SOLID principles, especially Single-Responsibility Principle (SRP): each file must have one focused responsibility so its implementation task fits comfortably inside an 8,000-token context window.',
+        '2. Order files[] topologically: shared types/lib/db first, focused UI components and API routes next, app/page.tsx and Vitest tests last. Never combine unrelated logic into one monolithic file.',
         '3. Specify deterministic verificationCommand (e.g. npx tsc --noEmit && npx vitest run).',
       ].join('\n'),
     },

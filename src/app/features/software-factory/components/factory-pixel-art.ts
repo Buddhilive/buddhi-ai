@@ -36,6 +36,25 @@ export interface FactorySpriteAppearance {
 }
 
 export const FACTORY_AGENT_APPEARANCES: Readonly<Record<FactoryRole, FactorySpriteAppearance>> = {
+  business_analyst: {
+    role: 'business_analyst',
+    shortLabel: 'BA',
+    accentHex: '#0ea5e9',
+    hairBase: '#3b2416',
+    hairHighlight: '#6b4226',
+    hairShadow: '#1e120b',
+    hairStyle: 'bob',
+    skinBase: '#f0c4a0',
+    skinShadow: '#cf9b74',
+    skinHighlight: '#ffe0c7',
+    shirtBase: '#0284c7',
+    shirtHighlight: '#38bdf8',
+    shirtShadow: '#075985',
+    collarColor: '#f0f9ff',
+    pantsBase: '#1e293b',
+    pantsShadow: '#0f172a',
+    shoeColor: '#27272a',
+  },
   product_manager: {
     role: 'product_manager',
     shortLabel: 'PM',

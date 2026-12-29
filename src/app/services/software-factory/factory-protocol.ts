@@ -662,9 +662,10 @@ export function buildArchitecturePackItems(params: {
       required: true,
       priority: 100,
       content: [
-        'ROLE: Software Architect (Software Factory Phase 2 — Architecture Blueprint DAG).',
+        'ROLE: Software Architect (Software Factory Phase 2 — SOLID/SRP Architecture Blueprint DAG).',
         `TARGET PRESET: ${params.project.preset} (${fileRange}).`,
-        'Order files[] topologically: leaf types/utils first, entrypoints and tests last. No dependency cycles.',
+        'Apply SOLID principles, especially Single-Responsibility Principle (SRP): decompose the app into focused, cohesive files so each file can be implemented cleanly within an 8,000-token context window (<= 5,600 active input tokens).',
+        'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last. No dependency cycles.',
         'OUTPUT CONTRACT: Return ONLY valid JSON:',
         '{ "files": [{ "path": string, "language": string, "purpose": string, "dependencies": string[], "exports"?: string[] }], "interfaces": string[], "verificationCommand": string, "decisions": string[] }',
       ].join('\n'),
@@ -912,14 +913,15 @@ export function buildDocumentationPackItems(params: {
 }): FactoryPackItem[] {
   const items: FactoryPackItem[] = [
     {
-      id: 'sop:pm_docs',
+      id: 'sop:ba_docs',
       bucket: 'sop',
       required: true,
       priority: 100,
       content: [
-        'ROLE: Product Manager (Software Factory Phase 5 — Documentation).',
-        'Write a clear, concise README.md grounded strictly in the verified file manifest and verification command.',
-        'Output ONLY raw Markdown for README.md.',
+        'ROLE: Business Analyst (Software Factory Phase 5 — Final Documentation).',
+        'Write clear, concise project documentation (Markdown) grounded strictly in the approved PRD, verified file manifest, and QA verification summary.',
+        'Include: Overview, Implemented Features, Architecture & File Map, and Verification Status.',
+        'Output ONLY raw Markdown.',
       ].join('\n'),
     },
   ];
@@ -1110,6 +1112,279 @@ export interface PmChatParsedResponse {
   readonly newTasks: readonly PmChatNewTaskSpec[];
   readonly reopenTaskKeys: readonly string[];
   readonly shouldRunPendingTasks: boolean;
+}
+
+export interface BaChatToolCall {
+  readonly tool: 'search_knowledge_base' | 'search_openalex';
+  readonly query: string;
+}
+
+export interface BaChatParsedResponse {
+  readonly toolCall?: BaChatToolCall;
+  readonly reply: string;
+  readonly intent:
+    | 'clarification'
+    | 'change_request'
+    | 'status'
+    | 'plan_delta'
+    | 'prd_draft';
+  readonly customerInstruction?: string;
+  readonly prdDraft?: FactoryPrdArtifact;
+  readonly requirementName?: string;
+  readonly newTasks: readonly PmChatNewTaskSpec[];
+  readonly reopenTaskKeys: readonly string[];
+  readonly shouldRunPendingTasks: boolean;
+}
+
+export function buildBaChatPackItems(params: {
+  readonly project: FactoryProject;
+  readonly prd: FactoryPrdArtifact | null;
+  readonly blueprint: FactoryBlueprintDag | null;
+  readonly tasks: readonly FactoryTaskRecord[];
+  readonly recentMessages: readonly FactoryMessageRecord[];
+  readonly customerMessage: string;
+  readonly episodicText: string;
+  readonly capabilitiesText: string;
+  readonly kbEnabled: boolean;
+  readonly openAlexEnabled: boolean;
+  readonly researchContext?: string;
+  readonly allowResearchTools: boolean;
+}): FactoryPackItem[] {
+  const availableTools: string[] = [];
+  if (params.allowResearchTools && params.kbEnabled) {
+    availableTools.push('{"tool":"search_knowledge_base","query":"..."}');
+  }
+  if (params.allowResearchTools && params.openAlexEnabled) {
+    availableTools.push('{"tool":"search_openalex","query":"..."}');
+  }
+
+  const toolLine =
+    availableTools.length > 0
+      ? `RESEARCH TOOLS (optional — emit ONLY this JSON if you need domain facts before answering): ${availableTools.join(' OR ')}`
+      : 'Research tool calls are disabled for this turn; emit your final BA response JSON directly.';
+
+  const items: FactoryPackItem[] = [
+    {
+      id: 'sop:ba_chat',
+      bucket: 'sop',
+      required: true,
+      priority: 100,
+      content: [
+        'ROLE: Business Analyst (BuddhiAI Software Factory — Customer Requirements & PRD Lead).',
+        'You talk directly with the Customer to clarify requirements, research domain knowledge (Knowledge Base / OpenAlex), draft PRDs, and queue small fixes.',
+        toolLine,
+        'FINAL RESPONSE CONTRACT — Return ONLY valid JSON matching this schema:',
+        '{"reply":"concise reply to customer","intent":"clarification|prd_draft|change_request|status|plan_delta","requirementName":"short-kebab-slug","prdDraft":{"goals":["..."],"userStories":["..."],"acceptanceCriteria":["..."],"constraints":["..."]},"customerInstruction":"optional short rule to remember","newTasks":[{"title":"...","description":"...","priority":"high|medium|low","filePath":"src/...","language":"tsx|typescript|css","acceptanceCriteria":["..."]}],"reopenTaskKeys":["T-01"],"shouldRunPendingTasks":false}',
+        'RULES:',
+        '1. When the customer describes a new app or a major new feature (or when no PRD exists yet), set intent="prd_draft", include a complete "prdDraft" (non-empty goals and acceptanceCriteria) and "requirementName", and ask the customer to click "Approve PRD" to hand off to Architect -> PM -> Developer.',
+        '2. For small bug fixes or minor UI tweaks on an already-built project, omit prdDraft and populate newTasks or reopenTaskKeys instead.',
+        '3. Keep every requirement scoped so Architect & PM can break it into SOLID/SRP tasks fitting an 8,000-token context window.',
+      ].join('\n'),
+    },
+  ];
+
+  if (params.capabilitiesText) {
+    items.push({
+      id: 'cap:ba_chat',
+      bucket: 'capabilities',
+      priority: 75,
+      content: params.capabilitiesText,
+    });
+  }
+
+  if (params.episodicText) {
+    items.push({
+      id: 'epi:ba_chat',
+      bucket: 'episodic',
+      priority: 75,
+      content: `EPISODIC NOTES & CUSTOMER INSTRUCTIONS:\n${params.episodicText}`,
+    });
+  }
+
+  const astLines = [
+    `PROJECT: ${params.project.title} (status=${params.project.status}, phase=${params.project.currentPhase}, preset=${params.project.preset})`,
+    `BRIEF: ${params.project.brief}`,
+    params.prd ? `CURRENT PRD GOALS: ${params.prd.goals.join('; ')}` : 'CURRENT PRD: (Not drafted yet)',
+    params.blueprint
+      ? `FILES:\n${params.blueprint.files.map((f) => `- ${f.path}: ${f.purpose}`).join('\n')}`
+      : 'FILES: (Architecture not created yet)',
+    formatKanbanSummaryForPrompt(params.tasks),
+  ];
+
+  items.push({
+    id: 'ast:ba_context',
+    bucket: 'ast_blueprint',
+    required: true,
+    priority: 90,
+    content: astLines.join('\n\n'),
+  });
+
+  const history = params.recentMessages
+    .slice(-4)
+    .map((m) => `${m.sender.toUpperCase()}: ${m.content}`)
+    .join('\n');
+
+  items.push({
+    id: 'work:ba_chat_turn',
+    bucket: 'working',
+    required: true,
+    priority: 100,
+    content: [
+      params.researchContext ? `RESEARCH RESULTS:\n${params.researchContext}` : '',
+      history ? `RECENT CHAT:\n${history}` : '',
+      `LATEST CUSTOMER MESSAGE:\n${params.customerMessage}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  });
+
+  return items;
+}
+
+export function parseBaChatResponse(raw: string): BaChatParsedResponse {
+  const jsonRes = extractJsonObject(raw);
+  if (!jsonRes.ok) {
+    return {
+      reply: raw.trim() || 'Understood. Let me know if you want me to draft the PRD.',
+      intent: 'clarification',
+      newTasks: [],
+      reopenTaskKeys: [],
+      shouldRunPendingTasks: false,
+    };
+  }
+
+  const obj = jsonRes.value;
+  const rawTool = typeof obj['tool'] === 'string' ? obj['tool'].trim() : '';
+  const rawQuery = typeof obj['query'] === 'string' ? obj['query'].trim() : '';
+  if (
+    (rawTool === 'search_knowledge_base' || rawTool === 'search_openalex') &&
+    rawQuery.length > 0
+  ) {
+    return {
+      toolCall: { tool: rawTool, query: rawQuery },
+      reply: '',
+      intent: 'clarification',
+      newTasks: [],
+      reopenTaskKeys: [],
+      shouldRunPendingTasks: false,
+    };
+  }
+
+  const base = parsePmChatResponse(raw);
+  let prdDraft: FactoryPrdArtifact | undefined;
+  if (obj['prdDraft'] && typeof obj['prdDraft'] === 'object' && !Array.isArray(obj['prdDraft'])) {
+    const parsedPrd = parsePrdArtifact(JSON.stringify(obj['prdDraft']));
+    if (parsedPrd.ok) {
+      prdDraft = parsedPrd.value;
+    }
+  }
+
+  const rawIntent = typeof obj['intent'] === 'string' ? obj['intent'].trim() : base.intent;
+  const intent: BaChatParsedResponse['intent'] = prdDraft
+    ? 'prd_draft'
+    : rawIntent === 'prd_draft' ||
+        rawIntent === 'change_request' ||
+        rawIntent === 'status' ||
+        rawIntent === 'plan_delta'
+      ? rawIntent
+      : 'clarification';
+
+  const requirementName =
+    typeof obj['requirementName'] === 'string' && obj['requirementName'].trim()
+      ? obj['requirementName'].trim()
+      : undefined;
+
+  return {
+    reply: base.reply,
+    intent,
+    customerInstruction: base.customerInstruction,
+    prdDraft,
+    requirementName,
+    newTasks: base.newTasks,
+    reopenTaskKeys: base.reopenTaskKeys,
+    shouldRunPendingTasks: base.shouldRunPendingTasks,
+  };
+}
+
+export function buildDeveloperQaFixPackItems(params: {
+  readonly blueprint: FactoryBlueprintDag;
+  readonly targetFile: FactoryFileRecord;
+  readonly qaComment: string;
+  readonly digest: FactoryLogDigestResult | undefined;
+  readonly fallbackStderr: string;
+  readonly capabilitiesText: string;
+  readonly episodicText: string;
+  readonly allowRlm: boolean;
+  readonly rlmSliceText?: string;
+  readonly nudgeMessage?: string;
+  readonly attempt: number;
+}): FactoryPackItem[] {
+  const items: FactoryPackItem[] = [
+    {
+      id: 'sop:dev_qa_fix',
+      bucket: 'sop',
+      required: true,
+      priority: 100,
+      content: [
+        `ROLE: Software Engineer (Fixing QA-Rejected Task — Cycle ${params.attempt}/${FACTORY_MAX_QA_RETRIES}).`,
+        'QA failed verification and posted a review comment explaining the errors. Fix the root cause cleanly.',
+        'Return ONLY valid JSON choosing one action:',
+        '1. {"action":"patch_file","path":"...","search":"unique existing block","replace":"fixed block","bugLesson":"short lesson"}',
+        '2. {"action":"write_file","path":"...","language":"...","content":"full fixed file","bugLesson":"short lesson"}',
+        params.allowRlm
+          ? '3. {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} (at most once per attempt)'
+          : '',
+        'Fix the actual bug; never delete or weaken tests.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    },
+  ];
+  if (params.capabilitiesText) {
+    items.push({
+      id: 'cap:dev_fix',
+      bucket: 'capabilities',
+      priority: 80,
+      content: params.capabilitiesText,
+    });
+  }
+  if (params.episodicText) {
+    items.push({
+      id: 'epi:dev_fix',
+      bucket: 'episodic',
+      priority: 75,
+      content: `EPISODIC NOTES:\n${params.episodicText}`,
+    });
+  }
+  items.push({
+    id: 'ast:dev_fix_target',
+    bucket: 'ast_blueprint',
+    required: true,
+    priority: 95,
+    content: [
+      `VERIFICATION COMMAND: ${params.blueprint.verificationCommand}`,
+      `TARGET FILE: ${params.targetFile.path} (${params.targetFile.language})`,
+      `CURRENT SOURCE:\n\`\`\`${params.targetFile.language}\n${params.targetFile.content}\n\`\`\``,
+    ].join('\n\n'),
+  });
+
+  const errorBlock = params.digest?.digest || params.fallbackStderr.slice(0, 1200);
+  items.push({
+    id: 'work:dev_fix_error',
+    bucket: 'working',
+    required: true,
+    priority: 100,
+    content: [
+      `QA REVIEW COMMENT:\n${params.qaComment}`,
+      `ERROR DETAILS:\n${errorBlock}`,
+      params.rlmSliceText ? `RLM DEPTH-1 INSPECTION RESULT:\n${params.rlmSliceText}` : '',
+      params.nudgeMessage ? `GUARDRAIL NOTICE:\n${params.nudgeMessage}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  });
+
+  return items;
 }
 
 export function buildPmChatPackItems(params: {
