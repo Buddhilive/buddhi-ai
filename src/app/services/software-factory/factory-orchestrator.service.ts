@@ -65,6 +65,7 @@ import {
   formatProgressiveCapabilitiesForPrompt,
   inferLanguageFromPath,
   isTestFilePath,
+  normalizeTestRelativeImports,
   parseBlueprintDag,
   parseCodingResponse,
   parsePrdArtifact,
@@ -2299,11 +2300,16 @@ export class FactoryOrchestratorService {
     if (!parsed.ok || parsed.value.kind !== 'code') {
       return undefined;
     }
+    const normalizedTestContent = normalizeTestRelativeImports(
+      parsed.value.content,
+      testPath,
+      blueprint.files.map((f) => f.path),
+    );
     let testRecord = await this.saveFactoryFile(
       project.id,
       testPath,
       testLang,
-      parsed.value.content,
+      normalizedTestContent,
       'pending',
       false,
     );
@@ -2313,7 +2319,7 @@ export class FactoryOrchestratorService {
       project.id,
       testPath,
       testLang,
-      parsed.value.content,
+      normalizedTestContent,
       hasSyntaxError ? 'syntax_error' : 'valid',
       false,
     );
@@ -3159,11 +3165,16 @@ export class FactoryOrchestratorService {
 
       const parsed = parseCodingResponse(raw, false, false);
       if (parsed.ok && parsed.value.kind === 'code') {
+        const normalizedTestContent = normalizeTestRelativeImports(
+          parsed.value.content,
+          testPath,
+          blueprint.files.map((f) => f.path),
+        );
         let testRecord = await this.saveFactoryFile(
           project.id,
           testPath,
           testLang,
-          parsed.value.content,
+          normalizedTestContent,
           'pending',
           false,
         );
@@ -3173,7 +3184,7 @@ export class FactoryOrchestratorService {
           project.id,
           testPath,
           testLang,
-          parsed.value.content,
+          normalizedTestContent,
           hasSyntaxError ? 'syntax_error' : 'valid',
           false,
         );
@@ -4789,6 +4800,19 @@ export class FactoryOrchestratorService {
       );
 
       return text;
+    } catch (err) {
+      if (this.activePhaseTrace && this.activePhaseTrace.projectId === params.project.id) {
+        const elapsedMs = Math.max(1, Math.round(performance.now() - started));
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        const partial = this.streamingText().slice(0, 1200);
+        this.traceStore.finishSpan(params.project.id, this.activePhaseTrace.id, llmSpanId, {
+          status: 'error',
+          durationMs: elapsedMs,
+          error: errorMessage,
+          ...(partial ? { output: partial } : {}),
+        });
+      }
+      throw err;
     } finally {
       this.isTurnActive.set(false);
     }

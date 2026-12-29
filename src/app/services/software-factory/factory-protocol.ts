@@ -1107,6 +1107,67 @@ export function deriveTestPathForSourceFile(sourcePath: string): string | null {
   return null;
 }
 
+/**
+ * Computes a TypeScript/ESM relative import specifier (without extension) from `fromFile` to `toFile`.
+ * Example: ("src/lib/data.test.ts", "src/lib/data.ts") => "./data"
+ */
+export function computeRelativeImportSpecifier(fromFile: string, toFile: string): string {
+  const fromParts = fromFile.replace(/\\/g, '/').replace(/^\/+/, '').split('/');
+  fromParts.pop(); // directory of fromFile
+  const toNorm = toFile.replace(/\\/g, '/').replace(/^\/+/, '');
+  const toParts = toNorm.replace(/\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/, '').split('/');
+  let common = 0;
+  while (
+    common < fromParts.length &&
+    common < toParts.length - 1 &&
+    fromParts[common] === toParts[common]
+  ) {
+    common++;
+  }
+  const up = fromParts.length - common;
+  const down = toParts.slice(common).join('/');
+  return up === 0 ? `./${down}` : `${'../'.repeat(up)}${down}`;
+}
+
+/**
+ * Deterministically rewrites broken relative imports in generated test files (e.g. `../src/lib/data`
+ * inside `src/lib/data.test.ts` -> `./data`) when the referenced file exists in `knownSourcePaths`.
+ */
+export function normalizeTestRelativeImports(
+  content: string,
+  testPath: string,
+  knownSourcePaths: readonly string[],
+): string {
+  const stripExt = (p: string): string =>
+    p.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/, '');
+  const byStem = new Map<string, string>();
+  for (const p of knownSourcePaths) {
+    byStem.set(stripExt(p), p);
+  }
+  const rewrite = (spec: string): string => {
+    if (!spec.startsWith('.')) return spec;
+    const strippedSpec = spec.replace(/\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/, '');
+    const srcMatch = strippedSpec.match(/^(?:\.\.\/)+src\/(.+)$|^\.\/src\/(.+)$/);
+    if (srcMatch) {
+      const candidateStem = `src/${srcMatch[1] ?? srcMatch[2]}`;
+      const match = byStem.get(candidateStem);
+      if (match) {
+        return computeRelativeImportSpecifier(testPath, match);
+      }
+    }
+    return spec;
+  };
+  return content
+    .replace(
+      /(from\s+['"])(\.[^'"]+)(['"])/g,
+      (_m, pre: string, spec: string, post: string) => `${pre}${rewrite(spec)}${post}`,
+    )
+    .replace(
+      /(import\s+['"])(\.[^'"]+)(['"])/g,
+      (_m, pre: string, spec: string, post: string) => `${pre}${rewrite(spec)}${post}`,
+    );
+}
+
 export function buildTddSpecPackItems(params: {
   readonly project: FactoryProject;
   readonly prd: FactoryPrdArtifact | undefined;
@@ -1164,6 +1225,14 @@ export function buildTddSpecPackItems(params: {
       .join('\n\n'),
   });
 
+  const targetImport = computeRelativeImportSpecifier(
+    params.targetTestPath,
+    params.targetSourceFile.path,
+  );
+  const depImportHints = params.targetSourceFile.dependencies
+    .filter((d) => !d.endsWith('.css'))
+    .map((d) => `${d} -> "${computeRelativeImportSpecifier(params.targetTestPath, d)}"`);
+
   items.push({
     id: 'work:tdd_target',
     bucket: 'working',
@@ -1173,12 +1242,13 @@ export function buildTddSpecPackItems(params: {
       `PROJECT: ${params.project.title}`,
       `TEST FILE TO WRITE: ${params.targetTestPath} (${testLang})`,
       `TARGET MODULE UNDER TEST: ${params.targetSourceFile.path} (${params.targetSourceFile.language})`,
+      `REQUIRED IMPORT SPECIFIER FOR TARGET: "${targetImport}" (use this exact relative path; do NOT prefix with "../src/")`,
       `MODULE PURPOSE: ${params.targetSourceFile.purpose}`,
       params.targetSourceFile.exports && params.targetSourceFile.exports.length > 0
         ? `REQUIRED EXPORTS TO TEST: ${params.targetSourceFile.exports.join(', ')}`
         : '',
-      params.targetSourceFile.dependencies.length > 0
-        ? `MODULE DEPENDENCIES: ${params.targetSourceFile.dependencies.join(', ')}`
+      depImportHints.length > 0
+        ? `DEPENDENCY IMPORT SPECIFIERS: ${depImportHints.join(', ')}`
         : '',
     ]
       .filter(Boolean)
