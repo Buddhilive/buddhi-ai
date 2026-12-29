@@ -471,6 +471,116 @@ export function parseLoadSkillAction(raw: string): readonly string[] | null {
   return ids.length > 0 ? Array.from(new Set(ids)) : null;
 }
 
+const FILE_ENVELOPE_KEYS = new Set([
+  'action',
+  'tool',
+  'path',
+  'filePath',
+  'file_path',
+  'filename',
+  'language',
+  'lang',
+  'content',
+  'bugLesson',
+  'description',
+  'purpose',
+]);
+
+function stripSingleOuterCodeFence(text: string): string {
+  const trimmed = text.trim();
+  const match = /^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```$/.exec(trimmed);
+  return match ? match[1] : text;
+}
+
+function extractEnvelopeContent(obj: Record<string, unknown>): string | null {
+  const content = obj['content'];
+  if (typeof content !== 'string' || content.trim().length === 0) {
+    return null;
+  }
+
+  const action =
+    typeof obj['action'] === 'string'
+      ? obj['action'].trim()
+      : typeof obj['tool'] === 'string'
+        ? obj['tool'].trim()
+        : '';
+  const isExplicitWriteFile = action === 'write_file';
+
+  const hasPathKey =
+    (typeof obj['path'] === 'string' && obj['path'].trim().length > 0) ||
+    (typeof obj['filePath'] === 'string' && obj['filePath'].trim().length > 0) ||
+    (typeof obj['file_path'] === 'string' && obj['file_path'].trim().length > 0) ||
+    (typeof obj['filename'] === 'string' && obj['filename'].trim().length > 0);
+
+  const keys = Object.keys(obj);
+  const allEnvelopeKeys = keys.every((k) => FILE_ENVELOPE_KEYS.has(k));
+
+  if (!isExplicitWriteFile && !(hasPathKey && allEnvelopeKeys)) {
+    return null;
+  }
+
+  const unwrapped = stripSingleOuterCodeFence(content).replace(/\s+$/, '\n');
+  return unwrapped.trim().length > 0 ? unwrapped : null;
+}
+
+function looksLikeSourceCodeStart(text: string): boolean {
+  const firstLine = text.trimStart();
+  return /^(?:import\s|export\s|'use\s|"use\s|\/\/|\/\*|const\s|let\s|var\s|function\s|async\s+function\s|interface\s|type\s|class\s|enum\s|<[A-Za-z!]|@|def\s|fn\s|pub\s|#include\b)/.test(
+    firstLine,
+  );
+}
+
+/**
+ * Unwraps a `write_file`-style JSON envelope (`{"path":...,"language":...,"content":"..."}`
+ * or `{"action":"write_file",...}`) into its inner file source string.
+ * Returns `null` for legitimate JSON files (e.g. package.json) or normal source code.
+ */
+export function unwrapJsonFileEnvelope(raw: string, allowEmbeddedScan = false): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // 1. Direct top-level JSON object
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const content = extractEnvelopeContent(parsed as Record<string, unknown>);
+        if (content !== null) return content;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Single fenced block containing a top-level JSON object
+  const singleFence = /^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```$/.exec(trimmed);
+  if (singleFence) {
+    const inner = singleFence[1].trim();
+    if (inner.startsWith('{') && inner.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(inner);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const content = extractEnvelopeContent(parsed as Record<string, unknown>);
+          if (content !== null) return content;
+        }
+      } catch {
+        // fall through
+      }
+    }
+  }
+
+  // 3. Embedded JSON object with brief surrounding prose (only when text does not look like code)
+  if (allowEmbeddedScan && !looksLikeSourceCodeStart(trimmed)) {
+    const jsonRes = extractJsonObject(trimmed);
+    if (jsonRes.ok) {
+      const content = extractEnvelopeContent(jsonRes.value);
+      if (content !== null) return content;
+    }
+  }
+
+  return null;
+}
+
 /**
  * Extracts code from a Coding phase turn, or recognizes a `load_skill` or Depth-1 `inspect_ast`
  * JSON request when permitted.
@@ -523,6 +633,13 @@ export function parseCodingResponse(
     }
   }
 
+  // Unwrap whole-response JSON file envelope (bare or single outer fence) before non-greedy
+  // fence splitting, so nested ``` fences inside JSON `"content"` strings do not truncate it.
+  const unwrappedWhole = unwrapJsonFileEnvelope(trimmed, false);
+  if (unwrappedWhole !== null) {
+    return { ok: true, value: { kind: 'code', content: unwrappedWhole } };
+  }
+
   // Extract largest fenced code block if present
   const fenceRegex = /```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/g;
   let bestBlock: string | null = null;
@@ -535,11 +652,20 @@ export function parseCodingResponse(
   }
 
   if (bestBlock !== null) {
+    const unwrapped = unwrapJsonFileEnvelope(bestBlock, false);
+    if (unwrapped !== null) {
+      return { ok: true, value: { kind: 'code', content: unwrapped } };
+    }
     const code = bestBlock.replace(/\s+$/, '\n');
     if (code.trim().length === 0) {
       return { ok: false, error: 'Code fence was empty.' };
     }
     return { ok: true, value: { kind: 'code', content: code } };
+  }
+
+  const unwrappedRaw = unwrapJsonFileEnvelope(trimmed, true);
+  if (unwrappedRaw !== null) {
+    return { ok: true, value: { kind: 'code', content: unwrappedRaw } };
   }
 
   return { ok: true, value: { kind: 'code', content: trimmed + '\n' } };
@@ -550,7 +676,18 @@ export function parseQaActionResponse(raw: string): ParseResult<QaModelAction> {
   if (!jsonRes.ok) return jsonRes;
 
   const obj = jsonRes.value;
-  const action = typeof obj['action'] === 'string' ? obj['action'].trim() : '';
+  let action = typeof obj['action'] === 'string' ? obj['action'].trim() : '';
+  if (!action) {
+    if (
+      typeof obj['path'] === 'string' &&
+      typeof obj['search'] === 'string' &&
+      typeof obj['replace'] === 'string'
+    ) {
+      action = 'patch_file';
+    } else if (typeof obj['path'] === 'string' && typeof obj['content'] === 'string') {
+      action = 'write_file';
+    }
+  }
   const bugLesson =
     typeof obj['bugLesson'] === 'string' && obj['bugLesson'].trim().length > 0
       ? obj['bugLesson'].trim()
@@ -593,10 +730,11 @@ export function parseQaActionResponse(raw: string): ParseResult<QaModelAction> {
 
   if (action === 'write_file') {
     const rawPath = typeof obj['path'] === 'string' ? obj['path'].trim() : '';
-    const content = typeof obj['content'] === 'string' ? obj['content'] : '';
-    if (!rawPath || !content.trim()) {
+    const rawContent = typeof obj['content'] === 'string' ? obj['content'] : '';
+    if (!rawPath || !rawContent.trim()) {
       return { ok: false, error: 'write_file requires non-empty "path" and "content".' };
     }
+    const content = unwrapJsonFileEnvelope(rawContent, false) ?? rawContent;
     const language =
       typeof obj['language'] === 'string' && obj['language'].trim().length > 0
         ? obj['language'].trim().toLowerCase()
@@ -891,7 +1029,7 @@ export function buildTddSpecPackItems(params: {
         'ROLE: QA Engineer (Software Factory Phase 2.8 — TDD Test Specification Authoring).',
         'Write a focused, deterministic failing Vitest + React Testing Library test file BEFORE implementation begins.',
         'Verify the target module exports, SOLID/SRP contract, and PRD acceptance criteria using pure unit/component assertions (no external network calls or real timers).',
-        `Output ONLY the complete test file inside a single fenced code block (\`\`\`${testLang} ... \`\`\`). Do not emit prose.`,
+        `Output ONLY the complete test file inside a single fenced code block (\`\`\`${testLang} ... \`\`\`). Do NOT wrap it in a JSON object or emit prose.`,
       ].join('\n'),
     },
   ];
@@ -968,8 +1106,8 @@ export function buildCodingPackItems(params: {
   readonly failingTestSpecText?: string;
 }): FactoryPackItem[] {
   const rlmInstruction = params.allowRlm
-    ? 'If you MUST inspect a dependency or project memory before coding (max depth 1), you may emit ONE JSON object: {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} OR {"action":"search_memory","query":"<keywords>"}. Otherwise output ONLY the complete file inside a single fenced code block.'
-    : 'Output ONLY the complete file source inside a single fenced code block (```<lang> ... ```). Do not emit prose.';
+    ? 'If you MUST inspect a dependency or project memory before coding (max depth 1), you may emit ONE JSON object: {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} OR {"action":"search_memory","query":"<keywords>"}. Otherwise output ONLY the raw file source inside a single fenced code block (```<lang> ... ```). Do NOT wrap the file in a JSON object like {"path":...,"content":...}.'
+    : 'Output ONLY the complete raw file source inside a single fenced code block (```<lang> ... ```). Do NOT wrap the file in a JSON object or emit prose.';
 
   const items: FactoryPackItem[] = [
     {
@@ -1066,7 +1204,7 @@ export function buildCodingTddRetryPackItems(params: {
       content: [
         `ROLE: Software Engineer (TDD Green-Refactor Fix ${params.attempt}/${FACTORY_MAX_TDD_DEV_RETRIES}).`,
         'The QA-authored Vitest/RTL test failed against your implementation. Fix the implementation cleanly while keeping SOLID/SRP boundaries.',
-        `Output ONLY the complete fixed source for ${params.targetFile.path} inside a single fenced code block (\`\`\`${params.targetFile.language} ... \`\`\`).`,
+        `Output ONLY the complete raw fixed source for ${params.targetFile.path} inside a single fenced code block (\`\`\`${params.targetFile.language} ... \`\`\`). Do NOT wrap it in a JSON object.`,
       ].join('\n'),
     },
     {
@@ -1103,7 +1241,7 @@ export function buildSyntaxRepairPackItems(params: {
       content: [
         'ROLE: Software Engineer (Immediate AST Syntax Repair).',
         'web-tree-sitter detected a syntax error in the file you just wrote.',
-        'Fix the syntax error while preserving all logic and exports. Return ONLY the complete fixed file inside a single fenced code block.',
+        'Fix the syntax error while preserving all logic and exports. Return ONLY the complete raw fixed file inside a single fenced code block. Do NOT wrap it in a JSON object.',
       ].join('\n'),
     },
     {
@@ -1212,7 +1350,7 @@ export function buildDocumentationPackItems(params: {
         'ROLE: Business Analyst (Software Factory Phase 5 — Final Documentation).',
         'Write clear, concise project documentation (Markdown) grounded strictly in the approved PRD, verified file manifest, and QA verification summary.',
         'Include: Overview, Implemented Features, Architecture & File Map, and Verification Status.',
-        'Output ONLY raw Markdown.',
+        'Output ONLY raw Markdown. Do NOT wrap it in a JSON object.',
       ].join('\n'),
     },
   ];

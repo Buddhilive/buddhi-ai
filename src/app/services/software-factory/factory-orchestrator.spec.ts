@@ -23,6 +23,7 @@ import {
   parseCodingResponse,
   parsePrdArtifact,
   parseQaActionResponse,
+  unwrapJsonFileEnvelope,
   validateAndSortBlueprintDag,
 } from './factory-protocol';
 import {
@@ -324,6 +325,74 @@ describe('factory-protocol parsers & DAG validator', () => {
     expect(qaPatch.ok).toBe(true);
     if (qaPatch.ok) {
       expect(qaPatch.value.action).toBe('patch_file');
+    }
+  });
+
+  it('unwraps write_file JSON envelopes in parseCodingResponse without corrupting real JSON or TS files', () => {
+    const tsxSource = `import React from 'react';\n\nexport default function ContactPage() {\n  return <div>Hello</div>;\n}\n`;
+    const envelopeJson = JSON.stringify({
+      path: 'src/app/contact/page.tsx',
+      language: 'react/nextjs/typescript/tailwind css',
+      content: tsxSource,
+    });
+
+    // 1. Bare JSON envelope
+    const bare = parseCodingResponse(envelopeJson, true, true);
+    expect(bare.ok).toBe(true);
+    if (bare.ok && bare.value.kind === 'code') {
+      expect(bare.value.content).toBe(tsxSource);
+    }
+
+    // 2. Fenced ```json envelope
+    const fencedJson = parseCodingResponse(`\`\`\`json\n${envelopeJson}\n\`\`\``, false, false);
+    expect(fencedJson.ok).toBe(true);
+    if (fencedJson.ok && fencedJson.value.kind === 'code') {
+      expect(fencedJson.value.content).toBe(tsxSource);
+    }
+
+    // 3. Fenced ```tsx envelope with action: "write_file"
+    const actionEnvelope = JSON.stringify({
+      action: 'write_file',
+      path: 'src/app/contact/page.tsx',
+      language: 'tsx',
+      content: `\`\`\`tsx\n${tsxSource}\`\`\``,
+    });
+    const fencedAction = parseCodingResponse(`\`\`\`tsx\n${actionEnvelope}\n\`\`\``, false, false);
+    expect(fencedAction.ok).toBe(true);
+    if (fencedAction.ok && fencedAction.value.kind === 'code') {
+      expect(fencedAction.value.content).toBe(tsxSource);
+    }
+
+    // 4. Envelope preceded by prose
+    const proseWrapped = parseCodingResponse(`Here is the file:\n${envelopeJson}`, false, false);
+    expect(proseWrapped.ok).toBe(true);
+    if (proseWrapped.ok && proseWrapped.value.kind === 'code') {
+      expect(proseWrapped.value.content).toBe(tsxSource);
+    }
+
+    // 5. Legitimate JSON file (e.g. package.json / data JSON) must NOT be unwrapped
+    const pkgJson = JSON.stringify({ name: 'demo', version: '1.0.0', content: 'not-a-file' }, null, 2);
+    expect(unwrapJsonFileEnvelope(pkgJson, true)).toBeNull();
+    const parsedPkg = parseCodingResponse(`\`\`\`json\n${pkgJson}\n\`\`\``, false, false);
+    expect(parsedPkg.ok).toBe(true);
+    if (parsedPkg.ok && parsedPkg.value.kind === 'code') {
+      expect(parsedPkg.value.content.trim()).toBe(pkgJson);
+    }
+
+    // 6. Legitimate TS file containing an inline object literal with path & content must NOT be unwrapped
+    const tsWithLiteral = `export const sample = { "path": "a.tsx", "content": "hello" };\n`;
+    const parsedTs = parseCodingResponse(tsWithLiteral, false, false);
+    expect(parsedTs.ok).toBe(true);
+    if (parsedTs.ok && parsedTs.value.kind === 'code') {
+      expect(parsedTs.value.content).toBe(tsWithLiteral);
+    }
+
+    // 7. parseQaActionResponse infers write_file when action is omitted
+    const inferredQaWrite = parseQaActionResponse(envelopeJson);
+    expect(inferredQaWrite.ok).toBe(true);
+    if (inferredQaWrite.ok && inferredQaWrite.value.action === 'write_file') {
+      expect(inferredQaWrite.value.path).toBe('src/app/contact/page.tsx');
+      expect(inferredQaWrite.value.content).toBe(tsxSource);
     }
   });
 });

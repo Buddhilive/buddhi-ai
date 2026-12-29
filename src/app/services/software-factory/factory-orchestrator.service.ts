@@ -62,6 +62,7 @@ import {
   parseCodingResponse,
   parsePrdArtifact,
   parseQaActionResponse,
+  unwrapJsonFileEnvelope,
   validateAndSortBlueprintDag,
 } from './factory-protocol';
 import {
@@ -3647,9 +3648,10 @@ export class FactoryOrchestratorService {
     });
 
     const trimmed = rawReadme.trim();
+    const unwrappedReadme = unwrapJsonFileEnvelope(trimmed, true) ?? (trimmed.length > 0 ? trimmed + '\n' : '');
     const readmeContent =
-      trimmed.length > 0
-        ? trimmed + '\n'
+      unwrappedReadme.trim().length > 0
+        ? unwrappedReadme
         : `# ${project.title}\n\n${project.brief}\n\n## Verification\n\n\`${state.blueprint!.verificationCommand}\`\n`;
 
     await this.saveFactoryFile(
@@ -3955,11 +3957,25 @@ export class FactoryOrchestratorService {
         },
         tokenBudget: 1200,
       });
+      // In raw-code / raw-markdown phases, omit JSON tool schemas for file/command tools
+      // so the LLM does not wrap generated source files in `{"path":...,"content":...}` JSON.
+      const omitJsonFileToolSchemas =
+        params.phase === 'coding' ||
+        params.phase === 'tdd_specs' ||
+        params.phase === 'documentation';
+      const promptNodes = omitJsonFileToolSchemas
+        ? res.nodes.filter(
+            (n) =>
+              n.id !== 'tool:write_file' &&
+              n.id !== 'tool:patch_file' &&
+              n.id !== 'tool:run_sandbox_cmd',
+          )
+        : res.nodes;
       const useProgressive =
         params.progressive ?? (params.phase === 'coding' || params.phase === 'verification');
       return useProgressive
-        ? formatProgressiveCapabilitiesForPrompt(res.nodes)
-        : formatCapabilitiesForPrompt(res.nodes);
+        ? formatProgressiveCapabilitiesForPrompt(promptNodes)
+        : formatCapabilitiesForPrompt(promptNodes);
     } catch {
       return '';
     }
