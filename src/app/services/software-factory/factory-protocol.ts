@@ -53,6 +53,7 @@ export type ParseResult<T> =
 
 export type CodingModelResponse =
   | { readonly kind: 'inspect_ast'; readonly query: FactoryRlmQuery }
+  | { readonly kind: 'search_memory'; readonly query: string }
   | { readonly kind: 'load_skill'; readonly skillIds: readonly string[] }
   | { readonly kind: 'code'; readonly content: string };
 
@@ -507,6 +508,17 @@ export function parseCodingResponse(
           return { ok: true, value: { kind: 'inspect_ast', query: parsedQuery } };
         }
       }
+      if (action === 'search_memory') {
+        const memQuery =
+          typeof obj['query'] === 'string'
+            ? obj['query'].trim()
+            : typeof obj['q'] === 'string'
+              ? obj['q'].trim()
+              : '';
+        if (memQuery) {
+          return { ok: true, value: { kind: 'search_memory', query: memQuery.slice(0, 300) } };
+        }
+      }
     }
   }
 
@@ -955,7 +967,7 @@ export function buildCodingPackItems(params: {
   readonly failingTestSpecText?: string;
 }): FactoryPackItem[] {
   const rlmInstruction = params.allowRlm
-    ? 'If you MUST inspect an implementation detail of an already-written dependency before coding, you may emit ONE JSON object: {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}}. Otherwise output ONLY the complete file inside a single fenced code block.'
+    ? 'If you MUST inspect a dependency or project memory before coding (max depth 1), you may emit ONE JSON object: {"action":"inspect_ast","query":{"kind":"read_file_slice"|"find_symbol"|"get_edges",...}} OR {"action":"search_memory","query":"<keywords>"}. Otherwise output ONLY the complete file inside a single fenced code block.'
     : 'Output ONLY the complete file source inside a single fenced code block (```<lang> ... ```). Do not emit prose.';
 
   const items: FactoryPackItem[] = [

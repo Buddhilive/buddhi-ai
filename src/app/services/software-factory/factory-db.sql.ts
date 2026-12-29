@@ -286,6 +286,99 @@ CREATE TABLE IF NOT EXISTS factory_tasks (
 
 CREATE INDEX IF NOT EXISTS idx_factory_tasks_project_status
   ON factory_tasks (project_id, column_status, position ASC);
+
+-- 10. Unified MemGPT + Mem0/Mem0g Tables (isolated per idb://buddhi-factory DB, scoped by project_id)
+CREATE TABLE IF NOT EXISTS mem_core_blocks (
+  id           TEXT PRIMARY KEY,
+  persona_id   TEXT NOT NULL DEFAULT 'default',
+  label        TEXT NOT NULL,
+  content      TEXT NOT NULL DEFAULT '',
+  char_limit   INTEGER NOT NULL DEFAULT 1500,
+  updated_at   BIGINT NOT NULL,
+  UNIQUE (persona_id, label)
+);
+
+CREATE TABLE IF NOT EXISTS mem_archival_entries (
+  id            TEXT PRIMARY KEY,
+  thread_id     TEXT,
+  scope         TEXT NOT NULL DEFAULT 'thread',
+  persona_id    TEXT NOT NULL DEFAULT 'default',
+  tags          TEXT[] NOT NULL DEFAULT '{}',
+  content       TEXT NOT NULL,
+  source        TEXT NOT NULL DEFAULT 'mem0',
+  valid_from    BIGINT,
+  valid_to      BIGINT,
+  superseded_by TEXT,
+  metadata      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at    BIGINT NOT NULL,
+  updated_at    BIGINT NOT NULL,
+  embedding     vector(768),
+  fts           tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(content, ''))
+  ) STORED
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_mem_archival_scope_active
+  ON mem_archival_entries (persona_id, thread_id)
+  WHERE valid_to IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_factory_mem_archival_fts_gin
+  ON mem_archival_entries USING gin (fts);
+
+CREATE TABLE IF NOT EXISTS mem_entities (
+  id              TEXT PRIMARY KEY,
+  scope           TEXT NOT NULL DEFAULT 'thread',
+  persona_id      TEXT NOT NULL DEFAULT 'default',
+  thread_id       TEXT,
+  name            TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  entity_type     TEXT NOT NULL DEFAULT 'concept',
+  summary         TEXT NOT NULL DEFAULT '',
+  created_at      BIGINT NOT NULL,
+  updated_at      BIGINT NOT NULL,
+  embedding       vector(768),
+  fts             tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(name, '') || ' ' || coalesce(summary, ''))
+  ) STORED
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_factory_mem_entities_scope_name
+  ON mem_entities (scope, persona_id, COALESCE(thread_id, ''), normalized_name);
+
+CREATE TABLE IF NOT EXISTS mem_relations (
+  id               TEXT PRIMARY KEY,
+  scope            TEXT NOT NULL DEFAULT 'thread',
+  persona_id       TEXT NOT NULL DEFAULT 'default',
+  thread_id        TEXT,
+  source_entity_id TEXT NOT NULL REFERENCES mem_entities(id) ON DELETE CASCADE,
+  relation         TEXT NOT NULL,
+  target_entity_id TEXT NOT NULL REFERENCES mem_entities(id) ON DELETE CASCADE,
+  fact_id          TEXT REFERENCES mem_archival_entries(id) ON DELETE SET NULL,
+  confidence       REAL NOT NULL DEFAULT 1.0,
+  valid_from       BIGINT NOT NULL,
+  valid_to         BIGINT,
+  superseded_by    TEXT,
+  created_at       BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_mem_relations_active
+  ON mem_relations (persona_id, thread_id, source_entity_id)
+  WHERE valid_to IS NULL;
+
+CREATE TABLE IF NOT EXISTS mem_memory_history (
+  id            TEXT PRIMARY KEY,
+  target_type   TEXT NOT NULL,
+  target_id     TEXT NOT NULL,
+  event         TEXT NOT NULL,
+  previous_text TEXT,
+  new_text      TEXT,
+  reason        TEXT,
+  thread_id     TEXT,
+  created_at    BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_factory_mem_history_thread
+  ON mem_memory_history (thread_id, created_at DESC);
 `;
 
 export const FACTORY_LIST_PROJECTS_SQL = `

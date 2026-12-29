@@ -9,6 +9,7 @@ const MIN_TRUNCATION_WINDOW: usize = 24;
 #[serde(rename_all = "snake_case")]
 pub enum PackBucket {
     Sop,
+    CoreMemory,
     Capabilities,
     Episodic,
     AstBlueprint,
@@ -16,18 +17,20 @@ pub enum PackBucket {
 }
 
 impl PackBucket {
-    pub const U_CURVE_ORDER: [PackBucket; 5] = [
+    pub const U_CURVE_ORDER: [PackBucket; 6] = [
         PackBucket::Sop,
+        PackBucket::CoreMemory,
         PackBucket::Capabilities,
         PackBucket::Episodic,
         PackBucket::AstBlueprint,
         PackBucket::Working,
     ];
 
-    /// Surplus borrowing priority: Recency (Working) -> AST -> SOP -> Capabilities -> Episodic
-    pub const BORROW_ORDER: [PackBucket; 5] = [
+    /// Surplus borrowing priority: Recency (Working) -> AST -> CoreMemory -> SOP -> Capabilities -> Episodic
+    pub const BORROW_ORDER: [PackBucket; 6] = [
         PackBucket::Working,
         PackBucket::AstBlueprint,
+        PackBucket::CoreMemory,
         PackBucket::Sop,
         PackBucket::Capabilities,
         PackBucket::Episodic,
@@ -36,6 +39,7 @@ impl PackBucket {
     pub fn key(self) -> &'static str {
         match self {
             PackBucket::Sop => "sop",
+            PackBucket::CoreMemory => "core_memory",
             PackBucket::Capabilities => "capabilities",
             PackBucket::Episodic => "episodic",
             PackBucket::AstBlueprint => "ast_blueprint",
@@ -46,6 +50,7 @@ impl PackBucket {
     pub fn heading(self) -> &'static str {
         match self {
             PackBucket::Sop => "SYSTEM SOP & ROLE CONTRACT",
+            PackBucket::CoreMemory => "CORE PROJECT MEMORY",
             PackBucket::Capabilities => "PROCEDURAL CAPABILITY SUBGRAPH",
             PackBucket::Episodic => "EPISODIC MEMORY",
             PackBucket::AstBlueprint => "SEMANTIC AST & BLUEPRINT",
@@ -55,21 +60,23 @@ impl PackBucket {
 
     pub fn floor_tokens(self) -> usize {
         match self {
-            PackBucket::Sop => 450,
+            PackBucket::Sop => 400,
+            PackBucket::CoreMemory => 200,
             PackBucket::Capabilities => 0,
             PackBucket::Episodic => 0,
             PackBucket::AstBlueprint => 0,
-            PackBucket::Working => 1500,
+            PackBucket::Working => 1450,
         }
     }
 
     pub fn default_cap(self) -> usize {
         match self {
-            PackBucket::Sop => 650,
-            PackBucket::Capabilities => 800,
-            PackBucket::Episodic => 400,
-            PackBucket::AstBlueprint => 1800,
-            PackBucket::Working => 1950,
+            PackBucket::Sop => 600,
+            PackBucket::CoreMemory => 350,
+            PackBucket::Capabilities => 700,
+            PackBucket::Episodic => 350,
+            PackBucket::AstBlueprint => 1700,
+            PackBucket::Working => 1900,
         }
     }
 }
@@ -170,9 +177,9 @@ pub fn pack_context(req: PackRequest) -> PackResult {
     let mut allocated: BTreeMap<PackBucket, usize> = BTreeMap::new();
     let scale = (content_ceiling as f64) / (MAX_ACTIVE_INPUT_TOKENS as f64);
 
-    // Guarantee minimum floors for SOP & Working first (bounded by their actual demand and content_ceiling)
+    // Guarantee minimum floors for SOP, CoreMemory, & Working first (bounded by their actual demand and content_ceiling)
     let mut remaining = content_ceiling;
-    for b in [PackBucket::Sop, PackBucket::Working] {
+    for b in [PackBucket::Sop, PackBucket::CoreMemory, PackBucket::Working] {
         let floor = ((b.floor_tokens() as f64) * scale.min(1.0)).floor() as usize;
         let give = demand[&b].min(floor).min(remaining);
         allocated.insert(b, give);
@@ -307,6 +314,13 @@ mod tests {
                     required: true,
                 },
                 PackItem {
+                    id: "core-1".into(),
+                    bucket: PackBucket::CoreMemory,
+                    content: "<project_brief>Build a Kanban app</project_brief>".into(),
+                    priority: 10.0,
+                    required: true,
+                },
+                PackItem {
                     id: "ast-1".into(),
                     bucket: PackBucket::AstBlueprint,
                     content: big_ast,
@@ -337,6 +351,7 @@ mod tests {
             order,
             vec![
                 PackBucket::Sop,
+                PackBucket::CoreMemory,
                 PackBucket::Capabilities,
                 PackBucket::Episodic,
                 PackBucket::AstBlueprint,

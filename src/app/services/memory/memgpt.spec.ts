@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { ensureFactoryWasm } from '../software-factory/factory-wasm-bridge';
 import { SettingsService } from '../settings.service';
 import { computeContextBudget, formatCoreMemoryBlockXml, truncateToTokenBudget } from './context-budget';
 import { MemGptOrchestratorService } from './memgpt-orchestrator.service';
@@ -13,6 +14,20 @@ import {
   parseMemGptToolCalls,
   resolveMemGptExecutionMode,
 } from './tool-call-adapter';
+
+interface NodeProcessLike {
+  cwd(): string;
+  getBuiltinModule(id: 'node:fs'): { readFileSync(path: string): Uint8Array };
+  getBuiltinModule(id: 'node:path'): { resolve(...paths: string[]): string };
+}
+
+beforeAll(async () => {
+  const proc = (globalThis as unknown as { process: NodeProcessLike }).process;
+  const fs = proc.getBuiltinModule('node:fs');
+  const path = proc.getBuiltinModule('node:path');
+  const wasmPath = path.resolve(proc.cwd(), 'public/assets/wasm/factory_core/factory_core_bg.wasm');
+  await ensureFactoryWasm({ wasmBytes: new Uint8Array(fs.readFileSync(wasmPath)) });
+});
 
 describe('context-budget', () => {
   it('partitions 8000 tokens as 20/15/15/50 and computes pressure levels', () => {
@@ -58,7 +73,9 @@ describe('context-budget', () => {
     expect(xml).toContain('<human chars="24/1500">');
     expect(xml).not.toContain('<persona');
 
-    expect(truncateToTokenBudget('abcdefghij', 2)).toBe('abcde...');
+    const truncated = truncateToTokenBudget('alpha beta gamma delta epsilon zeta eta theta', 4);
+    expect(truncated.endsWith('...')).toBe(true);
+    expect(truncated.length).toBeLessThan('alpha beta gamma delta epsilon zeta eta theta'.length);
   });
 });
 

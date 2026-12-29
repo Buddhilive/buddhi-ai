@@ -487,6 +487,7 @@ export interface FactoryTokenizerInfo {
 
 export type FactoryPackBucket =
   | 'sop'
+  | 'core_memory'
   | 'capabilities'
   | 'episodic'
   | 'ast_blueprint'
@@ -1288,6 +1289,58 @@ export type FactoryWorkerRequest =
         readonly ids: readonly string[];
         readonly usedAt?: number;
       };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryGetCoreProjectBlocks';
+      readonly payload: { readonly projectId: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryUpsertCoreProjectBlock';
+      readonly payload: {
+        readonly projectId: string;
+        readonly label: 'project_brief' | 'architecture_contracts' | 'conventions_pitfalls';
+        readonly content: string;
+        readonly charLimit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryReconcileMem0';
+      readonly payload: {
+        readonly projectId: string;
+        readonly facts: readonly {
+          readonly text: string;
+          readonly scope: 'user' | 'persona' | 'thread';
+          readonly tags: readonly string[];
+        }[];
+        readonly triplets: readonly {
+          readonly source: string;
+          readonly sourceType: string;
+          readonly relation: string;
+          readonly target: string;
+          readonly targetType: string;
+          readonly scope: 'user' | 'persona' | 'thread';
+        }[];
+        readonly importance?: number;
+        readonly phase?: string;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factorySearchProjectMemory';
+      readonly payload: {
+        readonly projectId: string;
+        readonly query: string;
+        readonly queryEmbedding?: readonly number[];
+        readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'factoryGetProjectMemorySnapshot';
+      readonly payload: { readonly projectId: string };
     }
   | {
       readonly id: number;

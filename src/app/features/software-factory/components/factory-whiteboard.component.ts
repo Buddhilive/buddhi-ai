@@ -1,7 +1,8 @@
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import {
   LucideActivity,
   LucideAlertTriangle,
+  LucideBrain,
   LucideContainer,
   LucideCpu,
   LucideLayers,
@@ -9,6 +10,8 @@ import {
 } from '@lucide/angular';
 import { LkBadge } from '../../../components/ui/badge';
 import { LkIcon } from '../../../components/ui/icon/icon';
+import { FactoryHarnessService } from '../../../services/software-factory/factory-harness.service';
+import type { FactoryProjectMemorySnapshot } from '../../../services/software-factory/factory-memory-handlers';
 import {
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
@@ -38,8 +41,9 @@ const BUCKET_META: readonly {
   readonly colorClass: string;
 }[] = [
   { key: 'sop', label: 'SOP', colorClass: 'bg-amber-500' },
+  { key: 'core_memory', label: 'Core', colorClass: 'bg-sky-500' },
   { key: 'capabilities', label: 'Cap', colorClass: 'bg-teal-500' },
-  { key: 'episodic', label: 'Episodic', colorClass: 'bg-violet-500' },
+  { key: 'episodic', label: 'Mem0', colorClass: 'bg-violet-500' },
   { key: 'ast_blueprint', label: 'AST', colorClass: 'bg-indigo-500' },
   { key: 'working', label: 'Working', colorClass: 'bg-pink-500' },
 ];
@@ -96,23 +100,38 @@ const BUCKET_META: readonly {
           }
         </div>
 
-        <!-- Browser WebContainer Runtime Pill -->
-        <button
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-accent"
-          [class]="sandboxPillClass()"
-          [disabled]="isCheckingSandbox()"
-          (click)="refreshSandbox.emit()"
-          title="Click to re-check browser Rust WASM WebContainer status"
-        >
-          <lk-icon [icon]="sandboxReady() ? ContainerIcon : CpuIcon" size="xs" />
-          <span>{{ sandboxPillLabel() }}</span>
-          <lk-icon
-            [icon]="RefreshIcon"
-            size="xs"
-            [class.animate-spin]="isCheckingSandbox()"
-          />
-        </button>
+        <!-- Project Memory Inspector Toggle + Browser WebContainer Runtime Pill -->
+        <div class="flex items-center gap-1.5">
+          @if (projectId()) {
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              [class.border-sky-500/50]="showMemoryInspector()"
+              [class.text-sky-600]="showMemoryInspector()"
+              (click)="toggleMemoryInspector()"
+              title="Inspect MemGPT Core Project Blocks & Mem0/Mem0g memory"
+            >
+              <lk-icon [icon]="BrainIcon" size="xs" />
+              <span>Memory</span>
+            </button>
+          }
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-accent"
+            [class]="sandboxPillClass()"
+            [disabled]="isCheckingSandbox()"
+            (click)="refreshSandbox.emit()"
+            title="Click to re-check browser Rust WASM WebContainer status"
+          >
+            <lk-icon [icon]="sandboxReady() ? ContainerIcon : CpuIcon" size="xs" />
+            <span>{{ sandboxPillLabel() }}</span>
+            <lk-icon
+              [icon]="RefreshIcon"
+              size="xs"
+              [class.animate-spin]="isCheckingSandbox()"
+            />
+          </button>
+        </div>
       </div>
 
       <!-- Bottom Row: 8K Token Budget Segmented Bar -->
@@ -167,10 +186,86 @@ const BUCKET_META: readonly {
           <span class="ml-auto text-[10px] opacity-75">Headroom ≥ 2,400 tok</span>
         </div>
       </div>
+
+      <!-- Compact Project Memory Inspector Drawer (MemGPT Core Blocks + Mem0/Mem0g) -->
+      @if (showMemoryInspector()) {
+        <div class="mt-1 rounded-md border border-border/80 bg-muted/30 p-2 text-[11px]">
+          <div class="mb-1.5 flex items-center justify-between gap-2">
+            <span class="font-medium text-foreground">Project Memory (MemGPT Core + Mem0/Mem0g)</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              [disabled]="isLoadingMemory()"
+              (click)="loadMemorySnapshot()"
+            >
+              <lk-icon [icon]="RefreshIcon" size="xs" [class.animate-spin]="isLoadingMemory()" />
+              <span>Refresh</span>
+            </button>
+          </div>
+          @if (memorySnapshot(); as snap) {
+            <div class="grid gap-2 md:grid-cols-3">
+              <div>
+                <div class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-sky-600 dark:text-sky-400">
+                  Core Blocks ({{ snap.coreBlocks.length }})
+                </div>
+                @if (snap.coreBlocks.length === 0) {
+                  <p class="text-[10px] text-muted-foreground">No core blocks yet.</p>
+                } @else {
+                  @for (b of snap.coreBlocks; track b.id) {
+                    <div class="mb-1 rounded bg-background/80 p-1.5">
+                      <div class="font-mono text-[10px] font-medium text-foreground">{{ b.label }}</div>
+                      <div class="line-clamp-3 whitespace-pre-wrap text-[10px] text-muted-foreground">{{ b.content }}</div>
+                    </div>
+                  }
+                }
+              </div>
+              <div>
+                <div class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-violet-600 dark:text-violet-400">
+                  Active Mem0 Facts ({{ snap.facts.length }})
+                </div>
+                @if (snap.facts.length === 0) {
+                  <p class="text-[10px] text-muted-foreground">No reconciled facts yet.</p>
+                } @else {
+                  <ul class="max-h-28 space-y-1 overflow-y-auto pr-1">
+                    @for (f of snap.facts; track f.id) {
+                      <li class="rounded bg-background/80 px-1.5 py-1 text-[10px] text-muted-foreground">
+                        {{ f.content }}
+                      </li>
+                    }
+                  </ul>
+                }
+              </div>
+              <div>
+                <div class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-teal-600 dark:text-teal-400">
+                  Mem0g Relations ({{ snap.relations.length }})
+                </div>
+                @if (snap.relations.length === 0) {
+                  <p class="text-[10px] text-muted-foreground">No graph links yet.</p>
+                } @else {
+                  <ul class="max-h-28 space-y-1 overflow-y-auto pr-1 font-mono text-[10px] text-muted-foreground">
+                    @for (r of snap.relations; track r.relationId) {
+                      <li class="truncate rounded bg-background/80 px-1.5 py-0.5">
+                        {{ r.sourceName }} -[{{ r.relation }}]-&gt; {{ r.targetName }}
+                      </li>
+                    }
+                  </ul>
+                }
+              </div>
+            </div>
+          } @else {
+            <p class="text-[10px] text-muted-foreground">
+              {{ isLoadingMemory() ? 'Loading project memory…' : 'Open to inspect live project memory.' }}
+            </p>
+          }
+        </div>
+      }
     </div>
   `,
 })
 export class FactoryWhiteboardComponent {
+  private readonly harness = inject(FactoryHarnessService);
+
+  readonly projectId = input<string | null>(null);
   readonly phase = input<FactoryPhase>('idle');
   readonly blueprint = input<FactoryBlueprintDag | null>(null);
   readonly files = input<readonly FactoryFileRecord[]>([]);
@@ -183,12 +278,39 @@ export class FactoryWhiteboardComponent {
 
   readonly refreshSandbox = output<void>();
 
+  protected readonly showMemoryInspector = signal<boolean>(false);
+  protected readonly isLoadingMemory = signal<boolean>(false);
+  protected readonly memorySnapshot = signal<FactoryProjectMemorySnapshot | null>(null);
+
   protected readonly ActivityIcon = LucideActivity;
   protected readonly AlertIcon = LucideAlertTriangle;
+  protected readonly BrainIcon = LucideBrain;
   protected readonly ContainerIcon = LucideContainer;
   protected readonly CpuIcon = LucideCpu;
   protected readonly LayersIcon = LucideLayers;
   protected readonly RefreshIcon = LucideRefreshCw;
+
+  protected toggleMemoryInspector(): void {
+    const next = !this.showMemoryInspector();
+    this.showMemoryInspector.set(next);
+    if (next) {
+      void this.loadMemorySnapshot();
+    }
+  }
+
+  protected async loadMemorySnapshot(): Promise<void> {
+    const pid = this.projectId();
+    if (!pid) return;
+    this.isLoadingMemory.set(true);
+    try {
+      const snap = await this.harness.getProjectMemorySnapshot(pid);
+      this.memorySnapshot.set(snap);
+    } catch {
+      // Non-fatal in UI preview / disconnected worker state
+    } finally {
+      this.isLoadingMemory.set(false);
+    }
+  }
 
   protected readonly maxContextWindow = FACTORY_MAX_CONTEXT_WINDOW;
   protected readonly capMarkerPct = Number(

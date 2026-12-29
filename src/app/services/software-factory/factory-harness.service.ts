@@ -1,5 +1,13 @@
 import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID } from '@angular/core';
+import type { CoreMemoryBlock } from '../memory/memory.types';
+import type {
+  FactoryCoreBlockLabel,
+  FactoryMem0ReconcileInput,
+  FactoryMem0ReconcileResult,
+  FactoryMemorySearchResult,
+  FactoryProjectMemorySnapshot,
+} from './factory-memory-handlers';
 import type {
   FactoryAgentCapabilityGraphSnapshot,
   FactoryAstIndexResult,
@@ -496,5 +504,57 @@ export class FactoryHarnessService {
       pending.reject(new Error('Factory harness worker terminated.'));
     }
     this.pendingRpcs.clear();
+  }
+
+  // ---- Unified MemGPT + Mem0/Mem0g Project Memory RPCs ----
+
+  async getCoreProjectBlocks(projectId: string): Promise<readonly CoreMemoryBlock[]> {
+    return this.executeWorkerRpc<readonly CoreMemoryBlock[]>({
+      id: 0,
+      type: 'factoryGetCoreProjectBlocks',
+      payload: { projectId },
+    });
+  }
+
+  async upsertCoreProjectBlock(params: {
+    readonly projectId: string;
+    readonly label: FactoryCoreBlockLabel;
+    readonly content: string;
+    readonly charLimit?: number;
+  }): Promise<CoreMemoryBlock> {
+    return this.executeWorkerRpc<CoreMemoryBlock>({
+      id: 0,
+      type: 'factoryUpsertCoreProjectBlock',
+      payload: params,
+    });
+  }
+
+  async reconcileMem0(input: FactoryMem0ReconcileInput): Promise<FactoryMem0ReconcileResult> {
+    return this.executeWorkerRpc<FactoryMem0ReconcileResult>({
+      id: 0,
+      type: 'factoryReconcileMem0',
+      payload: input,
+    });
+  }
+
+  async searchProjectMemory(params: {
+    readonly projectId: string;
+    readonly query: string;
+    readonly queryEmbedding?: readonly number[];
+    readonly limit?: number;
+  }): Promise<FactoryMemorySearchResult> {
+    return this.executeWorkerRpc<FactoryMemorySearchResult>({
+      id: 0,
+      type: 'factorySearchProjectMemory',
+      payload: params,
+    });
+  }
+
+  async getProjectMemorySnapshot(projectId: string): Promise<FactoryProjectMemorySnapshot> {
+    return this.executeWorkerRpc<FactoryProjectMemorySnapshot>({
+      id: 0,
+      type: 'factoryGetProjectMemorySnapshot',
+      payload: { projectId },
+    });
   }
 }

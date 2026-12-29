@@ -3,13 +3,25 @@
 
 export function active_tokenizer_info(): any;
 
+export function apply_core_memory_mutation(current: string, char_limit: number, op: string, new_content: string, old_content?: string | null): any;
+
 export function cap_rlm_output(text: string, max_tokens?: number | null): any;
 
 export function clear_tokenizer(): void;
 
+export function compute_context_budget(request: any): any;
+
+export function compute_salience(request: any): number;
+
 export function count_tokens(text: string): number;
 
 export function digest_log(request: any): any;
+
+export function extract_salient_fact_heuristic(user_prompt: string): string | undefined;
+
+export function format_core_memory_xml(blocks: any): string;
+
+export function format_tool_results_observation(results: any): string;
 
 export function fuse_rrf(request: any): any;
 
@@ -17,7 +29,27 @@ export function gate_capabilities(request: any): any;
 
 export function load_tokenizer_json(raw_json: string): any;
 
+export function normalize_entity_name(name: string): string;
+
+export function normalize_mem0_pass1(obj: any): any;
+
+export function normalize_mem0_pass2(obj: any): any;
+
+export function normalize_relation(relation: string): string;
+
 export function pack_context(request: any): any;
+
+export function parse_mem0_pass1(raw: string): any;
+
+export function parse_mem0_pass2(raw: string): any;
+
+export function parse_memgpt_tool_calls(raw: string): any;
+
+export function reconcile_mem0_deterministic(request: any): any;
+
+export function resolve_memgpt_mode(model_id: string): string;
+
+export function safe_parse_json_object(raw: string): any;
 
 export function truncate_to_tokens(text: string, max_tokens: number, marker: string): string;
 
@@ -28,14 +60,30 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly active_tokenizer_info: () => [number, number, number];
+    readonly apply_core_memory_mutation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];
     readonly cap_rlm_output: (a: number, b: number, c: number) => [number, number, number];
     readonly clear_tokenizer: () => void;
+    readonly compute_context_budget: (a: any) => [number, number, number];
+    readonly compute_salience: (a: any) => [number, number, number];
     readonly count_tokens: (a: number, b: number) => number;
     readonly digest_log: (a: any) => [number, number, number];
+    readonly extract_salient_fact_heuristic: (a: number, b: number) => [number, number];
+    readonly format_core_memory_xml: (a: any) => [number, number, number, number];
+    readonly format_tool_results_observation: (a: any) => [number, number, number, number];
     readonly fuse_rrf: (a: any) => [number, number, number];
     readonly gate_capabilities: (a: any) => [number, number, number];
     readonly load_tokenizer_json: (a: number, b: number) => [number, number, number];
+    readonly normalize_entity_name: (a: number, b: number) => [number, number];
+    readonly normalize_mem0_pass1: (a: any) => [number, number, number];
+    readonly normalize_mem0_pass2: (a: any) => [number, number, number];
+    readonly normalize_relation: (a: number, b: number) => [number, number];
     readonly pack_context: (a: any) => [number, number, number];
+    readonly parse_mem0_pass1: (a: number, b: number) => [number, number, number];
+    readonly parse_mem0_pass2: (a: number, b: number) => [number, number, number];
+    readonly parse_memgpt_tool_calls: (a: number, b: number) => [number, number, number];
+    readonly reconcile_mem0_deterministic: (a: any) => [number, number, number];
+    readonly resolve_memgpt_mode: (a: number, b: number) => [number, number];
+    readonly safe_parse_json_object: (a: number, b: number) => [number, number, number];
     readonly truncate_to_tokens: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly validate_rlm_query: (a: any) => [number, number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;

@@ -9,6 +9,14 @@ import {
   seedFactoryCapabilities,
 } from './factory-capability-seed';
 import { FACTORY_DB_DATA_DIR, FACTORY_SCHEMA_SQL } from './factory-db.sql';
+import {
+  handleFactoryGetCoreProjectBlocks,
+  handleFactoryGetProjectMemorySnapshot,
+  handleFactoryReconcileMem0,
+  handleFactorySearchProjectMemory,
+  handleFactoryUpsertCoreProjectBlock,
+  migrateFactoryEpisodicToMem0,
+} from './factory-memory-handlers';
 import { ensureFactoryWasm } from './factory-wasm-bridge';
 import type { FactoryWorkerRequest, FactoryWorkerResponse } from './factory.types';
 import {
@@ -75,6 +83,7 @@ async function ensureDb(): Promise<PGlite> {
         extensions: { vector },
       });
       await db.exec(FACTORY_SCHEMA_SQL);
+      await migrateFactoryEpisodicToMem0(db).catch(() => 0);
       const wasm = await ensureFactoryWasm().catch(() => null);
       await seedFactoryCapabilities(db, wasm);
       return db;
@@ -273,6 +282,28 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
         req.payload.limit,
         req.payload.channel,
       );
+    case 'factoryGetCoreProjectBlocks':
+      return handleFactoryGetCoreProjectBlocks(db, req.payload.projectId);
+    case 'factoryUpsertCoreProjectBlock':
+      return handleFactoryUpsertCoreProjectBlock(
+        db,
+        await ensureFactoryWasm().catch(() => null),
+        req.payload,
+      );
+    case 'factoryReconcileMem0':
+      return handleFactoryReconcileMem0(
+        db,
+        await ensureFactoryWasm().catch(() => null),
+        req.payload,
+      );
+    case 'factorySearchProjectMemory':
+      return handleFactorySearchProjectMemory(
+        db,
+        await ensureFactoryWasm().catch(() => null),
+        req.payload,
+      );
+    case 'factoryGetProjectMemorySnapshot':
+      return handleFactoryGetProjectMemorySnapshot(db, req.payload.projectId);
   }
 }
 

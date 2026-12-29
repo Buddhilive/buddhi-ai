@@ -1,20 +1,20 @@
 import type { EngineToolDefinition } from '../ai-engines/ai-engine.types';
+import { getLoadedFactoryWasm } from '../software-factory/factory-wasm-bridge';
 import type {
   MemGptExecutionMode,
   MemGptToolCall,
   MemGptToolResult,
 } from './memory.types';
 
-const MEM_CALL_PATTERN = /<mem_call>\s*([\s\S]*?)\s*<\/mem_call>/gi;
-
-const ALLOWED_TOOLS = new Set<MemGptToolCall['tool']>([
-  'core_memory_append',
-  'core_memory_replace',
-  'archival_memory_insert',
-  'archival_memory_search',
-  'recall_memory_search',
-  'send_message',
-]);
+function requireWasm() {
+  const wasm = getLoadedFactoryWasm();
+  if (!wasm) {
+    throw new Error(
+      'Rust WASM memory kernel (factory-core) is not initialized. Call ensureFactoryWasm() first.',
+    );
+  }
+  return wasm;
+}
 
 export const MEMGPT_NATIVE_TOOL_DEFINITIONS: readonly (EngineToolDefinition & {
   readonly name: Exclude<MemGptToolCall['tool'], 'send_message'>;
@@ -120,19 +120,10 @@ export const MEMGPT_NATIVE_TOOL_DEFINITIONS: readonly (EngineToolDefinition & {
 
 /**
  * Resolves whether the active model should run MemGPT in capable (self-editing +
- * tool-calling) mode or deterministic system-managed fallback mode.
+ * tool-calling) mode or deterministic system-managed fallback mode via Rust/WASM.
  */
 export function resolveMemGptExecutionMode(modelId: string): MemGptExecutionMode {
-  const normalized = modelId.toLowerCase();
-  // Small/nano on-device models default to deterministic system-managed fallback.
-  if (
-    normalized.includes('nano') ||
-    normalized.includes('built-in') ||
-    normalized.includes('e2b')
-  ) {
-    return 'fallback';
-  }
-  return 'capable';
+  return requireWasm().resolveMemGptMode(modelId);
 }
 
 export function buildMemGptNativeInstructions(pressureWarning: boolean): string {
@@ -169,53 +160,17 @@ export interface ParsedMemGptOutput {
 }
 
 export function parseMemGptToolCalls(raw: string): ParsedMemGptOutput {
-  const calls: MemGptToolCall[] = [];
-  const visibleText = raw
-    .replace(MEM_CALL_PATTERN, (_match, jsonBody: string) => {
-      try {
-        const parsed = JSON.parse(jsonBody.trim()) as Partial<MemGptToolCall>;
-        if (parsed && typeof parsed.tool === 'string' && ALLOWED_TOOLS.has(parsed.tool)) {
-          calls.push({
-            tool: parsed.tool,
-            args:
-              parsed.args && typeof parsed.args === 'object' && !Array.isArray(parsed.args)
-                ? parsed.args
-                : {},
-            heartbeat: parsed.heartbeat === true,
-          });
-        }
-      } catch {
-        // Malformed tool block is safely stripped without crashing the turn.
-      }
-      return '';
-    })
-    .trim();
-
-  return { calls, visibleText };
+  return requireWasm().parseMemGptToolCalls(raw);
 }
 
 export function formatToolResultsObservation(results: readonly MemGptToolResult[]): string {
-  return results
-    .map((r) => {
-      const payload = r.ok ? JSON.stringify(r.output) : `ERROR: ${r.error ?? 'Unknown error'}`;
-      return `<mem_result tool="${r.tool}" ok="${r.ok}">\n${payload}\n</mem_result>`;
-    })
-    .join('\n');
+  return requireWasm().formatToolResultsObservation(results);
 }
 
 /**
  * Lightweight heuristic to extract user-stated durable facts for fallback mode
- * without requiring an extra LLM call on small on-device models.
+ * via the shared Rust/WASM kernel without requiring an extra LLM call.
  */
 export function extractSalientFactHeuristic(userPrompt: string): string | null {
-  const trimmed = userPrompt.trim();
-  if (trimmed.length < 18 || trimmed.length > 400) return null;
-  if (
-    /\b(remember that|my name is|i prefer|i work (as|at|on)|i live in|always use|never use|please note)\b/i.test(
-      trimmed,
-    )
-  ) {
-    return trimmed;
-  }
-  return null;
+  return requireWasm().extractSalientFactHeuristic(userPrompt);
 }

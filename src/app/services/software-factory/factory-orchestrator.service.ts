@@ -1540,8 +1540,52 @@ export class FactoryOrchestratorService {
         );
       }
 
-      // Optional Depth-1 RLM Inspection -> Exchange 2 (final code)
-      if (parsedCoding.ok && parsedCoding.value.kind === 'inspect_ast') {
+      // Optional Depth-1 RLM Inspection or Mem0 search_memory -> Exchange 2 (final code)
+      if (parsedCoding.ok && parsedCoding.value.kind === 'search_memory') {
+        const memQuery = parsedCoding.value.query;
+        const queryEmbedding = await this.tryEmbed(memQuery);
+        const memResult =
+          typeof this.harness.searchProjectMemory === 'function'
+            ? await this.harness.searchProjectMemory({
+                projectId: project.id,
+                query: memQuery,
+                queryEmbedding,
+                limit: 6,
+              })
+            : { facts: [], relations: [], formatted: '', totalHits: 0 };
+        rlmDepth = 1;
+        rlmSliceText = memResult.formatted || `(No project memory hits for "${memQuery}")`;
+        this.emitEvent(
+          'rlm_inspected',
+          project.id,
+          'coding',
+          'engineer',
+          `Depth-1 memory search for "${memQuery}" (${memResult.totalHits} hits)`,
+          targetFile.path,
+          { kind: 'search_memory', query: memQuery, hits: memResult.totalHits, rlmDepth },
+        );
+
+        const secondItems = buildCodingPackItems({
+          project,
+          blueprint,
+          targetFile,
+          capabilitiesText: activeCapText,
+          episodicText: formatEpisodicNotesForPrompt(episodicNotes),
+          dependencySignaturesText: depSignaturesText,
+          allowRlm: false,
+          rlmSliceText,
+        });
+        const secondRaw = await this.runPackedTurn({
+          project,
+          phase: 'coding',
+          role: 'engineer',
+          items: secondItems,
+          rlmDepth: 1,
+          prefixCacheKey,
+          signal,
+        });
+        parsedCoding = parseCodingResponse(secondRaw, false, false);
+      } else if (parsedCoding.ok && parsedCoding.value.kind === 'inspect_ast') {
         const rlmResult = await this.harness.executeRlmQuery({
           current_depth: 0,
           project_id: project.id,
@@ -2410,9 +2454,32 @@ export class FactoryOrchestratorService {
     readonly prefixCacheKey?: string;
     readonly signal: AbortSignal;
   }): Promise<string> {
+    // Update MemGPT Core Project Blocks deterministically at phase boundaries
+    await this.syncCoreProjectBlocks(params.project, params.phase).catch(() => undefined);
+
+    const hasCoreBucket = params.items.some((i) => i.bucket === 'core_memory');
+    let packItems: readonly FactoryPackItem[] = params.items;
+    let coreBlocksLoaded = 0;
+    if (!hasCoreBucket) {
+      const coreBlockText = await this.buildCoreProjectBlockPrompt(params.project.id);
+      if (coreBlockText) {
+        coreBlocksLoaded = 1;
+        packItems = [
+          {
+            id: 'core:project_blocks',
+            bucket: 'core_memory',
+            required: true,
+            priority: 95,
+            content: coreBlockText,
+          },
+          ...params.items,
+        ];
+      }
+    }
+
     const packResult = await this.harness.packContext({
       max_tokens: FACTORY_MAX_ACTIVE_INPUT_TOKENS,
-      items: params.items,
+      items: packItems,
     });
     assertStrictContextBudget(packResult, `${params.phase}/${params.role}`);
     this.lastPackResult.set(packResult);
@@ -2430,7 +2497,11 @@ export class FactoryOrchestratorService {
         startedAt: toIsoTimestamp(),
         endedAt: toIsoTimestamp(),
         durationMs: 0,
-        metadata: { packBudget: toPackBudgetView(packResult) },
+        metadata: {
+          packBudget: toPackBudgetView(packResult),
+          coreBlocksLoaded,
+          coreMemoryTokens: packResult.bucket_tokens['core_memory'] ?? 0,
+        },
       });
     }
 
@@ -2658,6 +2729,25 @@ export class FactoryOrchestratorService {
   ): Promise<readonly FactoryEpisodicNote[]> {
     try {
       const queryEmbedding = await this.tryEmbed(query);
+      if (typeof this.harness.searchProjectMemory === 'function') {
+        const mem = await this.harness.searchProjectMemory({
+          projectId,
+          query,
+          queryEmbedding,
+          limit,
+        });
+        if (mem.facts.length > 0) {
+          return mem.facts.map((f) => ({
+            id: f.id,
+            projectId,
+            kind: (f.tags[0] as FactoryEpisodicNote['kind']) ?? 'decision',
+            summary: f.content,
+            importance: Number((f.metadata as Record<string, unknown> | undefined)?.['importance'] ?? 6),
+            createdAt: f.createdAt,
+            lastUsedAt: f.updatedAt,
+          }));
+        }
+      }
       const hits = await this.harness.searchEpisodicNotes({
         projectId,
         query,
@@ -2688,6 +2778,36 @@ export class FactoryOrchestratorService {
     const trimmed = summary.trim();
     if (!trimmed) return;
     try {
+      // Primary path: unified Mem0 deterministic reconciliation with superseded_by invalidation
+      if (typeof this.harness.reconcileMem0 === 'function') {
+        const tripletMatch = trimmed.match(/^([A-Za-z0-9_./ -]{2,40}):\s+(.{3,120})$/);
+        const triplets = tripletMatch
+          ? [
+              {
+                source: tripletMatch[1].trim(),
+                sourceType: 'component',
+                relation: kind === 'bug_lesson' ? 'FIXED_BY' : kind === 'constraint' ? 'REQUIRES' : 'DECIDED',
+                target: tripletMatch[2].trim().slice(0, 80),
+                targetType: 'fact',
+                scope: 'thread' as const,
+              },
+            ]
+          : [];
+        await this.harness.reconcileMem0({
+          projectId,
+          facts: [{ text: trimmed, scope: 'thread', tags: [kind] }],
+          triplets,
+          importance,
+          phase: this.phase(),
+        });
+        if (kind === 'bug_lesson' || kind === 'constraint') {
+          await this.syncCoreProjectBlocks(
+            this.activeProject() ?? { id: projectId, title: '', brief: '', preset: 'quick', modelId: '', computeMode: 'auto', status: 'running', currentPhase: this.phase(), createdAt: 0, updatedAt: 0 },
+            this.phase(),
+          ).catch(() => undefined);
+        }
+        return;
+      }
       const embedding = await this.tryEmbed(trimmed);
       await this.harness.upsertEpisodicNote({
         projectId,
@@ -2697,7 +2817,73 @@ export class FactoryOrchestratorService {
         embedding,
       });
     } catch {
-      // Non-fatal: episodic note failure should not abort the SOP run
+      // Non-fatal: memory reconciliation failure should not abort the SOP run
+    }
+  }
+
+  private async buildCoreProjectBlockPrompt(projectId: string): Promise<string> {
+    try {
+      if (typeof this.harness.getCoreProjectBlocks !== 'function') return '';
+      const blocks = await this.harness.getCoreProjectBlocks(projectId);
+      const nonEmpty = blocks.filter((b) => b.content.trim().length > 0);
+      if (nonEmpty.length === 0) return '';
+      return nonEmpty
+        .map((b) => `<${b.label}>\n${b.content.trim()}\n</${b.label}>`)
+        .join('\n');
+    } catch {
+      return '';
+    }
+  }
+
+  private async syncCoreProjectBlocks(project: FactoryProject, phase: FactoryPhase): Promise<void> {
+    if (typeof this.harness.upsertCoreProjectBlock !== 'function') return;
+
+    const prd = this.prd();
+    const briefLines: string[] = [];
+    if (project.title) briefLines.push(`Project: ${project.title}`);
+    if (prd?.goals?.length) briefLines.push(`Goals: ${prd.goals.slice(0, 3).join('; ').slice(0, 180)}`);
+    else if (project.brief) briefLines.push(`Brief: ${project.brief.slice(0, 180)}`);
+    if (prd?.constraints?.length) {
+      briefLines.push(`Constraints: ${prd.constraints.slice(0, 3).join('; ').slice(0, 180)}`);
+    }
+    if (briefLines.length > 0) {
+      await this.harness.upsertCoreProjectBlock({
+        projectId: project.id,
+        label: 'project_brief',
+        content: briefLines.join('\n'),
+      });
+    }
+
+    const bp = this.blueprint();
+    if (bp && bp.files.length > 0) {
+      const topFiles = bp.files
+        .slice(0, 10)
+        .map((f) => `${f.path} (${f.dependencies.length > 0 ? 'deps:' + f.dependencies.slice(0, 2).join(',') : 'leaf'})`)
+        .join('\n');
+      await this.harness.upsertCoreProjectBlock({
+        projectId: project.id,
+        label: 'architecture_contracts',
+        content: `Files (${bp.files.length}):\n${topFiles}`,
+      });
+    }
+
+    if (typeof this.harness.searchProjectMemory === 'function') {
+      const mem = await this.harness.searchProjectMemory({
+        projectId: project.id,
+        query: phase === 'verification' ? 'bug_lesson error fix' : 'convention constraint',
+        limit: 4,
+      });
+      const rules = mem.facts
+        .filter((f) => f.tags.includes('bug_lesson') || f.tags.includes('constraint'))
+        .slice(0, 4)
+        .map((f) => `- ${f.content.slice(0, 100)}`);
+      if (rules.length > 0) {
+        await this.harness.upsertCoreProjectBlock({
+          projectId: project.id,
+          label: 'conventions_pitfalls',
+          content: rules.join('\n'),
+        });
+      }
     }
   }
 

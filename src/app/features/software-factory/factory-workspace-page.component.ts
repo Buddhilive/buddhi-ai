@@ -209,6 +209,7 @@ import type { CanDeactivateFactoryWorkspace } from './factory-active-run.guard';
           [class]="workbenchOpen() ? 'h-[48%] shrink-0 lg:h-auto lg:flex-1' : 'flex-1'"
         >
           <app-factory-whiteboard
+            [projectId]="project()?.id ?? null"
             [phase]="effectivePhase()"
             [blueprint]="effectiveBlueprint()"
             [files]="files()"
