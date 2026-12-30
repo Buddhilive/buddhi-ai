@@ -1,9 +1,13 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { App } from '../../app';
 import { routes } from '../../app.routes';
 import { LkSidebarService } from '../../services/sidebar.service';
 import { ModelManagementService } from '../../services/model-management.service';
+import { NANO_DIFFUSER_MODEL_ID, ONNX_MODEL_CATALOG } from '../../services/onnx/onnx-model-catalog';
+import { OnnxModelManagementService } from '../../services/onnx/onnx-model-management.service';
+import type { OnnxModelView } from '../../services/onnx/onnx-model-management.types';
 import { SettingsService } from '../../services/settings.service';
 import type {
   DownloadProgressEventLike,
@@ -400,5 +404,90 @@ describe('ModelsPageComponent', () => {
         (globalThis as Record<string, unknown>)['caches'] = originalCaches;
       }
     }
+  });
+
+  it('renders the ONNX tab with OnnxModelCardComponent and reflects live download state', async () => {
+    const base = ONNX_MODEL_CATALOG[0];
+    const onnxModels = signal<readonly OnnxModelView[]>([
+      {
+        ...base,
+        status: 'downloadable',
+        isSupported: true,
+        downloadAbility: { allowed: true, reasons: [] },
+        downloadState: {
+          modelId: base.id,
+          mode: 'download',
+          status: 'idle',
+          loadedBytes: 0,
+          totalBytes: base.estimatedSizeBytes,
+          percentage: 0,
+          indeterminate: false,
+        },
+        cachedBytes: 0,
+        cachedFileCount: 0,
+        totalFileCount: base.files.length,
+        compatibility: {
+          status: 'optimal',
+          recommendedAccelerator: 'webgpu',
+          estimatedMemoryMB: 650,
+          warnings: [],
+        },
+      },
+    ]);
+    const hasActiveDownloads = signal(false);
+    const mockOnnxService = {
+      models: onnxModels.asReadonly(),
+      isRefreshing: signal(false),
+      hasActiveDownloads: hasActiveDownloads.asReadonly(),
+      refreshStatus: vi.fn(async () => undefined),
+      downloadModel: vi.fn(async () => undefined),
+      cancelDownload: vi.fn(),
+      deleteModel: vi.fn(async () => undefined),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [ModelsPageComponent],
+      providers: [
+        LkSidebarService,
+        provideRouter(routes),
+        { provide: OnnxModelManagementService, useValue: mockOnnxService },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(ModelsPageComponent);
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const onnxTab = el.querySelector('[data-testid="tab-onnx"]') as HTMLButtonElement;
+    expect(onnxTab).toBeTruthy();
+    onnxTab.click();
+    fixture.detectChanges();
+
+    expect(el.querySelector(`[data-testid="onnx-model-card-${NANO_DIFFUSER_MODEL_ID}"]`)).toBeTruthy();
+    expect(el.querySelector('[data-testid="onnx-model-license-badge"]')?.textContent).toContain(
+      'OpenRAIL++-M',
+    );
+    expect(el.querySelector('[data-testid="active-download-indicator"]')).toBeNull();
+
+    hasActiveDownloads.set(true);
+    onnxModels.update((list) =>
+      list.map((m) => ({
+        ...m,
+        status: 'downloading',
+        activeFileLabel: 'unet_mixed_q4q8.onnx.data',
+        downloadState: {
+          ...m.downloadState,
+          status: 'downloading',
+          loadedBytes: 100_000_000,
+          percentage: 25,
+        },
+      })),
+    );
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="active-download-indicator"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="onnx-download-progress"]')?.textContent).toContain(
+      'unet_mixed_q4q8.onnx.data',
+    );
   });
 });

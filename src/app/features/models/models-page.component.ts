@@ -31,8 +31,10 @@ import {
 import { LkIcon } from '../../components/ui/icon/icon';
 import { LkProgress } from '../../components/ui/progress';
 import { LkTabs, LkTabsContent, LkTabsList, LkTabsTrigger } from '../../components/ui/tabs';
+import { OnnxModelCardComponent } from '../../components/onnx-model-card/onnx-model-card.component';
 import { ModelManagementService } from '../../services/model-management.service';
 import type { CompatibilityStatus, ManagedModelView } from '../../services/model-management.types';
+import { OnnxModelManagementService } from '../../services/onnx/onnx-model-management.service';
 import { SettingsService } from '../../services/settings.service';
 import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
 
@@ -55,6 +57,7 @@ function formatBytes(bytes: number | null | undefined): string {
     NgTemplateOutlet,
     RouterLink,
     ChatHeaderComponent,
+    OnnxModelCardComponent,
     LkAlert,
     LkAlertTitle,
     LkAlertDescription,
@@ -94,11 +97,11 @@ function formatBytes(bytes: number | null | undefined): string {
             variant="outline"
             size="sm"
             type="button"
-            [disabled]="modelService.isRefreshing()"
+            [disabled]="isRefreshingAny()"
             (click)="refresh()"
           >
             <lk-icon [icon]="RefreshIcon" class="size-4" />
-            <span>{{ modelService.isRefreshing() ? 'Checking…' : 'Refresh Status' }}</span>
+            <span>{{ isRefreshingAny() ? 'Checking…' : 'Refresh Status' }}</span>
           </button>
         </div>
 
@@ -267,7 +270,7 @@ function formatBytes(bytes: number | null | undefined): string {
         <section aria-labelledby="model-catalog-heading" class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2 id="model-catalog-heading" class="text-lg font-medium">Available Models</h2>
-            @if (modelService.hasActiveDownloads()) {
+            @if (hasAnyActiveDownloads()) {
               <span lkBadge variant="secondary" data-testid="active-download-indicator">
                 Transfer in progress — keep this tab open
               </span>
@@ -289,6 +292,9 @@ function formatBytes(bytes: number | null | undefined): string {
               </button>
               <button lkTabsTrigger value="embeddings" data-testid="tab-embeddings">
                 <span>Embeddings</span>
+              </button>
+              <button lkTabsTrigger value="onnx" data-testid="tab-onnx">
+                <span>ONNX</span>
               </button>
             </lk-tabs-list>
 
@@ -451,6 +457,14 @@ function formatBytes(bytes: number | null | undefined): string {
                   <ng-container
                     *ngTemplateOutlet="modelCardTemplate; context: { $implicit: model }"
                   />
+                }
+              </div>
+            </lk-tabs-content>
+
+            <lk-tabs-content value="onnx" class="mt-4 space-y-4">
+              <div class="grid gap-4 md:grid-cols-2">
+                @for (model of onnxModelService.models(); track model.id) {
+                  <app-onnx-model-card [model]="model" />
                 }
               </div>
             </lk-tabs-content>
@@ -705,12 +719,19 @@ function formatBytes(bytes: number | null | undefined): string {
 })
 export class ModelsPageComponent implements OnInit {
   protected readonly modelService = inject(ModelManagementService);
+  protected readonly onnxModelService = inject(OnnxModelManagementService);
   protected readonly settings = inject(SettingsService);
   private readonly doc = inject(DOCUMENT);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   protected readonly profile = this.modelService.systemProfile;
-  protected readonly activeTab = signal<'built-in' | 'web-llm' | 'embeddings'>('built-in');
+  protected readonly activeTab = signal<'built-in' | 'web-llm' | 'embeddings' | 'onnx'>('built-in');
+  protected readonly hasAnyActiveDownloads = computed(
+    () => this.modelService.hasActiveDownloads() || this.onnxModelService.hasActiveDownloads(),
+  );
+  protected readonly isRefreshingAny = computed(
+    () => this.modelService.isRefreshing() || this.onnxModelService.isRefreshing(),
+  );
   protected readonly copiedSnippet = signal<string | null>(null);
   protected readonly liveAnnouncement = signal<string>('');
 
@@ -744,11 +765,17 @@ export class ModelsPageComponent implements OnInit {
   protected readonly formatBytes = formatBytes;
 
   ngOnInit(): void {
-    void this.modelService.refreshStatus();
+    void Promise.all([
+      this.modelService.refreshStatus(),
+      this.onnxModelService.refreshStatus(),
+    ]);
   }
 
   protected async refresh(): Promise<void> {
-    await this.modelService.refreshStatus();
+    await Promise.all([
+      this.modelService.refreshStatus(),
+      this.onnxModelService.refreshStatus(),
+    ]);
     this.liveAnnouncement.set('Model availability status refreshed.');
   }
 
