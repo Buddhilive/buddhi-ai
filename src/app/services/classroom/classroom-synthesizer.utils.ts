@@ -4,9 +4,16 @@ import type {
   ClassroomLessonPlan,
   ClassroomSampledChunk,
   ClassroomSlideCard,
+  SlideMisconceptionCard,
 } from './classroom.types';
 
 export const CLASSROOM_MAX_CONTEXT_CHARS = 9600; // ~2,400 tokens
+
+interface RawMisconceptionJson {
+  statement?: unknown;
+  correctionHint?: unknown;
+  triggerKeywords?: unknown;
+}
 
 interface RawSlideJson {
   title?: unknown;
@@ -16,6 +23,7 @@ interface RawSlideJson {
   checkQuestion?: unknown;
   difficulty?: unknown;
   chunkIndices?: unknown;
+  misconception?: unknown;
 }
 
 interface RawLessonJson {
@@ -69,6 +77,99 @@ export function formatChunksWithinBudget(
     used += block.length + 2;
   }
   return lines.join('\n\n');
+}
+
+export function extractKeywords(text: string, maxCount = 5): string[] {
+  const stop = new Set([
+    'that', 'this', 'with', 'from', 'your', 'have', 'more', 'will', 'about', 'what', 'when',
+    'where', 'which', 'their', 'there', 'into', 'than', 'then', 'only', 'also', 'very', 'just',
+    'should', 'would', 'could', 'these', 'those', 'being', 'been', 'they', 'them', 'does',
+    'because', 'while', 'over', 'such', 'like', 'some', 'most', 'many', 'much', 'used', 'using',
+  ]);
+  const counts = new Map<string, number>();
+  const words = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/);
+  for (const w of words) {
+    if (w.length < 4 || stop.has(w)) continue;
+    counts.set(w, (counts.get(w) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, maxCount)
+    .map(([w]) => w);
+}
+
+export function buildHeuristicMisconception(
+  title: string,
+  summary: string,
+  keyPoints: readonly string[],
+  sourceChunkId: string | null,
+): SlideMisconceptionCard {
+  const anchor = keyPoints[0] || summary || title;
+  const cleanAnchor = clampLessonText(anchor, 120);
+  const keywords = extractKeywords(`${title} ${summary} ${keyPoints.join(' ')}`, 5);
+  return {
+    id: `misc-${nanoid(8)}`,
+    statement: `Wait — I thought "${title}" works in the opposite way, or that we can skip the key condition in "${cleanAnchor}". Is that right?`,
+    correctionHint: clampLessonText(
+      `Check the KB evidence for "${title}": ${cleanAnchor}`,
+      180,
+    ),
+    triggerKeywords: keywords,
+    sourceChunkId,
+  };
+}
+
+function parseRawMisconception(
+  raw: unknown,
+  title: string,
+  summary: string,
+  keyPoints: readonly string[],
+  sourceChunkId: string | null,
+): SlideMisconceptionCard {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as RawMisconceptionJson;
+    const statement =
+      typeof obj.statement === 'string' && obj.statement.trim()
+        ? clampLessonText(obj.statement, 220)
+        : '';
+    const correctionHint =
+      typeof obj.correctionHint === 'string' && obj.correctionHint.trim()
+        ? clampLessonText(obj.correctionHint, 200)
+        : '';
+    const triggerKeywords = Array.isArray(obj.triggerKeywords)
+      ? obj.triggerKeywords
+          .filter((k): k is string => typeof k === 'string' && k.trim().length >= 3)
+          .map((k) => k.trim().toLowerCase())
+          .slice(0, 6)
+      : extractKeywords(`${title} ${correctionHint || summary}`, 5);
+
+    if (statement) {
+      return {
+        id: `misc-${nanoid(8)}`,
+        statement,
+        correctionHint: correctionHint || clampLessonText(summary || title, 180),
+        triggerKeywords:
+          triggerKeywords.length > 0 ? triggerKeywords : extractKeywords(`${title} ${summary}`, 5),
+        sourceChunkId,
+      };
+    }
+  }
+  return buildHeuristicMisconception(title, summary, keyPoints, sourceChunkId);
+}
+
+/**
+ * Lazy backfill for Phase 1 sessions whose slides lack a misconception card.
+ */
+export function ensureSlideMisconception(slide: ClassroomSlideCard): SlideMisconceptionCard {
+  if (slide.misconception && slide.misconception.statement.trim()) {
+    return slide.misconception;
+  }
+  return buildHeuristicMisconception(
+    slide.title,
+    slide.summary,
+    slide.keyPoints,
+    slide.sourceChunkIds[0] ?? null,
+  );
 }
 
 export function extractJsonObject(raw: string): string | null {
@@ -148,13 +249,17 @@ export function parseLessonJson(
       ? Math.max(0.1, Math.min(1, difficultyNum))
       : Number((0.3 + i * 0.12).toFixed(2));
 
+    const resolvedSummary =
+      summary || (linkedChunks[0] ? clampLessonText(linkedChunks[0].content, 220) : '');
+    const resolvedKeyPoints =
+      keyPoints.length > 0 ? keyPoints : firstSentences(linkedChunks[0]?.content ?? '', 3);
+
     slides.push({
       conceptId: `concept-${nanoid(8)}`,
       orderIndex: i,
       title,
-      summary: summary || (linkedChunks[0] ? clampLessonText(linkedChunks[0].content, 220) : ''),
-      keyPoints:
-        keyPoints.length > 0 ? keyPoints : firstSentences(linkedChunks[0]?.content ?? '', 3),
+      summary: resolvedSummary,
+      keyPoints: resolvedKeyPoints,
       teacherIntro:
         typeof rs.teacherIntro === 'string' && rs.teacherIntro.trim()
           ? clampLessonText(rs.teacherIntro, 360)
@@ -166,6 +271,13 @@ export function parseLessonJson(
       difficulty,
       sourceChunkIds,
       citations,
+      misconception: parseRawMisconception(
+        rs.misconception,
+        title,
+        resolvedSummary,
+        resolvedKeyPoints,
+        sourceChunkIds[0] ?? null,
+      ),
     });
   }
 
@@ -209,17 +321,25 @@ export function buildHeuristicLesson(
     const keyPoints = sentences.slice(0, 3).map((s) => clampLessonText(s, 140));
     const citations = group.slice(0, 3).map((c, cIdx) => chunkToCitation(c, cIdx + 1));
 
+    const resolvedKeyPoints = keyPoints.length > 0 ? keyPoints : [summary];
+    const sourceChunkIds = group.map((g) => g.chunkId);
     slides.push({
       conceptId: `concept-${nanoid(8)}`,
       orderIndex: idx,
       title,
       summary,
-      keyPoints: keyPoints.length > 0 ? keyPoints : [summary],
+      keyPoints: resolvedKeyPoints,
       teacherIntro: `Welcome to slide ${idx + 1}: "${title}". ${summary}`,
       checkQuestion: `How would you summarize "${title}" or apply it to a real example?`,
       difficulty: Number(Math.min(0.95, 0.25 + idx * 0.14).toFixed(2)),
-      sourceChunkIds: group.map((g) => g.chunkId),
+      sourceChunkIds,
       citations,
+      misconception: buildHeuristicMisconception(
+        title,
+        summary,
+        resolvedKeyPoints,
+        sourceChunkIds[0] ?? null,
+      ),
     });
   }
 

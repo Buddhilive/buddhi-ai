@@ -1,29 +1,58 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { nanoid } from 'nanoid';
 import { ModelEngineCoordinatorService } from '../ai-engines/model-engine-coordinator.service';
+import {
+  checkClassroomPersonaGuardrails,
+  CLASSROOM_SYMBOLIC_PERSONAS,
+  parseClassroomAgentOutput,
+} from '../ai-persona/classroom-personas';
 import { ClassroomDbService } from './classroom-db.service';
+import { assembleClassroomPrompt } from './classroom-prompt-assembler';
 import { ClassroomSynthesizerService } from './classroom-synthesizer.service';
+import { ensureSlideMisconception } from './classroom-synthesizer.utils';
+import {
+  capOutputTokens,
+  ensureClassroomWasmReady,
+  evaluateStageDeterministic,
+  routeSpeakerDeterministic,
+  type ClassroomSpeakerCounts,
+} from './classroom-wasm-bridge';
 import type {
+  ClassroomAvatarRole,
   ClassroomCitation,
   ClassroomDialogEntry,
   ClassroomLessonPlan,
+  ClassroomPedagogicalStage,
   ClassroomPeerReaction,
   ClassroomSampledChunk,
   ClassroomSessionBundle,
   ClassroomSessionRecord,
   ClassroomSlideCard,
+  ClassroomSpeakerRole,
   ConceptGraphNodeRecord,
   LearnerMasteryRecord,
+  SlideMisconceptionCard,
   TraceForestNodeRecord,
 } from './classroom.types';
 
+const DEFAULT_SPEAKER_COUNTS: ClassroomSpeakerCounts = {
+  teacher: 0,
+  peerInquisitive: 0,
+  peerMisconception: 0,
+  learner: 0,
+};
+
 function readLessonPlan(raw: Record<string, unknown>): ClassroomLessonPlan {
   const slidesRaw = Array.isArray(raw['slides']) ? (raw['slides'] as ClassroomSlideCard[]) : [];
+  const slides: ClassroomSlideCard[] = slidesRaw.map((s) => ({
+    ...s,
+    misconception: ensureSlideMisconception(s),
+  }));
   return {
     generatedBy: raw['generatedBy'] === 'slm' ? 'slm' : 'heuristic',
     modelId: typeof raw['modelId'] === 'string' ? raw['modelId'] : null,
     overview: typeof raw['overview'] === 'string' ? raw['overview'] : '',
-    slides: slidesRaw,
+    slides,
     synthesizedAt: Number(raw['synthesizedAt'] ?? 0),
   };
 }
@@ -38,6 +67,68 @@ function chunksToCitations(chunks: readonly ClassroomSampledChunk[]): ClassroomC
     pageNumber: c.pageNumber,
     excerpt: c.content.replace(/\s+/g, ' ').trim().slice(0, 180),
   }));
+}
+
+function speakerDisplayLabel(role: ClassroomSpeakerRole): string {
+  switch (role) {
+    case 'teacher':
+      return 'Teacher';
+    case 'peer_inquisitive':
+      return 'Alex';
+    case 'peer_misconception':
+      return 'Sam';
+    case 'learner':
+      return 'You';
+    default:
+      return 'System';
+  }
+}
+
+function readMetadataPhase2(metadata: Record<string, unknown>): {
+  resolvedMisconceptionIds: string[];
+  speakerCounts: ClassroomSpeakerCounts;
+  stageLearnerTurns: number;
+  autoNudgeEnabled: boolean;
+} {
+  const rawResolved = metadata['resolvedMisconceptionIds'];
+  const resolvedMisconceptionIds = Array.isArray(rawResolved)
+    ? rawResolved.filter((id): id is string => typeof id === 'string')
+    : [];
+
+  const rawCounts = metadata['speakerCounts'] as Partial<ClassroomSpeakerCounts> | undefined;
+  const speakerCounts: ClassroomSpeakerCounts = {
+    teacher: Number(rawCounts?.teacher ?? 0),
+    peerInquisitive: Number(rawCounts?.peerInquisitive ?? 0),
+    peerMisconception: Number(rawCounts?.peerMisconception ?? 0),
+    learner: Number(rawCounts?.learner ?? 0),
+  };
+
+  const stageLearnerTurns = Number(metadata['stageLearnerTurns'] ?? 0);
+  const autoNudgeEnabled =
+    typeof metadata['autoNudgeEnabled'] === 'boolean' ? metadata['autoNudgeEnabled'] : true;
+
+  return {
+    resolvedMisconceptionIds,
+    speakerCounts,
+    stageLearnerTurns,
+    autoNudgeEnabled,
+  };
+}
+
+function learnerAddressedMisconception(
+  learnerText: string,
+  misconception: SlideMisconceptionCard | null,
+): boolean {
+  if (!misconception || !learnerText.trim()) return false;
+  const lower = learnerText.toLowerCase();
+  const hasCorrectionCue =
+    /\b(actually|instead|not true|wrong|incorrect|because|depends|opposite|actually it|no,|nope|rather)\b/.test(
+      lower,
+    );
+  const matchedKeywords = misconception.triggerKeywords.filter((kw) =>
+    lower.includes(kw.toLowerCase()),
+  ).length;
+  return (hasCorrectionCue && matchedKeywords >= 1) || matchedKeywords >= 2;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -62,6 +153,15 @@ export class ClassroomSessionService {
     { role: 'peer_misconception', emote: 'chat' },
   ]);
 
+  // Phase 2 multi-agent orchestration state
+  readonly resolvedMisconceptionIds = signal<readonly string[]>([]);
+  readonly speakerCounts = signal<ClassroomSpeakerCounts>(DEFAULT_SPEAKER_COUNTS);
+  readonly stageLearnerTurns = signal<number>(0);
+  readonly autoNudgeEnabled = signal<boolean>(true);
+  readonly lastTurnReason = signal<string | null>(null);
+  readonly lastPromptTokens = signal<number>(0);
+  readonly inactivityNudgeSent = signal<boolean>(false);
+
   readonly slides = computed<readonly ClassroomSlideCard[]>(() => this.lessonPlan()?.slides ?? []);
   readonly activeSlide = computed<ClassroomSlideCard | null>(() => {
     const list = this.slides();
@@ -69,9 +169,22 @@ export class ClassroomSessionService {
     const idx = Math.max(0, Math.min(list.length - 1, this.activeSlideIndex()));
     return list[idx];
   });
+  readonly activeMisconception = computed<SlideMisconceptionCard | null>(() => {
+    const slide = this.activeSlide();
+    if (!slide) return null;
+    return ensureSlideMisconception(slide);
+  });
+  readonly isActiveMisconceptionResolved = computed<boolean>(() => {
+    const misc = this.activeMisconception();
+    if (!misc) return false;
+    return this.resolvedMisconceptionIds().includes(misc.id);
+  });
 
   private l1TraceId: string | null = null;
   private l2TraceByConcept = new Map<string, string>();
+  private lastSilenceResetAt = Date.now();
+  private nudgeTimerId: ReturnType<typeof setTimeout> | null = null;
+  private checkinTimerId: ReturnType<typeof setTimeout> | null = null;
 
   async createSessionFromKb(options: {
     readonly documentIds: readonly string[];
@@ -81,6 +194,7 @@ export class ClassroomSessionService {
     this.isGenerating.set(true);
     this.error.set(null);
     try {
+      void ensureClassroomWasmReady();
       const synthesized = await this.synthesizer.synthesizeLesson({
         documentIds: options.documentIds,
         topic: options.topic,
@@ -105,6 +219,10 @@ export class ClassroomSessionService {
           generatedBy: synthesized.lessonPlan.generatedBy,
           modelId: synthesized.lessonPlan.modelId,
           slideCount: slides.length,
+          resolvedMisconceptionIds: [],
+          speakerCounts: { ...DEFAULT_SPEAKER_COUNTS, teacher: slides[0] ? 1 : 0 },
+          stageLearnerTurns: 0,
+          autoNudgeEnabled: true,
         },
         createdAt: now,
         updatedAt: now,
@@ -122,6 +240,7 @@ export class ClassroomSessionService {
         metadata: {
           keyPoints: slide.keyPoints,
           checkQuestion: slide.checkQuestion,
+          misconception: slide.misconception ?? null,
         },
         createdAt: now,
         updatedAt: now,
@@ -180,13 +299,14 @@ export class ClassroomSessionService {
           speakerId: 'teacher',
           conceptId: slides[0].conceptId,
           content: `${slides[0].teacherIntro}\n\n${slides[0].checkQuestion}`,
-          metadata: { citations: slides[0].citations },
+          metadata: { citations: slides[0].citations, stage: 'introduce' },
           createdAt: now + 2,
         });
       }
 
       const bundle = await this.db.createSession({ session, concepts, mastery, traces });
       this.applyBundle(bundle);
+      this.scheduleInactivityTimers();
       return bundle.session;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create classroom session.';
@@ -200,7 +320,9 @@ export class ClassroomSessionService {
   async loadSession(id: string): Promise<boolean> {
     this.isLoading.set(true);
     this.error.set(null);
+    this.clearInactivityTimers();
     try {
+      void ensureClassroomWasmReady();
       const bundle = await this.db.getSession(id);
       if (!bundle) {
         this.session.set(null);
@@ -208,6 +330,7 @@ export class ClassroomSessionService {
         return false;
       }
       this.applyBundle(bundle);
+      this.scheduleInactivityTimers();
       return true;
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to load classroom session.');
@@ -215,6 +338,61 @@ export class ClassroomSessionService {
     } finally {
       this.isLoading.set(false);
     }
+  }
+
+  clearInactivityTimers(): void {
+    if (this.nudgeTimerId !== null) {
+      clearTimeout(this.nudgeTimerId);
+      this.nudgeTimerId = null;
+    }
+    if (this.checkinTimerId !== null) {
+      clearTimeout(this.checkinTimerId);
+      this.checkinTimerId = null;
+    }
+  }
+
+  onLearnerTyping(): void {
+    this.lastSilenceResetAt = Date.now();
+    this.scheduleInactivityTimers();
+  }
+
+  async toggleAutoNudge(): Promise<void> {
+    const next = !this.autoNudgeEnabled();
+    this.autoNudgeEnabled.set(next);
+    if (next) {
+      this.scheduleInactivityTimers();
+    } else {
+      this.clearInactivityTimers();
+    }
+    await this.persistMetadata();
+  }
+
+  async setStage(targetStage: ClassroomPedagogicalStage): Promise<void> {
+    const session = this.session();
+    if (!session) return;
+
+    const evalRes = evaluateStageDeterministic({
+      currentStage: session.stage,
+      stageTurns: this.dialogEntries().length,
+      learnerTurnsInStage: this.stageLearnerTurns(),
+      hasActiveMisconception: Boolean(this.activeMisconception()),
+      misconceptionResolved: this.isActiveMisconceptionResolved(),
+      manualTargetStage: targetStage,
+    });
+
+    if (!evalRes.changed) return;
+
+    this.stageLearnerTurns.set(0);
+    const updated = await this.db.updateSession({
+      id: session.id,
+      stage: evalRes.nextStage,
+      metadata: this.buildMetadataPatch(session.metadata, { stageLearnerTurns: 0 }),
+      updatedAt: Date.now(),
+    });
+    if (updated) {
+      this.session.set(updated);
+    }
+    this.scheduleInactivityTimers();
   }
 
   async selectSlide(index: number): Promise<void> {
@@ -228,6 +406,8 @@ export class ClassroomSessionService {
     const slide = list[bounded];
     this.activeSlideIndex.set(bounded);
     this.activeSpeaker.set('teacher');
+    this.stageLearnerTurns.set(0);
+    this.inactivityNudgeSent.set(false);
     this.peerReactions.set([
       { role: 'peer_inquisitive', emote: 'spark' },
       { role: 'peer_misconception', emote: 'thinking' },
@@ -236,6 +416,8 @@ export class ClassroomSessionService {
     const updated = await this.db.updateSession({
       id: session.id,
       activeConceptId: slide.conceptId,
+      stage: 'introduce',
+      metadata: this.buildMetadataPatch(session.metadata, { stageLearnerTurns: 0 }),
       updatedAt: Date.now(),
     });
     if (updated) {
@@ -252,12 +434,42 @@ export class ClassroomSessionService {
         speakerId: 'system',
         conceptId: slide.conceptId,
         content: `Slide ${bounded + 1}: ${slide.title}`,
-        metadata: { stage: session.stage, orderIndex: bounded },
+        metadata: { stage: 'introduce', orderIndex: bounded },
         createdAt: Date.now(),
       });
       this.l2TraceByConcept.set(slide.conceptId, l2.id);
       this.traces.update((prev) => [...prev, l2]);
     }
+    this.scheduleInactivityTimers();
+  }
+
+  async triggerInactivityNudge(silenceMs = 15_000): Promise<void> {
+    const session = this.session();
+    if (!session || this.isGenerating() || !this.autoNudgeEnabled() || this.inactivityNudgeSent()) {
+      return;
+    }
+
+    const lastSpeaker = this.dialogEntries().at(-1)?.speaker ?? null;
+    const route = routeSpeakerDeterministic({
+      stage: session.stage,
+      learnerMessage: '',
+      speakerCounts: this.speakerCounts(),
+      lastSpeaker,
+      hasActiveMisconception: Boolean(this.activeMisconception()),
+      misconceptionResolved: this.isActiveMisconceptionResolved(),
+      silenceMs,
+      inactivityNudgeSent: this.inactivityNudgeSent(),
+    });
+
+    if (!route.shouldTrigger) return;
+
+    this.inactivityNudgeSent.set(true);
+    this.clearInactivityTimers();
+    await this.generateAgentTurn({
+      speaker: route.speaker,
+      turnReason: route.reason,
+      learnerMessage: '',
+    });
   }
 
   async sendLearnerMessage(rawText: string): Promise<void> {
@@ -266,13 +478,29 @@ export class ClassroomSessionService {
     const slide = this.activeSlide();
     if (!text || !session || this.isGenerating()) return;
 
+    this.clearInactivityTimers();
+    this.inactivityNudgeSent.set(false);
     this.isGenerating.set(true);
     this.error.set(null);
+
     const conceptId = slide?.conceptId ?? null;
     const parentL2Id = (conceptId ? this.l2TraceByConcept.get(conceptId) : null) ?? this.l1TraceId;
     const now = Date.now();
 
     try {
+      const lastSpeaker = this.dialogEntries().at(-1)?.speaker ?? null;
+      const activeMisc = this.activeMisconception();
+      let miscResolved = this.isActiveMisconceptionResolved();
+
+      // Update speaker counts for learner turn
+      const nextLearnerCount = this.speakerCounts().learner + 1;
+      const updatedCounts: ClassroomSpeakerCounts = {
+        ...this.speakerCounts(),
+        learner: nextLearnerCount,
+      };
+      this.speakerCounts.set(updatedCounts);
+      this.stageLearnerTurns.update((n) => n + 1);
+
       this.activeSpeaker.set('learner');
       const learnerTrace = await this.db.appendTrace({
         id: `tr3-${nanoid(10)}`,
@@ -283,7 +511,7 @@ export class ClassroomSessionService {
         speakerId: 'learner',
         conceptId,
         content: text,
-        metadata: {},
+        metadata: { stage: session.stage },
         createdAt: now,
       });
       this.traces.update((prev) => [...prev, learnerTrace]);
@@ -297,99 +525,362 @@ export class ClassroomSessionService {
           conceptId,
           citations: [],
           timestamp: now,
+          stage: session.stage,
         },
       ]);
 
-      // Retrieve grounded chunks strictly from this session's KB documents
-      const query = slide ? `${slide.title} ${text}` : text;
-      const chunks = await this.db.searchChunksForDocs(session.documentIds, query, 3);
-      const citations = chunksToCitations(chunks);
-
-      const engine = this.coordinator.activeEngine();
-      const modelId = this.coordinator.activeModelId();
-      let replyText = '';
-
-      if (engine && this.coordinator.engineStatus() === 'ready' && modelId) {
-        try {
-          const kbContext = chunks
-            .map((c, idx) => `[${idx + 1}] (${c.documentTitle}, p.${c.pageNumber}): ${c.content.slice(0, 600)}`)
-            .join('\n\n');
-
-          const systemPrompt = [
-            'You are a warm, concise classroom Teacher leading a 2D virtual lesson.',
-            'Ground every factual claim ONLY in the provided Knowledge Base excerpts. Cite sources inline using [1], [2], etc.',
-            'Keep your response under 4 short sentences. End with one brief follow-up question or nudge for the learner.',
-          ].join('\n');
-
-          const userPrompt = [
-            slide ? `Active slide: ${slide.title} — ${slide.summary}` : '',
-            kbContext ? `\nKnowledge Base excerpts:\n${kbContext}` : '',
-            `\nLearner says: ${text}`,
-          ].join('\n');
-
-          const res = await engine.chat.completion({
-            model: modelId,
-            rawMode: true,
-            temperature: 0.35,
-            max_tokens: 280,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPrompt },
-            ],
-          });
-          replyText = (res.choices[0]?.message?.content ?? '').trim();
-        } catch (err) {
-          console.warn('[ClassroomSession] Teacher SLM call failed, using grounded fallback:', err);
-        }
+      // Check deterministic heuristic resolution of Sam's misconception
+      if (activeMisc && !miscResolved && learnerAddressedMisconception(text, activeMisc)) {
+        miscResolved = true;
+        this.markMisconceptionResolved(activeMisc.id);
       }
 
-      if (!replyText) {
-        if (chunks.length > 0) {
-          const top = chunks[0];
-          const snippet = top.content.replace(/\s+/g, ' ').trim().slice(0, 220);
-          replyText = `From your notes [1] (${top.documentTitle}, p.${top.pageNumber}): "${snippet}…" How does that connect to what you asked?`;
-        } else {
-          replyText = `Let's stay focused on "${slide?.title ?? session.title}". No local model is loaded right now—load a model in Models for richer Teacher replies, or step to the next slide to continue.`;
-        }
-      }
-
-      const replyTime = Date.now();
-      const teacherTrace = await this.db.appendTrace({
-        id: `tr3-${nanoid(10)}`,
-        sessionId: session.id,
-        parentId: parentL2Id,
-        level: 3,
-        role: 'teacher',
-        speakerId: 'teacher',
-        conceptId,
-        content: replyText,
-        metadata: { citations },
-        createdAt: replyTime,
+      // Route next speaker deterministically (handles @mentions, stage rules, turn balance)
+      const route = routeSpeakerDeterministic({
+        stage: session.stage,
+        learnerMessage: text,
+        speakerCounts: updatedCounts,
+        lastSpeaker,
+        hasActiveMisconception: Boolean(activeMisc),
+        misconceptionResolved: miscResolved,
       });
 
-      this.activeSpeaker.set('teacher');
-      this.peerReactions.set([
-        { role: 'peer_inquisitive', emote: 'check' },
-        { role: 'peer_misconception', emote: 'thinking' },
-      ]);
+      const outcome = await this.generateAgentTurnInternal({
+        speaker: route.speaker,
+        turnReason: route.reason,
+        learnerMessage: route.cleanedMessage || text,
+        misconceptionResolved: miscResolved,
+      });
 
-      this.traces.update((prev) => [...prev, teacherTrace]);
-      this.dialogEntries.update((prev) => [
-        ...prev,
-        {
-          id: teacherTrace.id,
-          speaker: 'teacher',
-          speakerLabel: 'Teacher',
-          text: replyText,
-          conceptId,
-          citations,
-          timestamp: replyTime,
-        },
-      ]);
+      if (outcome.misconceptionResolvedHint && activeMisc && !miscResolved) {
+        miscResolved = true;
+        this.markMisconceptionResolved(activeMisc.id);
+      }
+
+      // Evaluate hybrid 4-stage FSM progression after the turn completes
+      const stageEval = evaluateStageDeterministic({
+        currentStage: session.stage,
+        stageTurns: this.dialogEntries().length,
+        learnerTurnsInStage: this.stageLearnerTurns(),
+        hasActiveMisconception: Boolean(activeMisc),
+        misconceptionResolved: miscResolved,
+        advanceHint: outcome.stageAdvanceHint,
+      });
+
+      const nextStageTurns = stageEval.changed ? 0 : this.stageLearnerTurns();
+      this.stageLearnerTurns.set(nextStageTurns);
+
+      const updatedSession = await this.db.updateSession({
+        id: session.id,
+        stage: stageEval.nextStage,
+        metadata: this.buildMetadataPatch(session.metadata, {
+          stageLearnerTurns: nextStageTurns,
+        }),
+        updatedAt: Date.now(),
+      });
+      if (updatedSession) {
+        this.session.set(updatedSession);
+      }
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to send message.');
     } finally {
       this.isGenerating.set(false);
+      this.scheduleInactivityTimers();
+    }
+  }
+
+  private async generateAgentTurn(params: {
+    readonly speaker: ClassroomAvatarRole;
+    readonly turnReason: string;
+    readonly learnerMessage: string;
+  }): Promise<void> {
+    if (this.isGenerating()) return;
+    this.isGenerating.set(true);
+    try {
+      await this.generateAgentTurnInternal({
+        ...params,
+        misconceptionResolved: this.isActiveMisconceptionResolved(),
+      });
+      await this.persistMetadata();
+    } finally {
+      this.isGenerating.set(false);
+    }
+  }
+
+  private async generateAgentTurnInternal(params: {
+    readonly speaker: ClassroomAvatarRole;
+    readonly turnReason: string;
+    readonly learnerMessage: string;
+    readonly misconceptionResolved: boolean;
+  }): Promise<{ misconceptionResolvedHint: boolean; stageAdvanceHint: boolean }> {
+    const session = this.session();
+    const slide = this.activeSlide();
+    if (!session) {
+      return { misconceptionResolvedHint: false, stageAdvanceHint: false };
+    }
+
+    const conceptId = slide?.conceptId ?? null;
+    const parentL2Id = (conceptId ? this.l2TraceByConcept.get(conceptId) : null) ?? this.l1TraceId;
+    const persona = CLASSROOM_SYMBOLIC_PERSONAS[params.speaker];
+    const activeMisc = this.activeMisconception();
+
+    const query = slide
+      ? `${slide.title} ${params.learnerMessage}`.trim()
+      : params.learnerMessage || session.title;
+    const chunks = await this.db.searchChunksForDocs(session.documentIds, query, 3);
+    const citations = chunksToCitations(chunks);
+
+    const stageEval = evaluateStageDeterministic({
+      currentStage: session.stage,
+      stageTurns: this.dialogEntries().length,
+      learnerTurnsInStage: this.stageLearnerTurns(),
+      hasActiveMisconception: Boolean(activeMisc),
+      misconceptionResolved: params.misconceptionResolved,
+    });
+
+    const recentTurns = this.dialogEntries();
+    const recentSameSpeaker = recentTurns
+      .filter((t) => t.speaker === params.speaker)
+      .slice(-4)
+      .map((t) => t.text);
+
+    const engine = this.coordinator.activeEngine();
+    const modelId = this.coordinator.activeModelId();
+    const canUseSlm = Boolean(engine && this.coordinator.engineStatus() === 'ready' && modelId);
+
+    let replyText = '';
+    let misconceptionResolvedHint = false;
+    let stageAdvanceHint = false;
+
+    if (canUseSlm && engine && modelId) {
+      let retryFeedback: string | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const assembled = assembleClassroomPrompt({
+            role: params.speaker,
+            stage: session.stage,
+            suggestedMoves: stageEval.suggestedMoves,
+            slide,
+            sessionTitle: session.title,
+            misconception: activeMisc,
+            misconceptionResolved: params.misconceptionResolved,
+            recentTurns,
+            kbChunks: chunks,
+            learnerMessage: params.learnerMessage,
+            turnReason: params.turnReason,
+            retryFeedback,
+          });
+          this.lastPromptTokens.set(assembled.estimatedInputTokens);
+
+          const res = await engine.chat.completion({
+            model: modelId,
+            rawMode: true,
+            temperature: params.speaker === 'teacher' ? 0.35 : 0.55,
+            max_tokens: persona.maxTokens,
+            messages: [
+              { role: 'system', content: assembled.systemPrompt },
+              { role: 'user', content: assembled.userPrompt },
+            ],
+          });
+
+          const rawOut = res.choices[0]?.message?.content ?? '';
+          const parsed = parseClassroomAgentOutput(rawOut);
+          const candidate = capOutputTokens(parsed.utterance, persona.maxTokens);
+
+          const guardrail = checkClassroomPersonaGuardrails({
+            role: params.speaker,
+            candidate,
+            recentSameSpeakerUtterances: recentSameSpeaker,
+            hasUnresolvedMisconception:
+              Boolean(activeMisc) && !params.misconceptionResolved,
+          });
+
+          replyText = candidate;
+          misconceptionResolvedHint = parsed.misconceptionResolvedHint;
+          stageAdvanceHint = parsed.stageAdvanceHint;
+
+          if (guardrail.ok || !candidate) {
+            break;
+          }
+          retryFeedback =
+            guardrail.reason === 'repetitive_utterance'
+              ? 'Avoid repeating wording from your previous turn; phrase a fresh angle'
+              : 'Stay strictly in character as a classmate without lecturing or abandoning your misconception prematurely';
+        } catch (err) {
+          console.warn(`[ClassroomSession] ${persona.displayName} SLM call failed:`, err);
+          break;
+        }
+      }
+    }
+
+    if (!replyText) {
+      replyText = this.buildFallbackUtterance({
+        speaker: params.speaker,
+        slide,
+        chunks,
+        sessionTitle: session.title,
+        misconception: activeMisc,
+        misconceptionResolved: params.misconceptionResolved,
+        turnReason: params.turnReason,
+      });
+    }
+
+    const replyTime = Date.now();
+    const trace = await this.db.appendTrace({
+      id: `tr3-${nanoid(10)}`,
+      sessionId: session.id,
+      parentId: parentL2Id,
+      level: 3,
+      role: params.speaker,
+      speakerId: params.speaker,
+      conceptId,
+      content: replyText,
+      metadata: {
+        citations,
+        stage: session.stage,
+        turnReason: params.turnReason,
+      },
+      createdAt: replyTime,
+    });
+
+    this.incrementSpeakerCount(params.speaker);
+    this.activeSpeaker.set(params.speaker);
+    this.lastTurnReason.set(params.turnReason);
+    this.updatePeerReactionsForSpeaker(params.speaker, params.misconceptionResolved);
+
+    this.traces.update((prev) => [...prev, trace]);
+    this.dialogEntries.update((prev) => [
+      ...prev,
+      {
+        id: trace.id,
+        speaker: params.speaker,
+        speakerLabel: persona.displayName,
+        text: replyText,
+        conceptId,
+        citations,
+        timestamp: replyTime,
+        turnReason: params.turnReason,
+        stage: session.stage,
+      },
+    ]);
+
+    return { misconceptionResolvedHint, stageAdvanceHint };
+  }
+
+  private buildFallbackUtterance(params: {
+    readonly speaker: ClassroomAvatarRole;
+    readonly slide: ClassroomSlideCard | null;
+    readonly chunks: readonly ClassroomSampledChunk[];
+    readonly sessionTitle: string;
+    readonly misconception: SlideMisconceptionCard | null;
+    readonly misconceptionResolved: boolean;
+    readonly turnReason: string;
+  }): string {
+    const title = params.slide?.title ?? params.sessionTitle;
+    if (params.speaker === 'peer_misconception') {
+      if (params.misconception && !params.misconceptionResolved) {
+        return params.misconception.statement;
+      }
+      return `Okay, that actually makes more sense now about "${title}". Thanks for clearing that up!`;
+    }
+    if (params.speaker === 'peer_inquisitive') {
+      if (params.turnReason === 'inactivity_peer_nudge') {
+        return `Hey — while we're on "${title}", what part do you think matters most to remember?`;
+      }
+      return `Good point on "${title}". How would you connect that to an example from the notes?`;
+    }
+    if (params.turnReason === 'inactivity_teacher_checkin') {
+      return `No rush! Want to test Sam's idea on "${title}", or move to the next slide?`;
+    }
+    if (params.chunks.length > 0) {
+      const top = params.chunks[0];
+      const snippet = top.content.replace(/\s+/g, ' ').trim().slice(0, 220);
+      return `From your notes [1] (${top.documentTitle}, p.${top.pageNumber}): "${snippet}…" How does that connect to what you asked?`;
+    }
+    return `Let's stay focused on "${title}". Load a local model in Models for richer Teacher, Alex, and Sam replies, or step to the next slide.`;
+  }
+
+  private incrementSpeakerCount(role: ClassroomAvatarRole): void {
+    this.speakerCounts.update((prev) => ({
+      ...prev,
+      teacher: role === 'teacher' ? prev.teacher + 1 : prev.teacher,
+      peerInquisitive:
+        role === 'peer_inquisitive' ? prev.peerInquisitive + 1 : prev.peerInquisitive,
+      peerMisconception:
+        role === 'peer_misconception' ? prev.peerMisconception + 1 : prev.peerMisconception,
+    }));
+  }
+
+  private markMisconceptionResolved(misconceptionId: string): void {
+    this.resolvedMisconceptionIds.update((prev) =>
+      prev.includes(misconceptionId) ? prev : [...prev, misconceptionId],
+    );
+  }
+
+  private updatePeerReactionsForSpeaker(
+    speaker: ClassroomAvatarRole,
+    misconceptionResolved: boolean,
+  ): void {
+    if (speaker === 'peer_misconception') {
+      this.peerReactions.set([
+        { role: 'peer_inquisitive', emote: 'thinking' },
+        { role: 'peer_misconception', emote: misconceptionResolved ? 'check' : 'alert' },
+      ]);
+    } else if (speaker === 'peer_inquisitive') {
+      this.peerReactions.set([
+        { role: 'peer_inquisitive', emote: 'spark' },
+        { role: 'peer_misconception', emote: misconceptionResolved ? 'check' : 'thinking' },
+      ]);
+    } else {
+      this.peerReactions.set([
+        { role: 'peer_inquisitive', emote: 'check' },
+        { role: 'peer_misconception', emote: misconceptionResolved ? 'check' : 'thinking' },
+      ]);
+    }
+  }
+
+  private scheduleInactivityTimers(): void {
+    this.clearInactivityTimers();
+    if (!this.session() || !this.autoNudgeEnabled() || this.inactivityNudgeSent()) {
+      return;
+    }
+
+    const elapsed = Date.now() - this.lastSilenceResetAt;
+    const peerDelay = Math.max(1000, 15_000 - elapsed);
+    const teacherDelay = Math.max(2000, 60_000 - elapsed);
+
+    this.nudgeTimerId = setTimeout(() => {
+      void this.triggerInactivityNudge(15_000);
+    }, peerDelay);
+
+    this.checkinTimerId = setTimeout(() => {
+      void this.triggerInactivityNudge(60_000);
+    }, teacherDelay);
+  }
+
+  private buildMetadataPatch(
+    base: Record<string, unknown>,
+    overrides: Partial<{ stageLearnerTurns: number }>,
+  ): Record<string, unknown> {
+    return {
+      ...base,
+      resolvedMisconceptionIds: [...this.resolvedMisconceptionIds()],
+      speakerCounts: { ...this.speakerCounts() },
+      stageLearnerTurns: overrides.stageLearnerTurns ?? this.stageLearnerTurns(),
+      autoNudgeEnabled: this.autoNudgeEnabled(),
+    };
+  }
+
+  private async persistMetadata(): Promise<void> {
+    const session = this.session();
+    if (!session) return;
+    const updated = await this.db.updateSession({
+      id: session.id,
+      metadata: this.buildMetadataPatch(session.metadata, {}),
+      updatedAt: Date.now(),
+    });
+    if (updated) {
+      this.session.set(updated);
     }
   }
 
@@ -401,6 +892,14 @@ export class ClassroomSessionService {
 
     const plan = readLessonPlan(bundle.session.lessonPlan);
     this.lessonPlan.set(plan);
+
+    const p2 = readMetadataPhase2(bundle.session.metadata);
+    this.resolvedMisconceptionIds.set(p2.resolvedMisconceptionIds);
+    this.speakerCounts.set(p2.speakerCounts);
+    this.stageLearnerTurns.set(p2.stageLearnerTurns);
+    this.autoNudgeEnabled.set(p2.autoNudgeEnabled);
+    this.inactivityNudgeSent.set(false);
+    this.lastSilenceResetAt = Date.now();
 
     const activeIdx = bundle.session.activeConceptId
       ? plan.slides.findIndex((s) => s.conceptId === bundle.session.activeConceptId)
@@ -415,20 +914,34 @@ export class ClassroomSessionService {
       }
     }
 
+    const dialogRoles = new Set<ClassroomSpeakerRole>([
+      'teacher',
+      'learner',
+      'peer_inquisitive',
+      'peer_misconception',
+    ]);
     const entries: ClassroomDialogEntry[] = bundle.traces
-      .filter((t) => t.level === 3 && (t.role === 'teacher' || t.role === 'learner'))
+      .filter((t) => t.level === 3 && dialogRoles.has(t.role))
       .map((t) => ({
         id: t.id,
         speaker: t.role,
-        speakerLabel: t.role === 'teacher' ? 'Teacher' : 'You',
+        speakerLabel: speakerDisplayLabel(t.role),
         text: t.content,
         conceptId: t.conceptId,
         citations: Array.isArray(t.metadata['citations'])
           ? (t.metadata['citations'] as ClassroomCitation[])
           : [],
         timestamp: t.createdAt,
+        turnReason:
+          typeof t.metadata['turnReason'] === 'string' ? t.metadata['turnReason'] : null,
+        stage:
+          typeof t.metadata['stage'] === 'string'
+            ? (t.metadata['stage'] as ClassroomPedagogicalStage)
+            : null,
       }));
     this.dialogEntries.set(entries);
-    this.activeSpeaker.set('teacher');
+
+    const lastSpeaker = entries.at(-1)?.speaker ?? 'teacher';
+    this.activeSpeaker.set(lastSpeaker === 'system' ? 'teacher' : lastSpeaker);
   }
 }

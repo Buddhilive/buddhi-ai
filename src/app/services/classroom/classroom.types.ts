@@ -77,6 +77,14 @@ export interface ClassroomCitation {
   readonly excerpt: string;
 }
 
+export interface SlideMisconceptionCard {
+  readonly id: string;
+  readonly statement: string;
+  readonly correctionHint: string;
+  readonly triggerKeywords: readonly string[];
+  readonly sourceChunkId: string | null;
+}
+
 export interface ClassroomSlideCard {
   readonly conceptId: string;
   readonly orderIndex: number;
@@ -88,6 +96,7 @@ export interface ClassroomSlideCard {
   readonly difficulty: number;
   readonly sourceChunkIds: readonly string[];
   readonly citations: readonly ClassroomCitation[];
+  readonly misconception?: SlideMisconceptionCard | null;
 }
 
 export interface ClassroomLessonPlan {
@@ -148,4 +157,18 @@ export interface ClassroomDialogEntry {
   readonly conceptId: string | null;
   readonly citations: readonly ClassroomCitation[];
   readonly timestamp: number;
+  readonly turnReason?: string | null;
+  readonly stage?: ClassroomPedagogicalStage | null;
+}
+
+export interface ClassroomPhase2Metadata {
+  readonly resolvedMisconceptionIds: readonly string[];
+  readonly speakerCounts: {
+    readonly teacher: number;
+    readonly peerInquisitive: number;
+    readonly peerMisconception: number;
+    readonly learner: number;
+  };
+  readonly stageLearnerTurns: number;
+  readonly autoNudgeEnabled: boolean;
 }

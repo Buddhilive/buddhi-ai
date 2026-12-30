@@ -1,8 +1,12 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
+  LucideAlertCircle,
   LucideArrowLeft,
+  LucideBell,
+  LucideBellOff,
+  LucideCheckCircle2,
   LucideGraduationCap,
   LucideLoader2,
   LucideSend,
@@ -12,9 +16,27 @@ import { LkButton } from '../../components/ui/button';
 import { LkIcon } from '../../components/ui/icon/icon';
 import { LkSidebarTrigger } from '../../components/ui/sidebar';
 import { ClassroomSessionService } from '../../services/classroom/classroom-session.service';
+import type { ClassroomPedagogicalStage } from '../../services/classroom/classroom.types';
 import { ClassroomDialogBoxComponent } from './components/classroom-dialog-box.component';
 import { ClassroomSimulationCanvasComponent } from './components/classroom-simulation-canvas.component';
 import { ClassroomWhiteboardComponent } from './components/classroom-whiteboard.component';
+
+const STAGES: readonly { readonly id: ClassroomPedagogicalStage; readonly label: string }[] = [
+  { id: 'introduce', label: 'Introduce' },
+  { id: 'explore', label: 'Explore' },
+  { id: 'practice', label: 'Practice' },
+  { id: 'reflect', label: 'Reflect' },
+];
+
+const MENTION_CHIPS: readonly {
+  readonly handle: string;
+  readonly label: string;
+  readonly color: string;
+}[] = [
+  { handle: '@teacher', label: '@Teacher', color: '#0f766e' },
+  { handle: '@alex', label: '@Alex', color: '#2563eb' },
+  { handle: '@sam', label: '@Sam', color: '#d97706' },
+];
 
 @Component({
   selector: 'app-classroom-workspace-page',
@@ -33,7 +55,7 @@ import { ClassroomWhiteboardComponent } from './components/classroom-whiteboard.
     class: 'flex h-full min-h-0 flex-col bg-background text-foreground',
   },
   template: `
-    <header class="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border px-4">
+    <header class="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
       <div class="flex min-w-0 items-center gap-2">
         <lk-sidebar-trigger />
         <a lkButton variant="ghost" size="sm" routerLink="/app/classroom">
@@ -45,14 +67,61 @@ import { ClassroomWhiteboardComponent } from './components/classroom-whiteboard.
           {{ store.session()?.title ?? 'Classroom' }}
         </h1>
       </div>
+
       @if (store.session(); as sess) {
-        <div class="hidden items-center gap-2 sm:flex">
-          <span lkBadge variant="secondary" class="text-[10px] capitalize">
-            Stage: {{ sess.stage }}
-          </span>
-          <span lkBadge variant="outline" class="text-[10px]">
-            Teacher ↔ Learner
-          </span>
+        <div class="flex items-center gap-2">
+          <!-- Clickable 4-Stage FSM Pills -->
+          <div class="hidden items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5 md:flex" role="tablist" aria-label="Lesson stage">
+            @for (st of stages; track st.id) {
+              <button
+                type="button"
+                role="tab"
+                [attr.aria-selected]="sess.stage === st.id"
+                class="rounded px-2 py-1 text-[11px] font-medium transition-colors"
+                [class]="sess.stage === st.id
+                  ? 'bg-primary text-primary-foreground shadow-sm'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
+                (click)="onStageClick(st.id)"
+              >
+                {{ st.label }}
+              </button>
+            }
+          </div>
+
+          <!-- Sam Misconception Status Pill -->
+          @if (store.activeMisconception(); as misc) {
+            <span
+              lkBadge
+              [variant]="store.isActiveMisconceptionResolved() ? 'secondary' : 'outline'"
+              class="hidden items-center gap-1 text-[10px] sm:inline-flex"
+              [class.border-amber-500/50]="!store.isActiveMisconceptionResolved()"
+              [class.text-amber-600]="!store.isActiveMisconceptionResolved()"
+              [class.dark:text-amber-400]="!store.isActiveMisconceptionResolved()"
+              [title]="store.isActiveMisconceptionResolved() ? 'Resolved: ' + misc.statement : 'Sam holds: ' + misc.statement"
+            >
+              <lk-icon
+                [icon]="store.isActiveMisconceptionResolved() ? CheckIcon : AlertIcon"
+                size="xs"
+              />
+              {{ store.isActiveMisconceptionResolved() ? 'Sam Corrected' : 'Sam Misconception' }}
+            </span>
+          }
+
+          <!-- Auto-Nudge Timer Toggle -->
+          <button
+            type="button"
+            lkButton
+            variant="ghost"
+            size="sm"
+            class="h-8 gap-1 px-2 text-xs"
+            [title]="store.autoNudgeEnabled() ? 'Auto-nudge ON (15s peer / 60s teacher)' : 'Auto-nudge OFF'"
+            (click)="onToggleAutoNudge()"
+          >
+            <lk-icon [icon]="store.autoNudgeEnabled() ? BellIcon : BellOffIcon" size="xs" />
+            <span class="hidden lg:inline">
+              {{ store.autoNudgeEnabled() ? 'Nudge On' : 'Nudge Off' }}
+            </span>
+          </button>
         </div>
       }
     </header>
@@ -84,36 +153,54 @@ import { ClassroomWhiteboardComponent } from './components/classroom-whiteboard.
           <app-classroom-dialog-box
             [entries]="store.dialogEntries()"
             [isGenerating]="store.isGenerating()"
+            [activeSpeaker]="store.activeSpeaker()"
           />
 
-          <form
-            class="flex shrink-0 items-center gap-2 border-t border-border bg-card px-3 py-2.5"
-            (ngSubmit)="onSend()"
-          >
-            <input
-              type="text"
-              class="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
-              placeholder="Ask the Teacher a question or answer the check prompt…"
-              [disabled]="store.isGenerating()"
-              [ngModel]="draft()"
-              (ngModelChange)="draft.set($event)"
-              name="learnerMessage"
-              aria-label="Message the Teacher"
-            />
-            <button
-              type="submit"
-              lkButton
-              size="sm"
-              [disabled]="!draft().trim() || store.isGenerating()"
-            >
-              @if (store.isGenerating()) {
-                <lk-icon [icon]="SpinnerIcon" size="xs" class="animate-spin" />
-              } @else {
-                <lk-icon [icon]="SendIcon" size="xs" />
+          <div class="shrink-0 border-t border-border bg-card px-3 pt-2 pb-2.5">
+            <!-- Quick @mention chips -->
+            <div class="mb-1.5 flex items-center gap-1.5">
+              <span class="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                Ask:
+              </span>
+              @for (chip of mentionChips; track chip.handle) {
+                <button
+                  type="button"
+                  class="rounded-full border border-border px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-muted"
+                  [style.color]="chip.color"
+                  [disabled]="store.isGenerating()"
+                  (click)="insertMention(chip.handle)"
+                >
+                  {{ chip.label }}
+                </button>
               }
-              Send
-            </button>
-          </form>
+            </div>
+
+            <form class="flex items-center gap-2" (ngSubmit)="onSend()">
+              <input
+                type="text"
+                class="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+                placeholder="Ask @Teacher, @Alex, or @Sam — or reply to the prompt…"
+                [disabled]="store.isGenerating()"
+                [ngModel]="draft()"
+                (ngModelChange)="onDraftChange($event)"
+                name="learnerMessage"
+                aria-label="Message the classroom"
+              />
+              <button
+                type="submit"
+                lkButton
+                size="sm"
+                [disabled]="!draft().trim() || store.isGenerating()"
+              >
+                @if (store.isGenerating()) {
+                  <lk-icon [icon]="SpinnerIcon" size="xs" class="animate-spin" />
+                } @else {
+                  <lk-icon [icon]="SendIcon" size="xs" />
+                }
+                Send
+              </button>
+            </form>
+          </div>
         </div>
 
         <!-- Side Lesson Slide Whiteboard -->
@@ -128,7 +215,7 @@ import { ClassroomWhiteboardComponent } from './components/classroom-whiteboard.
     }
   `,
 })
-export class ClassroomWorkspacePageComponent implements OnInit {
+export class ClassroomWorkspacePageComponent implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
   readonly store = inject(ClassroomSessionService);
 
@@ -136,7 +223,13 @@ export class ClassroomWorkspacePageComponent implements OnInit {
   readonly GradIcon = LucideGraduationCap;
   readonly SendIcon = LucideSend;
   readonly SpinnerIcon = LucideLoader2;
+  readonly BellIcon = LucideBell;
+  readonly BellOffIcon = LucideBellOff;
+  readonly AlertIcon = LucideAlertCircle;
+  readonly CheckIcon = LucideCheckCircle2;
 
+  readonly stages = STAGES;
+  readonly mentionChips = MENTION_CHIPS;
   readonly draft = signal('');
 
   async ngOnInit(): Promise<void> {
@@ -144,6 +237,33 @@ export class ClassroomWorkspacePageComponent implements OnInit {
     if (id) {
       await this.store.loadSession(id);
     }
+  }
+
+  ngOnDestroy(): void {
+    this.store.clearInactivityTimers();
+  }
+
+  onDraftChange(value: string): void {
+    this.draft.set(value);
+    this.store.onLearnerTyping();
+  }
+
+  insertMention(handle: string): void {
+    const current = this.draft().trimStart();
+    if (current.toLowerCase().startsWith(handle.toLowerCase())) {
+      return;
+    }
+    const stripped = current.replace(/^@(teacher|prof|alex|sam|inquisitive|skeptic|misconception|peera|peerb)\b[,:\s-]*/i, '');
+    this.draft.set(`${handle} ${stripped}`);
+    this.store.onLearnerTyping();
+  }
+
+  onStageClick(stage: ClassroomPedagogicalStage): void {
+    void this.store.setStage(stage);
+  }
+
+  onToggleAutoNudge(): void {
+    void this.store.toggleAutoNudge();
   }
 
   onSlideChange(index: number): void {

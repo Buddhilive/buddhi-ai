@@ -49,8 +49,8 @@ export class ClassroomSynthesizerService {
         const systemPrompt = [
           'You are an instructional designer creating a concise 4 to 6 slide lesson plan strictly from the provided Knowledge Base chunks.',
           'Return ONLY valid JSON matching this schema (no markdown commentary):',
-          '{"overview":"string","slides":[{"title":"string","summary":"string","keyPoints":["string"],"teacherIntro":"string","checkQuestion":"string","difficulty":0.4,"chunkIndices":[0,1]}]}',
-          'Rules: Use 4 to 6 sequential slides. Ground every claim strictly in the chunks. Keep each string concise.',
+          '{"overview":"string","slides":[{"title":"string","summary":"string","keyPoints":["string"],"teacherIntro":"string","checkQuestion":"string","difficulty":0.4,"chunkIndices":[0,1],"misconception":{"statement":"string","correctionHint":"string","triggerKeywords":["word"]}}]}',
+          'Rules: Use 4 to 6 sequential slides. Ground every claim strictly in the chunks. For each slide, include a plausible misconception a student classmate (Sam) might hold and a brief correctionHint grounded in the chunk. Keep each string concise.',
         ].join('\n');
 
         const userPrompt = [

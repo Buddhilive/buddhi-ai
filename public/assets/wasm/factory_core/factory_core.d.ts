@@ -19,6 +19,8 @@ export function count_tokens(text: string): number;
 
 export function digest_log(request: any): any;
 
+export function evaluate_classroom_stage(request: any): any;
+
 export function evaluate_skill_candidate(request: any): any;
 
 export function extract_salient_fact_heuristic(user_prompt: string): string | undefined;
@@ -57,6 +59,8 @@ export function render_promoted_skill_md(request: any): any;
 
 export function resolve_memgpt_mode(model_id: string): string;
 
+export function route_next_speaker(request: any): any;
+
 export function safe_parse_json_object(raw: string): any;
 
 export function sanitize_and_cap_cheatsheet(request: any): any;
@@ -80,6 +84,7 @@ export interface InitOutput {
     readonly compute_salience: (a: any) => [number, number, number];
     readonly count_tokens: (a: number, b: number) => number;
     readonly digest_log: (a: any) => [number, number, number];
+    readonly evaluate_classroom_stage: (a: any) => [number, number, number];
     readonly evaluate_skill_candidate: (a: any) => [number, number, number];
     readonly extract_salient_fact_heuristic: (a: number, b: number) => [number, number];
     readonly format_core_memory_xml: (a: any) => [number, number, number, number];
@@ -99,6 +104,7 @@ export interface InitOutput {
     readonly reconcile_mem0_deterministic: (a: any) => [number, number, number];
     readonly render_promoted_skill_md: (a: any) => [number, number, number];
     readonly resolve_memgpt_mode: (a: number, b: number) => [number, number];
+    readonly route_next_speaker: (a: any) => [number, number, number];
     readonly safe_parse_json_object: (a: number, b: number) => [number, number, number];
     readonly sanitize_and_cap_cheatsheet: (a: any) => [number, number, number];
     readonly select_memento_cases: (a: any) => [number, number, number];

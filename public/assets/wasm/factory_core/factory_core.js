@@ -128,6 +128,18 @@ export function digest_log(request) {
  * @param {any} request
  * @returns {any}
  */
+export function evaluate_classroom_stage(request) {
+    const ret = wasm.evaluate_classroom_stage(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @param {any} request
+ * @returns {any}
+ */
 export function evaluate_skill_candidate(request) {
     const ret = wasm.evaluate_skill_candidate(request);
     if (ret[2]) {
@@ -412,6 +424,18 @@ export function resolve_memgpt_mode(model_id) {
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
     }
+}
+
+/**
+ * @param {any} request
+ * @returns {any}
+ */
+export function route_next_speaker(request) {
+    const ret = wasm.route_next_speaker(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
 }
 
 /**

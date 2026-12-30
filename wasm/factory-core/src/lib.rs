@@ -1,5 +1,7 @@
 pub mod capability_gate;
 pub mod cheatsheet;
+pub mod classroom_fsm;
+pub mod classroom_router;
 pub mod depth_gate;
 pub mod log_digest;
 pub mod mem0;
@@ -250,5 +252,23 @@ pub fn render_promoted_skill_md(request: JsValue) -> Result<JsValue, JsValue> {
     let req: skill_eval::PromotedSkillMdRequest =
         serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let res = skill_eval::render_promoted_skill_md(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+// ---- Classroom Phase 2 Kernel Exports ----
+
+#[wasm_bindgen]
+pub fn evaluate_classroom_stage(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: classroom_fsm::ClassroomStageRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = classroom_fsm::evaluate_classroom_stage(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn route_next_speaker(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: classroom_router::NextSpeakerRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = classroom_router::route_next_speaker(req);
     serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
 }

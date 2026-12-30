@@ -52,7 +52,10 @@ import { LEARNER_PORTRAIT_INDEX } from './classroom-pixel-art';
         </div>
       }
 
-      <div class="rounded-lg border-2 border-[#1e1b24] bg-[#0f766e] p-[3px] shadow-sm dark:border-slate-950">
+      <div
+        class="rounded-lg border-2 border-[#1e1b24] p-[3px] shadow-sm dark:border-slate-950"
+        [style.backgroundColor]="speakerAccent(activeEntry()?.speaker ?? activeSpeaker())"
+      >
         <div class="flex items-start gap-3 rounded-[5px] border border-[#1e1b24]/40 bg-[#fcfcf8] px-3 py-2.5 dark:bg-slate-900">
           <!-- Speaker Portrait -->
           <div
@@ -71,9 +74,9 @@ import { LEARNER_PORTRAIT_INDEX } from './classroom-pixel-art';
             <div class="mb-1 flex items-center justify-between gap-2">
               <span
                 class="text-xs font-bold tracking-wide uppercase"
-                [style.color]="speakerAccent(activeEntry()?.speaker ?? 'teacher')"
+                [style.color]="speakerAccent(isGenerating() ? activeSpeaker() : (activeEntry()?.speaker ?? 'teacher'))"
               >
-                {{ isGenerating() ? 'Teacher is thinking…' : (activeEntry()?.speakerLabel ?? 'Teacher') }}
+                {{ isGenerating() ? thinkingLabel() : (activeEntry()?.speakerLabel ?? 'Teacher') }}
               </span>
               <button
                 type="button"
@@ -112,10 +115,18 @@ import { LEARNER_PORTRAIT_INDEX } from './classroom-pixel-art';
 export class ClassroomDialogBoxComponent {
   readonly entries = input<readonly ClassroomDialogEntry[]>([]);
   readonly isGenerating = input<boolean>(false);
+  readonly activeSpeaker = input<ClassroomSpeakerRole>('teacher');
 
   readonly HistoryIcon = LucideHistory;
   readonly CloseIcon = LucideX;
   readonly historyOpen = signal(false);
+
+  readonly thinkingLabel = computed(() => {
+    const sp = this.activeSpeaker();
+    if (sp === 'peer_inquisitive') return 'Alex is thinking…';
+    if (sp === 'peer_misconception') return 'Sam is thinking…';
+    return 'Teacher is thinking…';
+  });
 
   readonly activeEntry = computed<ClassroomDialogEntry | null>(() => {
     const list = this.entries();
