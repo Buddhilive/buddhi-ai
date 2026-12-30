@@ -38,6 +38,16 @@ import { MEMORY_SCHEMA_SQL } from '../memory/memory-db.sql';
 import { LAB_SCHEMA_SQL } from '../lab/lab-db.sql';
 import { CLASSROOM_SCHEMA_SQL } from '../classroom/classroom-db.sql';
 import {
+  handleClassroomAppendTrace,
+  handleClassroomCreateSession,
+  handleClassroomDeleteSession,
+  handleClassroomGetSession,
+  handleClassroomListSessions,
+  handleClassroomSampleChunks,
+  handleClassroomSearchChunksForDocs,
+  handleClassroomUpdateSession,
+} from '../classroom/classroom-db-handlers';
+import {
   handleLabDeleteProject,
   handleLabExportAll,
   handleLabGetLatestCheckpoint,
@@ -742,6 +752,30 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
           req.payload.backup,
           req.payload.mode,
         );
+        break;
+      case 'classroomSampleChunks':
+        result = await handleClassroomSampleChunks(await ensureDb(), req.payload);
+        break;
+      case 'classroomSearchChunksForDocs':
+        result = await handleClassroomSearchChunksForDocs(await ensureDb(), req.payload);
+        break;
+      case 'classroomCreateSession':
+        result = await handleClassroomCreateSession(await ensureDb(), req.payload);
+        break;
+      case 'classroomListSessions':
+        result = await handleClassroomListSessions(await ensureDb(), req.payload);
+        break;
+      case 'classroomGetSession':
+        result = await handleClassroomGetSession(await ensureDb(), req.payload.id);
+        break;
+      case 'classroomUpdateSession':
+        result = await handleClassroomUpdateSession(await ensureDb(), req.payload);
+        break;
+      case 'classroomDeleteSession':
+        result = await handleClassroomDeleteSession(await ensureDb(), req.payload.id);
+        break;
+      case 'classroomAppendTrace':
+        result = await handleClassroomAppendTrace(await ensureDb(), req.payload.node);
         break;
     }
 

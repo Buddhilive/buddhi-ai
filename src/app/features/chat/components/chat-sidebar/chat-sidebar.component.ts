@@ -11,6 +11,7 @@ import {
   LucideDatabase,
   LucideDownload,
   LucideFactory,
+  LucideGraduationCap,
   LucideHistory,
   LucideMessageCircle,
   LucideMessageSquare,
@@ -185,6 +186,21 @@ import type { ChatThread } from '../../chat.models';
               >
                 <lk-icon [icon]="DatabaseIcon" class="size-4" />
                 <span>Knowledge Base</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem data-testid="sidebar-classroom-item">
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/classroom"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #classroomLink="routerLinkActive"
+                [isActive]="classroomLink.isActive"
+                [attr.aria-current]="classroomLink.isActive ? 'page' : null"
+                tooltip="Classroom"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="GraduationCapIcon" class="size-4" />
+                <span>Classroom</span>
               </a>
             </li>
             @if (settings.experimentalSoftwareFactory()) {
@@ -442,6 +458,7 @@ export class ChatSidebarComponent {
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;
   protected readonly FactoryIcon = LucideFactory;
+  protected readonly GraduationCapIcon = LucideGraduationCap;
   protected readonly HistoryIcon = LucideHistory;
   protected readonly PencilIcon = LucidePencil;
   protected readonly PlusIcon = LucidePlus;

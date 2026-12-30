@@ -1,5 +1,10 @@
 import type { KnowledgeBaseBackup, RestoreMode } from '../backup.types';
 import type {
+  ClassroomCreateSessionInput,
+  ClassroomUpdateSessionInput,
+  TraceForestNodeRecord,
+} from '../classroom/classroom.types';
+import type {
   LabArtifact,
   LabBackup,
   LabCheckpointRecord,
@@ -348,6 +353,50 @@ export type KbWorkerRequest =
       readonly id: number;
       readonly type: 'labRestoreAll';
       readonly payload: { readonly backup: LabBackup; readonly mode: RestoreMode };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomSampleChunks';
+      readonly payload: { readonly documentIds: readonly string[]; readonly maxChunks?: number };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomSearchChunksForDocs';
+      readonly payload: {
+        readonly documentIds: readonly string[];
+        readonly query: string;
+        readonly limit?: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomCreateSession';
+      readonly payload: ClassroomCreateSessionInput;
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomListSessions';
+      readonly payload: { readonly search?: string; readonly limit?: number };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomGetSession';
+      readonly payload: { readonly id: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomUpdateSession';
+      readonly payload: ClassroomUpdateSessionInput;
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomDeleteSession';
+      readonly payload: { readonly id: string };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomAppendTrace';
+      readonly payload: { readonly node: Omit<TraceForestNodeRecord, 'hasEmbedding'> };
     };
 
 export type KbWorkerResponse =

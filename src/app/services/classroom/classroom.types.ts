@@ -66,3 +66,86 @@ export interface TraceForestNodeRecord {
   readonly hasEmbedding: boolean;
   readonly createdAt: number;
 }
+
+export interface ClassroomCitation {
+  readonly index: number;
+  readonly documentId: string;
+  readonly documentTitle: string;
+  readonly chunkId: string;
+  readonly headingPath: string;
+  readonly pageNumber: number;
+  readonly excerpt: string;
+}
+
+export interface ClassroomSlideCard {
+  readonly conceptId: string;
+  readonly orderIndex: number;
+  readonly title: string;
+  readonly summary: string;
+  readonly keyPoints: readonly string[];
+  readonly teacherIntro: string;
+  readonly checkQuestion: string;
+  readonly difficulty: number;
+  readonly sourceChunkIds: readonly string[];
+  readonly citations: readonly ClassroomCitation[];
+}
+
+export interface ClassroomLessonPlan {
+  readonly generatedBy: 'slm' | 'heuristic';
+  readonly modelId: string | null;
+  readonly overview: string;
+  readonly slides: readonly ClassroomSlideCard[];
+  readonly synthesizedAt: number;
+}
+
+export interface ClassroomSampledChunk {
+  readonly chunkId: string;
+  readonly parentId: string;
+  readonly documentId: string;
+  readonly documentTitle: string;
+  readonly headingPath: string;
+  readonly pageNumber: number;
+  readonly content: string;
+  readonly orderIndex: number;
+}
+
+export interface ClassroomSessionBundle {
+  readonly session: ClassroomSessionRecord;
+  readonly concepts: readonly ConceptGraphNodeRecord[];
+  readonly mastery: readonly LearnerMasteryRecord[];
+  readonly traces: readonly TraceForestNodeRecord[];
+}
+
+export interface ClassroomCreateSessionInput {
+  readonly session: ClassroomSessionRecord;
+  readonly concepts: readonly Omit<ConceptGraphNodeRecord, 'hasEmbedding'>[];
+  readonly mastery: readonly LearnerMasteryRecord[];
+  readonly traces: readonly Omit<TraceForestNodeRecord, 'hasEmbedding'>[];
+}
+
+export interface ClassroomUpdateSessionInput {
+  readonly id: string;
+  readonly stage?: ClassroomPedagogicalStage;
+  readonly status?: ClassroomSessionStatus;
+  readonly activeConceptId?: string | null;
+  readonly metadata?: Record<string, unknown>;
+  readonly updatedAt: number;
+}
+
+export type ClassroomAvatarRole = 'teacher' | 'peer_inquisitive' | 'peer_misconception';
+
+export interface ClassroomPeerReaction {
+  readonly role: ClassroomAvatarRole;
+  readonly emote: 'alert' | 'thinking' | 'chat' | 'check' | 'spark';
+  readonly label?: string;
+}
+
+export interface ClassroomDialogEntry {
+  readonly id: string;
+  readonly speaker: ClassroomSpeakerRole;
+  readonly speakerLabel: string;
+  readonly text: string;
+  readonly conceptId: string | null;
+  readonly citations: readonly ClassroomCitation[];
+  readonly timestamp: number;
+}

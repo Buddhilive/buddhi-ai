@@ -51,6 +51,30 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'classroom',
+        title: 'Classroom | BuddhiAI',
+        loadComponent: () =>
+          import('./features/classroom/classroom-sessions-page.component').then(
+            (m) => m.ClassroomSessionsPageComponent,
+          ),
+      },
+      {
+        path: 'classroom/new',
+        title: 'New Classroom Lesson | BuddhiAI',
+        loadComponent: () =>
+          import('./features/classroom/classroom-new-session-page.component').then(
+            (m) => m.ClassroomNewSessionPageComponent,
+          ),
+      },
+      {
+        path: 'classroom/:id',
+        title: 'Classroom Workspace | BuddhiAI',
+        loadComponent: () =>
+          import('./features/classroom/classroom-workspace-page.component').then(
+            (m) => m.ClassroomWorkspacePageComponent,
+          ),
+      },
+      {
         path: 'factory',
         canMatch: [softwareFactoryEnabledGuard],
         title: 'Software Factory | BuddhiAI',
