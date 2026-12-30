@@ -198,7 +198,42 @@ describe('FactoryComputeRouter & Next.js 16 Starter helpers', () => {
     );
   });
 
-  it('defaults missing verificationCommand in parseBlueprintDag to tsc + vitest', () => {
+  it('skips vitest segments in normalizeVerificationCommand when no test files exist and keeps them when tests exist', () => {
+    const starterFiles = buildNextJsStarterFiles('Simply Coffee');
+    expect(
+      normalizeVerificationCommand('npx tsc --noEmit && npx vitest run', starterFiles),
+    ).toBe('npx tsc --noEmit');
+    expect(
+      normalizeVerificationCommand('npm run typecheck && npm run test', starterFiles),
+    ).toBe('npm run typecheck');
+    expect(normalizeVerificationCommand('npm test', starterFiles)).toBe('npx tsc --noEmit');
+    expect(normalizeVerificationCommand('npx vitest run', starterFiles)).toBe('npx tsc --noEmit');
+    expect(
+      normalizeVerificationCommand('npx tsc --noEmit && pnpm exec vitest run', starterFiles),
+    ).toBe('npx tsc --noEmit');
+    expect(normalizeVerificationCommand('pnpm vitest run', starterFiles)).toBe('npx tsc --noEmit');
+    expect(normalizeVerificationCommand('yarn vitest run', starterFiles)).toBe('npx tsc --noEmit');
+    expect(
+      normalizeVerificationCommand('npm run typecheck && npm exec -- vitest run', starterFiles),
+    ).toBe('npm run typecheck');
+    expect(
+      normalizeVerificationCommand('npm run build && npm run lint && npm run test', starterFiles),
+    ).toBe('npm run build && npm run lint');
+
+    // When a non-starter test file exists, vitest commands are preserved
+    const withUserTest = [
+      ...starterFiles,
+      { path: 'src/lib/math.test.ts', language: 'typescript', content: 'expect(1).toBe(1);' },
+    ];
+    expect(
+      normalizeVerificationCommand('npx tsc --noEmit && npx vitest run', withUserTest),
+    ).toBe('npx tsc --noEmit && npx vitest run');
+    expect(
+      normalizeVerificationCommand('npm run typecheck && npm run test', withUserTest),
+    ).toBe('npm run typecheck && npm run test');
+  });
+
+  it('defaults missing verificationCommand in parseBlueprintDag to tsc --noEmit', () => {
     const parsed = parseBlueprintDag(
       JSON.stringify({
         files: [
@@ -210,7 +245,7 @@ describe('FactoryComputeRouter & Next.js 16 Starter helpers', () => {
     );
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
-    expect(parsed.value.verificationCommand).toBe('npx tsc --noEmit && npx vitest run');
+    expect(parsed.value.verificationCommand).toBe('npx tsc --noEmit');
   });
 
   it('round-trips capability nodes via SKILL.md export and import', () => {

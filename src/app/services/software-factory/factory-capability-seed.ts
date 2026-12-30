@@ -17,7 +17,7 @@ import {
  *   (`playbook`, `starter_snippet`, `verify_check`)
  * - Scoped rules attached via APPLIES_TO / REQUIRES / DEPENDS_ON
  */
-export const BUILTIN_CAPABILITY_SEED_VERSION = 5;
+export const BUILTIN_CAPABILITY_SEED_VERSION = 7;
 
 export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNode[] = [
   // ---- Core Tools (4) ----
@@ -200,8 +200,8 @@ export const FACTORY_BUILTIN_CAPABILITY_NODES: readonly FactoryCapabilitySeedNod
     payload: {
       playbook: [
         '1. Follow SOLID principles, especially Single-Responsibility Principle (SRP): each file must have one focused responsibility so its implementation task fits comfortably inside an 8,000-token context window.',
-        '2. Order files[] topologically: shared types/lib/db first, focused UI components and API routes next, app/page.tsx and Vitest tests last. Never combine unrelated logic into one monolithic file.',
-        '3. Specify deterministic verificationCommand (e.g. npx tsc --noEmit && npx vitest run).',
+        '2. Order files[] topologically: shared types/lib/utils/db first, focused UI & section components (src/components/**) and API routes next, layouts (src/app/layout.tsx) after components, and ALL route pages (src/app/**/page.tsx) LAST with every imported component listed in their dependencies. Never combine unrelated logic into one monolithic file, and do NOT plan *.test.* or *.spec.* files.',
+        '3. Specify deterministic verificationCommand (e.g. npx tsc --noEmit or npm run typecheck && npm run build) without vitest/test commands.',
       ].join('\n'),
     },
     preconditions: [
@@ -420,7 +420,7 @@ describe('domain logic', () => {
       verify_check: 'npx tsc --noEmit && npx vitest run',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['architecture', 'tdd_specs', 'coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['tdd_specs'] },
     ],
   },
   {
@@ -449,7 +449,7 @@ describe('ExampleCard', () => {
       verify_check: 'npx vitest run',
     },
     preconditions: [
-      { key: 'phase', op: 'in', value: ['architecture', 'tdd_specs', 'coding', 'verification'] },
+      { key: 'phase', op: 'in', value: ['tdd_specs'] },
     ],
   },
 
@@ -642,10 +642,10 @@ export function AnalyticsPanel() {
       playbook: [
         '1. Inspect runtime errors, console.error output, hydration mismatches, and unhandled exceptions from the BuddhiAI iframe runtime verifier or Next.js browser log forwarding.',
         '2. Isolate the failing route/component using `inspect_ast` (`find_symbol`, `get_edges`, `read_file_slice`) before editing.',
-        '3. Apply a surgical `patch_file` root-cause fix and re-verify with `npx tsc --noEmit && npx vitest run`.',
+        '3. Apply a surgical `patch_file` root-cause fix and re-verify with `npx tsc --noEmit`.',
         '4. In local Next.js 16 dev environments, connect `next-devtools-mcp` to `/_next/mcp` for live runtime tools (`nextjs_index`, `nextjs_call`, `nextjs_docs`, `browser_eval`) and check bundled docs in `node_modules/next/dist/docs/` plus `AGENTS.md`.',
       ].join('\n'),
-      verify_check: 'npx tsc --noEmit && npx vitest run',
+      verify_check: 'npx tsc --noEmit',
     },
     preconditions: [
       { key: 'phase', op: 'in', value: ['architecture', 'coding', 'verification'] },

@@ -146,4 +146,83 @@ describe('factoryFixMachine (XState v5)', () => {
     expect(out.ladder).toContain('corrupt_detected');
     expect(out.ladder).toContain('restored_corrupt');
   });
+
+  it('reroutes fixStep to a different faulty file resolved from stack trace and re-verifies whole preview', async () => {
+    let verifyCount = 0;
+    const patchedTargets: string[] = [];
+    const machine = createFactoryFixMachine({
+      verify: async () => {
+        verifyCount++;
+        if (verifyCount === 1) {
+          return {
+            passed: false,
+            corrupt: false,
+            errorSignature: 'ReferenceError: getThemeClasses is not defined at Header',
+            errorSummary: 'ReferenceError: getThemeClasses is not defined at Header',
+            astValidCount: 3,
+            resolvedTargetPath: 'src/components/layout/Header.tsx',
+          };
+        }
+        return {
+          passed: true,
+          corrupt: false,
+          errorSignature: '',
+          errorSummary: '',
+          astValidCount: 3,
+        };
+      },
+      restore: async () => ({ restored: false }),
+      fixStep: async ({ targetPath, mode }) => {
+        patchedTargets.push(`${mode}:${targetPath}`);
+        return { kind: 'applied', mutated: true, lesson: 'Removed unknown getThemeClasses helper' };
+      },
+    });
+
+    const out = await waitForDone<any>(
+      createActor(machine, { input: { targetPath: 'src/app/page.tsx', maxAttempts: 3 } }),
+    );
+    expect(out.passed).toBe(true);
+    expect(patchedTargets).toEqual(['patch:src/components/layout/Header.tsx']);
+    expect(out.ladder).toContain('target_rerouted');
+    expect(out.ladder).toContain('passed');
+    expect(verifyCount).toBe(2);
+  });
+
+  it('honors initialVerify.resolvedTargetPath when skipInitialVerify is true', async () => {
+    const patchedTargets: string[] = [];
+    const machine = createFactoryFixMachine({
+      verify: async () => ({
+        passed: true,
+        corrupt: false,
+        errorSignature: '',
+        errorSummary: '',
+        astValidCount: 3,
+      }),
+      restore: async () => ({ restored: false }),
+      fixStep: async ({ targetPath, mode }) => {
+        patchedTargets.push(`${mode}:${targetPath}`);
+        return { kind: 'applied', mutated: true };
+      },
+    });
+
+    const out = await waitForDone<any>(
+      createActor(machine, {
+        input: {
+          targetPath: 'src/app/page.tsx',
+          maxAttempts: 3,
+          skipInitialVerify: true,
+          initialVerify: {
+            passed: false,
+            corrupt: false,
+            errorSignature: 'ReferenceError: getThemeClasses is not defined at Header',
+            errorSummary: 'ReferenceError: getThemeClasses is not defined at Header',
+            astValidCount: 3,
+            resolvedTargetPath: 'src/components/layout/Header.tsx',
+          },
+        },
+      }),
+    );
+    expect(out.passed).toBe(true);
+    expect(patchedTargets).toEqual(['patch:src/components/layout/Header.tsx']);
+  });
 });

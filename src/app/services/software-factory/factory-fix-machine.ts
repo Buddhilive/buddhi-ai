@@ -34,6 +34,11 @@ export interface FixVerifyResult {
   readonly errorSummary: string;
   readonly astValidCount: number;
   readonly status?: string;
+  /**
+   * Optional faulty file resolved from stack-trace / TS2304 / syntax diagnostics
+   * when the error originates in a different file than the paused task's file.
+   */
+  readonly resolvedTargetPath?: string;
 }
 
 export interface FixRestoreResult {
@@ -166,7 +171,10 @@ export function createFactoryFixMachine(actors: FactoryFixActors) {
     id: 'factoryDevFix',
     initial: 'verifying',
     context: ({ input }) => ({
-      targetPath: input.targetPath,
+      targetPath:
+        input.initialVerify?.resolvedTargetPath && input.initialVerify.resolvedTargetPath.trim().length > 0
+          ? input.initialVerify.resolvedTargetPath
+          : input.targetPath,
       attempt: 0,
       maxAttempts: Math.max(1, input.maxAttempts),
       patchAttempts: 0,
@@ -213,8 +221,13 @@ export function createFactoryFixMachine(actors: FactoryFixActors) {
               guard: ({ context, event }) => event.output.corrupt && context.rollbacks < 1,
               target: 'restoringCorrupt',
               actions: assign(({ context, event }) => {
+                const nextTargetPath =
+                  event.output.resolvedTargetPath && event.output.resolvedTargetPath.trim().length > 0
+                    ? event.output.resolvedTargetPath
+                    : context.targetPath;
                 recordStep('corrupt_detected', context);
                 return {
+                  targetPath: nextTargetPath,
                   lastVerify: event.output,
                   lastErrorSignature: event.output.errorSignature,
                   lastErrorSummary: event.output.errorSummary,
@@ -224,13 +237,28 @@ export function createFactoryFixMachine(actors: FactoryFixActors) {
             {
               target: 'diagnosing',
               actions: assign(({ context, event }) => {
+                const nextTargetPath =
+                  event.output.resolvedTargetPath && event.output.resolvedTargetPath.trim().length > 0
+                    ? event.output.resolvedTargetPath
+                    : context.targetPath;
+                const targetSwitched = nextTargetPath !== context.targetPath;
                 const sameError =
+                  !targetSwitched &&
                   context.lastErrorSignature.length > 0 &&
                   context.lastErrorSignature === event.output.errorSignature;
                 const nextStreak = sameError ? context.zeroProgressStreak + 1 : 0;
-                const escalate = sameError || context.escalateToRewrite;
-                recordStep(sameError ? 'same_error_escalate' : 'verify_failed', context);
+                const escalate = targetSwitched ? false : sameError || context.escalateToRewrite;
+                recordStep(
+                  targetSwitched
+                    ? 'target_rerouted'
+                    : sameError
+                      ? 'same_error_escalate'
+                      : 'verify_failed',
+                  { ...context, targetPath: nextTargetPath },
+                );
                 return {
+                  targetPath: nextTargetPath,
+                  patchAttempts: targetSwitched ? 0 : context.patchAttempts,
                   lastVerify: event.output,
                   lastErrorSignature: event.output.errorSignature,
                   lastErrorSummary: event.output.errorSummary,

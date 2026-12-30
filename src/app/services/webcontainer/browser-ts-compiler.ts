@@ -356,8 +356,8 @@ function canStartRegexLiteral(source: string, slashIdx: number, isJsx = false): 
   }
   if (j < 0) return true;
   const prev = source[j];
-  // In JSX files, `</` opens a closing tag (e.g. `</div>`, `</span>`, `</>`), never a regex literal.
-  if (isJsx && prev === '<') return false;
+  // In JSX files, `</` (closing tag) and `/>` (self-closing tag) never start a regex literal.
+  if (isJsx && (prev === '<' || source[slashIdx + 1] === '>')) return false;
   if ('([{:;,=!&|?+-*%~^<>'.includes(prev)) return true;
   if (/[A-Za-z0-9_$]/.test(prev)) {
     let k = j;
@@ -502,6 +502,745 @@ function checkBalancedDelimiters(
     return { line: unclosed.line, message: `Unclosed '${unclosed.ch}'` };
   }
   return null;
+}
+
+const BUILTIN_JSX_VALUE_GLOBALS = new Set(['React']);
+
+const JS_TS_KEYWORDS = new Set([
+  'abstract',
+  'any',
+  'as',
+  'assert',
+  'asserts',
+  'async',
+  'await',
+  'bigint',
+  'boolean',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'constructor',
+  'continue',
+  'debugger',
+  'declare',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'from',
+  'function',
+  'get',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'infer',
+  'instanceof',
+  'interface',
+  'is',
+  'keyof',
+  'let',
+  'module',
+  'namespace',
+  'never',
+  'new',
+  'null',
+  'number',
+  'object',
+  'of',
+  'override',
+  'package',
+  'private',
+  'protected',
+  'public',
+  'readonly',
+  'require',
+  'return',
+  'satisfies',
+  'set',
+  'static',
+  'string',
+  'super',
+  'switch',
+  'symbol',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'type',
+  'typeof',
+  'undefined',
+  'unique',
+  'unknown',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+]);
+
+const EXPRESSION_PRECEDE_KEYWORDS = new Set([
+  'return',
+  'await',
+  'throw',
+  'new',
+  'typeof',
+  'void',
+  'delete',
+  'yield',
+  'case',
+  'else',
+  'in',
+  'of',
+  'export',
+  'default',
+  'const',
+  'let',
+  'var',
+  'do',
+]);
+
+const KNOWN_RUNTIME_GLOBALS = new Set([
+  // JavaScript built-ins
+  'AggregateError',
+  'Array',
+  'ArrayBuffer',
+  'Atomics',
+  'BigInt',
+  'BigInt64Array',
+  'BigUint64Array',
+  'Boolean',
+  'DataView',
+  'Date',
+  'Error',
+  'EvalError',
+  'FinalizationRegistry',
+  'Float32Array',
+  'Float64Array',
+  'Function',
+  'Infinity',
+  'Int16Array',
+  'Int32Array',
+  'Int8Array',
+  'Intl',
+  'JSON',
+  'Map',
+  'Math',
+  'NaN',
+  'Number',
+  'Object',
+  'Promise',
+  'Proxy',
+  'RangeError',
+  'ReferenceError',
+  'Reflect',
+  'RegExp',
+  'Set',
+  'SharedArrayBuffer',
+  'String',
+  'Symbol',
+  'SyntaxError',
+  'TypeError',
+  'URIError',
+  'Uint16Array',
+  'Uint32Array',
+  'Uint8Array',
+  'Uint8ClampedArray',
+  'WeakMap',
+  'WeakRef',
+  'WeakSet',
+  'decodeURI',
+  'decodeURIComponent',
+  'encodeURI',
+  'encodeURIComponent',
+  'escape',
+  'eval',
+  'globalThis',
+  'isFinite',
+  'isNaN',
+  'parseFloat',
+  'parseInt',
+  'undefined',
+  'unescape',
+  // Web / Browser / DOM / Fetch / WebAPI globals
+  'AbortController',
+  'AbortSignal',
+  'Audio',
+  'Blob',
+  'BroadcastChannel',
+  'Crypto',
+  'CustomEvent',
+  'DOMParser',
+  'Document',
+  'Element',
+  'Event',
+  'EventTarget',
+  'File',
+  'FileReader',
+  'FormData',
+  'HTMLElement',
+  'Headers',
+  'Image',
+  'IntersectionObserver',
+  'MessageChannel',
+  'MessagePort',
+  'MutationObserver',
+  'Node',
+  'Option',
+  'PerformanceObserver',
+  'ReadableStream',
+  'Request',
+  'ResizeObserver',
+  'Response',
+  'SVGElement',
+  'SubtleCrypto',
+  'TextDecoder',
+  'TextEncoder',
+  'TransformStream',
+  'URL',
+  'URLSearchParams',
+  'WebAssembly',
+  'WebSocket',
+  'Window',
+  'Worker',
+  'WritableStream',
+  'XMLHttpRequest',
+  'XMLSerializer',
+  'alert',
+  'atob',
+  'btoa',
+  'caches',
+  'cancelAnimationFrame',
+  'cancelIdleCallback',
+  'clearImmediate',
+  'clearInterval',
+  'clearTimeout',
+  'close',
+  'confirm',
+  'console',
+  'crypto',
+  'document',
+  'fetch',
+  'getComputedStyle',
+  'history',
+  'indexedDB',
+  'localStorage',
+  'location',
+  'matchMedia',
+  'navigator',
+  'open',
+  'performance',
+  'print',
+  'prompt',
+  'queueMicrotask',
+  'requestAnimationFrame',
+  'requestIdleCallback',
+  'scrollBy',
+  'scrollTo',
+  'self',
+  'sessionStorage',
+  'setImmediate',
+  'setInterval',
+  'setTimeout',
+  'structuredClone',
+  'window',
+  // Node / Module / TS / React / Test globals
+  'Buffer',
+  'JSX',
+  'NodeJS',
+  'React',
+  '__dirname',
+  '__filename',
+  'afterAll',
+  'afterEach',
+  'beforeAll',
+  'beforeEach',
+  'describe',
+  'expect',
+  'exports',
+  'global',
+  'it',
+  'jest',
+  'module',
+  'process',
+  'require',
+  'suite',
+  'test',
+  'vi',
+]);
+
+function collectDestructuredIdentifiers(body: string, out: Set<string>): void {
+  let depth = 0;
+  let tokenStart = 0;
+  const parts: string[] = [];
+  for (let i = 0; i <= body.length; i++) {
+    const ch = body[i] ?? ',';
+    if (ch === '{' || ch === '[' || ch === '(') depth++;
+    else if (ch === '}' || ch === ']' || ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      parts.push(body.slice(tokenStart, i));
+      tokenStart = i + 1;
+    }
+  }
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (!part) continue;
+    // Strip default value assignment `= ...` at depth 0
+    let eqIdx = -1;
+    let d = 0;
+    for (let i = 0; i < part.length; i++) {
+      const ch = part[i];
+      if (ch === '{' || ch === '[' || ch === '(') d++;
+      else if (ch === '}' || ch === ']' || ch === ')') d = Math.max(0, d - 1);
+      else if (ch === '=' && d === 0) {
+        eqIdx = i;
+        break;
+      }
+    }
+    const lhs = (eqIdx >= 0 ? part.slice(0, eqIdx) : part).trim().replace(/^\.\.\./, '').trim();
+    if (!lhs) continue;
+    const colonIdx = lhs.indexOf(':');
+    if (colonIdx >= 0) {
+      const rhs = lhs.slice(colonIdx + 1).trim();
+      if (rhs.startsWith('{') && rhs.endsWith('}')) {
+        collectDestructuredIdentifiers(rhs.slice(1, -1), out);
+      } else if (rhs.startsWith('[') && rhs.endsWith(']')) {
+        collectDestructuredIdentifiers(rhs.slice(1, -1), out);
+      } else {
+        const id = /^([A-Za-z_$][\w$]*)/.exec(rhs);
+        if (id) out.add(id[1]);
+      }
+    } else if (lhs.startsWith('{') && lhs.endsWith('}')) {
+      collectDestructuredIdentifiers(lhs.slice(1, -1), out);
+    } else if (lhs.startsWith('[') && lhs.endsWith(']')) {
+      collectDestructuredIdentifiers(lhs.slice(1, -1), out);
+    } else {
+      const id = /^([A-Za-z_$][\w$]*)/.exec(lhs);
+      if (id) out.add(id[1]);
+    }
+  }
+}
+
+function extractBalancedRange(
+  source: string,
+  openIdx: number,
+  openCh: string,
+  closeCh: string,
+): { readonly inner: string; readonly endIdx: number } | null {
+  if (source[openIdx] !== openCh) return null;
+  let depth = 0;
+  for (let i = openIdx; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) {
+        return { inner: source.slice(openIdx + 1, i), endIdx: i };
+      }
+    }
+  }
+  return null;
+}
+
+function collectParamListIdentifiers(paramList: string, out: Set<string>): void {
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let angle = 0;
+  let start = 0;
+  const parts: string[] = [];
+
+  for (let i = 0; i <= paramList.length; i++) {
+    const ch = paramList[i] ?? ',';
+    if (ch === '{') brace++;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+    else if (ch === '(') paren++;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '<') angle++;
+    else if (ch === '>' && paramList[i - 1] !== '=') angle = Math.max(0, angle - 1);
+    else if (ch === ',' && brace === 0 && paren === 0 && bracket === 0 && angle === 0) {
+      parts.push(paramList.slice(start, i));
+      start = i + 1;
+    }
+  }
+
+  for (const raw of parts) {
+    const trimmed = raw.trim().replace(/^\.\.\./, '').trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('{')) {
+      const range = extractBalancedRange(trimmed, 0, '{', '}');
+      if (range) collectDestructuredIdentifiers(range.inner, out);
+    } else if (trimmed.startsWith('[')) {
+      const range = extractBalancedRange(trimmed, 0, '[', ']');
+      if (range) collectDestructuredIdentifiers(range.inner, out);
+    } else {
+      const id = /^([A-Za-z_$][\w$]*)/.exec(trimmed);
+      if (id) out.add(id[1]);
+    }
+  }
+}
+
+/**
+ * Collects all runtime value identifiers in scope within a TSX/JSX file
+ * (non-type imports, local declarations, destructured bindings, and function parameters).
+ */
+function collectInScopeJsxValueNames(maskedContent: string): Set<string> {
+  const names = new Set<string>(BUILTIN_JSX_VALUE_GLOBALS);
+  const src = maskedContent.charCodeAt(0) === 0xfeff ? maskedContent.slice(1) : maskedContent;
+
+  // 1. Non-type imports
+  const importClauseRe = /^[ \t]*import\s+(type\s+)?([^;'"]+?)\s+from\s+['"]/gm;
+  let m: RegExpExecArray | null;
+  while ((m = importClauseRe.exec(src)) !== null) {
+    if (m[1]) continue; // `import type ...` does not bind runtime JSX values
+    const clause = m[2].trim();
+    const nsMatch = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/.exec(clause);
+    if (nsMatch) {
+      names.add(nsMatch[1]);
+      continue;
+    }
+    const defAndNamed = /^([A-Za-z_$][\w$]*)\s*,\s*\{([\s\S]*)\}$/.exec(clause);
+    const namedOnly = /^\{([\s\S]*)\}$/.exec(clause);
+    const defOnly = /^([A-Za-z_$][\w$]*)$/.exec(clause);
+    let namedBody: string | null = null;
+    if (defAndNamed) {
+      names.add(defAndNamed[1]);
+      namedBody = defAndNamed[2];
+    } else if (namedOnly) {
+      namedBody = namedOnly[1];
+    } else if (defOnly) {
+      names.add(defOnly[1]);
+    }
+    if (namedBody !== null) {
+      for (const rawPart of namedBody.split(',')) {
+        const part = rawPart.trim();
+        if (!part || /^type\s+/.test(part)) continue;
+        const specMatch = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(part);
+        if (specMatch) {
+          names.add(specMatch[2] ?? specMatch[1]);
+        }
+      }
+    }
+  }
+
+  // 2. Local value declarations (top-level and nested)
+  const declRe = /(?:^|[^\w$.])(?:function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)\b/g;
+  while ((m = declRe.exec(src)) !== null) {
+    names.add(m[1]);
+  }
+
+  // 3. Destructured variable declarations (balanced for nested `{ ui: { Header }, Footer }` / `[Comp]`)
+  const destructStartRe = /(?:^|[^\w$.])(?:const|let|var)\s*([{\[])/g;
+  while ((m = destructStartRe.exec(src)) !== null) {
+    const openCh = m[1];
+    const closeCh = openCh === '{' ? '}' : ']';
+    const openIdx = m.index + m[0].length - 1;
+    const range = extractBalancedRange(src, openIdx, openCh, closeCh);
+    if (range) {
+      collectDestructuredIdentifiers(range.inner, names);
+    }
+  }
+
+  // 4. Named/anonymous `function` parameter lists (balanced to handle nested callback types)
+  const fnHeadRe = /(?:^|[^\w$.])function\s*(?:[A-Za-z_$][\w$]*)?\s*(?:<[^>{;]*>)?\s*\(/g;
+  while ((m = fnHeadRe.exec(src)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    const range = extractBalancedRange(src, openIdx, '(', ')');
+    if (range) {
+      collectParamListIdentifiers(range.inner, names);
+    }
+  }
+
+  // 5. Parenthesized arrow function parameter lists `(...) =>` (balanced for nested callback types)
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] !== '(') continue;
+    const range = extractBalancedRange(src, i, '(', ')');
+    if (!range) continue;
+    const afterParen = src.slice(range.endIdx + 1, range.endIdx + 160);
+    if (/^\s*(?::[^={;]+?)?=>/.test(afterParen)) {
+      collectParamListIdentifiers(range.inner, names);
+    }
+  }
+
+  // 6. Single-identifier paren-less arrow parameters (`Comp => <Comp />`)
+  const singleArrowRe = /(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*=>/g;
+  while ((m = singleArrowRe.exec(src)) !== null) {
+    names.add(m[1]);
+  }
+
+  // 7. Catch clause parameters (`catch (err)`)
+  const catchParamRe = /\bcatch\s*\(\s*([A-Za-z_$][\w$]*)/g;
+  while ((m = catchParamRe.exec(src)) !== null) {
+    names.add(m[1]);
+  }
+
+  // 8. Class / object method parameter lists (`myMethod(a, b) {`)
+  const methodHeadRe = /(?:^|[\n;{,]\s*)(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>{;\n]*>)?\s*\(/g;
+  while ((m = methodHeadRe.exec(src)) !== null) {
+    const methodName = m[1];
+    if (JS_TS_KEYWORDS.has(methodName) && methodName !== 'constructor') continue;
+    const openIdx = m.index + m[0].length - 1;
+    const range = extractBalancedRange(src, openIdx, '(', ')');
+    if (!range) continue;
+    const afterParen = src.slice(range.endIdx + 1, range.endIdx + 160);
+    if (/^\s*(?::[^{;=\n]+?)?\{/.test(afterParen)) {
+      collectParamListIdentifiers(range.inner, names);
+    }
+  }
+
+  return names;
+}
+
+/**
+ * Collects character ranges `[start, end]` of top-level / nested `interface ... { ... }`
+ * and `type ... = { ... }` bodies so type-level method signatures are never misread as calls.
+ */
+function collectTypeDeclarationRanges(maskedContent: string): Array<readonly [number, number]> {
+  const ranges: Array<readonly [number, number]> = [];
+  const ifaceRe = /(?:^|[^\w$.])(?:interface|type)\s+[A-Za-z_$][\w$]*[^{;=]*?(?:=\s*)?\{/g;
+  let m: RegExpExecArray | null;
+  while ((m = ifaceRe.exec(maskedContent)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    const range = extractBalancedRange(maskedContent, openIdx, '{', '}');
+    if (range) {
+      ranges.push([openIdx, range.endIdx]);
+    }
+  }
+  return ranges;
+}
+
+function isInsideRanges(idx: number, ranges: readonly (readonly [number, number])[]): boolean {
+  for (const [start, end] of ranges) {
+    if (idx >= start && idx <= end) return true;
+  }
+  return false;
+}
+
+function getPreviousTokenInfo(
+  source: string,
+  identStartIdx: number,
+): { readonly prevChar: string; readonly prevWord: string | null } {
+  let j = identStartIdx - 1;
+  while (j >= 0 && (source[j] === ' ' || source[j] === '\t' || source[j] === '\r' || source[j] === '\n')) {
+    j--;
+  }
+  if (j < 0) return { prevChar: '', prevWord: null };
+  const prevChar = source[j];
+  if (/[A-Za-z0-9_$]/.test(prevChar)) {
+    let k = j;
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(source[k])) k--;
+    return { prevChar, prevWord: source.slice(k + 1, j + 1) };
+  }
+  return { prevChar, prevWord: null };
+}
+
+/**
+ * Conservative undefined-identifier detector for bare call expressions `foo(...)`
+ * and `new Foo(...)` in TS/TSX files. Emits TS2304 when an identifier is not
+ * declared, imported, a local parameter/binding, or a known JS/Web/Node/React/Test global.
+ */
+function findUndefinedIdentifierCallDiagnostics(
+  filePath: string,
+  content: string,
+  maskedContent: string,
+  isJsxFile: boolean,
+  alreadyReported: Set<string>,
+): BrowserTypecheckDiagnostic[] {
+  const inScope = collectInScopeJsxValueNames(maskedContent);
+  const typeRanges = collectTypeDeclarationRanges(maskedContent);
+  const diagnostics: BrowserTypecheckDiagnostic[] = [];
+
+  // Match bare call expressions `ident(` or generic calls `ident<T>(`.
+  const callRe = /\b([A-Za-z_$][\w$]*)([ \t]*)(?:<[^;{}()\n]*>[ \t]*)?\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = callRe.exec(maskedContent)) !== null) {
+    const name = m[1];
+    const wsBeforeParen = m[2];
+    const identIdx = m.index;
+
+    if (
+      inScope.has(name) ||
+      KNOWN_RUNTIME_GLOBALS.has(name) ||
+      JS_TS_KEYWORDS.has(name) ||
+      alreadyReported.has(name)
+    ) {
+      continue;
+    }
+
+    if (isInsideRanges(identIdx, typeRanges)) continue;
+
+    // Inspect preceding token to exclude property accesses (`obj.foo(`),
+    // declarations (`function foo(`), and JSX prose (`Save (Ctrl+S)`).
+    const { prevChar, prevWord } = getPreviousTokenInfo(maskedContent, identIdx);
+    if (prevChar === '.') continue;
+    if (prevWord !== null && !EXPRESSION_PRECEDE_KEYWORDS.has(prevWord)) {
+      continue;
+    }
+    if (isJsxFile && wsBeforeParen.length > 0) {
+      // In JSX text, prose like `Save (Ctrl+S)` or `Hello, world (beta)` has whitespace before `(`.
+      // Conservative: ignore whitespace-separated `ident (` in JSX files to avoid prose false positives.
+      continue;
+    }
+
+    // Locate the matching `)` to distinguish calls from method definitions (`foo(x) {`)
+    // and type/abstract method signatures (`foo(x: number): void;`).
+    const openParenIdx = m.index + m[0].length - 1;
+    const parenRange = extractBalancedRange(maskedContent, openParenIdx, '(', ')');
+    if (parenRange) {
+      const afterParen = maskedContent.slice(parenRange.endIdx + 1, parenRange.endIdx + 160);
+      // Method definition: `foo(...) {` or `foo(...): ReturnType {`
+      if (/^\s*(?::[^{;=\n]+?)?\{/.test(afterParen)) {
+        continue;
+      }
+      // Ambient/abstract/interface method signature: `foo(...): ReturnType;`
+      if (/^\s*:[^{;=\n]+?;/.test(afterParen)) {
+        continue;
+      }
+    }
+
+    alreadyReported.add(name);
+    const line = content.slice(0, identIdx).split('\n').length;
+    diagnostics.push({
+      file: filePath,
+      line,
+      code: 'TS2304',
+      message: `Cannot find name '${name}'.`,
+    });
+  }
+
+  return diagnostics;
+}
+
+/**
+ * Finds undefined PascalCase JSX component tags (`<Header />`, `<Header>...</Header>`,
+ * `<Foo.Bar />`, `<Select<Item> />`) in a TSX/JSX file, while ignoring TypeScript generics
+ * (`useState<Item>()`, `Array<T>`, `<T extends X>`).
+ */
+function findUndefinedJsxComponentDiagnostics(
+  filePath: string,
+  content: string,
+  maskedContent: string,
+): BrowserTypecheckDiagnostic[] {
+  const inScope = collectInScopeJsxValueNames(maskedContent);
+  const diagnostics: BrowserTypecheckDiagnostic[] = [];
+  const reported = new Set<string>();
+
+  const tagRe = /<([A-Z][A-Za-z0-9_$]*)((?:\.[A-Za-z0-9_$]+)*)(?=[\s/><])/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(maskedContent)) !== null) {
+    const rootName = m[1];
+    const fullTag = `${m[1]}${m[2]}`;
+    if (inScope.has(rootName) || reported.has(rootName)) continue;
+
+    // Skip `<<Foo` shift operators
+    if (m.index > 0 && maskedContent[m.index - 1] === '<') continue;
+
+    // Skip generic constraints `<T extends ...>`
+    let afterTagStart = m.index + m[0].length;
+    const afterSlice = maskedContent.slice(afterTagStart, afterTagStart + 16);
+    if (/^\s+extends\b/.test(afterSlice)) continue;
+
+    // Support JSX generic type arguments (`<Select<Item> />` / `<DataTable<Row>>...</DataTable>`)
+    if (maskedContent[afterTagStart] === '<') {
+      let angleDepth = 0;
+      let p = afterTagStart;
+      const angleMax = Math.min(maskedContent.length, afterTagStart + 400);
+      while (p < angleMax) {
+        const ch = maskedContent[p];
+        if (ch === '<') angleDepth++;
+        else if (ch === '>' && maskedContent[p - 1] !== '=') {
+          angleDepth--;
+          if (angleDepth === 0) {
+            afterTagStart = p + 1;
+            break;
+          }
+        } else if (ch === ';') {
+          break;
+        }
+        p++;
+      }
+      if (angleDepth !== 0) continue;
+      const nextAfterGeneric = maskedContent[afterTagStart] ?? '';
+      if (!/[\s/>]/.test(nextAfterGeneric)) continue;
+    }
+
+    // Scan forward balancing `{...}` and `(...)` to locate `/>` or `>`
+    let pos = afterTagStart;
+    const maxScan = Math.min(maskedContent.length, afterTagStart + 2000);
+    let braceDepth = 0;
+    let parenDepth = 0;
+    let isSelfClosing = false;
+    let openTagEnd = -1;
+
+    while (pos < maxScan) {
+      const ch = maskedContent[pos];
+      if (ch === '{') {
+        braceDepth++;
+      } else if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+      } else if (ch === '(') {
+        parenDepth++;
+      } else if (ch === ')') {
+        parenDepth = Math.max(0, parenDepth - 1);
+      } else if (braceDepth === 0 && parenDepth === 0) {
+        if (ch === ';') {
+          break;
+        }
+        if (ch === '/' && maskedContent[pos + 1] === '>') {
+          isSelfClosing = true;
+          openTagEnd = pos + 1;
+          break;
+        }
+        if (ch === '>') {
+          openTagEnd = pos;
+          break;
+        }
+      }
+      pos++;
+    }
+
+    if (openTagEnd === -1) continue;
+
+    let isConfirmedJsx = isSelfClosing;
+    if (!isConfirmedJsx) {
+      // Paired JSX tag must have a matching closing tag `</FullTag>` later in the file.
+      const closeNeedle = `</${fullTag}`;
+      let searchFrom = openTagEnd + 1;
+      while (searchFrom < maskedContent.length) {
+        const closeIdx = maskedContent.indexOf(closeNeedle, searchFrom);
+        if (closeIdx === -1) break;
+        const afterClose = maskedContent[closeIdx + closeNeedle.length] ?? '';
+        if (afterClose === '>' || /\s/.test(afterClose)) {
+          isConfirmedJsx = true;
+          break;
+        }
+        searchFrom = closeIdx + closeNeedle.length;
+      }
+    }
+
+    if (!isConfirmedJsx) continue;
+
+    reported.add(rootName);
+    const line = content.slice(0, m.index).split('\n').length;
+    diagnostics.push({
+      file: filePath,
+      line,
+      code: 'TS2304',
+      message: `Cannot find name '${rootName}'.`,
+    });
+  }
+
+  return diagnostics;
 }
 
 export interface BrowserTypecheckOptions {
@@ -803,6 +1542,28 @@ export function runBrowserTypecheck(
       } else {
         targetMap.set(name, line);
       }
+    }
+
+    // 8. Undefined PascalCase JSX component tags & bare call expressions (TS2304: Cannot find name 'X')
+    if (!file.path.endsWith('.d.ts')) {
+      const reportedUndefinedNames = new Set<string>();
+      if (isJsxFile) {
+        const jsxDiags = findUndefinedJsxComponentDiagnostics(file.path, content, maskedContent);
+        for (const d of jsxDiags) {
+          const m = /Cannot find name '([^']+)'/.exec(d.message);
+          if (m) reportedUndefinedNames.add(m[1]);
+        }
+        diagnostics.push(...jsxDiags);
+      }
+      diagnostics.push(
+        ...findUndefinedIdentifierCallDiagnostics(
+          file.path,
+          content,
+          maskedContent,
+          isJsxFile,
+          reportedUndefinedNames,
+        ),
+      );
     }
   }
 

@@ -198,7 +198,17 @@ const ROLE_DOT_CLASS: Readonly<Record<FactoryRole, string>> = {
                           ></span>
                           <span>{{ roleLabel(task.assigneeRole) }}</span>
                           @if (task.status === 'done') {
-                            <lk-icon [icon]="DoneIcon" size="xs" class="text-emerald-500" />
+                            @if (task.lastAgentNote?.toLowerCase()?.includes('warning')) {
+                              <span
+                                class="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                                title="Completed with runtime preview warning (TypeScript passed)"
+                              >
+                                <lk-icon [icon]="AlertIcon" size="xs" />
+                                <span>Warning</span>
+                              </span>
+                            } @else {
+                              <lk-icon [icon]="DoneIcon" size="xs" class="text-emerald-500" />
+                            }
                           }
                         </span>
 

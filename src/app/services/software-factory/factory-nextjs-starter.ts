@@ -36,7 +36,7 @@ This version (${FACTORY_NEXTJS_STACK_VERSION}) has breaking changes — APIs, co
 ## BuddhiAI WebContainer Notes
 - Bundler: Next.js ${FACTORY_NEXTJS_STACK_VERSION} running in webpack mode with \`@next/swc-wasm-nodejs\`.
 - Images: Keep \`images: { unoptimized: true }\` in \`next.config.mjs\`.
-- Tests: Write deterministic synchronous Vitest + React Testing Library specs (\`npx vitest run\`).
+- Verification: Verify changes with TypeScript (\`npx tsc --noEmit\`) and Next.js build (\`npm run build\`).
 - In BuddhiAI Software Factory, call \`load_skill\` for any unfamiliar Next.js 16 capability before writing code.
 `,
     },

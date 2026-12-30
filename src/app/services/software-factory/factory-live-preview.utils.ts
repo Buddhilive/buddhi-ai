@@ -1295,15 +1295,16 @@ function buildNextJsAppSrcdoc(
         const mod = { exports: {} };
         moduleCache.set(path, mod);
 
-        const isLayout = path === rootLayoutPath;
-        const transformed = Babel.transform(source, {
-          filename: path,
-          presets: [
-            ['typescript', { isTSX: path.endsWith('.tsx') || path.endsWith('.jsx'), allExtensions: true }],
-            ['react', { runtime: 'classic' }],
-          ],
-          plugins: ['transform-modules-commonjs'],
-        }).code;
+        try {
+          const isLayout = path === rootLayoutPath;
+          const transformed = Babel.transform(source, {
+            filename: path,
+            presets: [
+              ['typescript', { isTSX: path.endsWith('.tsx') || path.endsWith('.jsx'), allExtensions: true }],
+              ['react', { runtime: 'classic' }],
+            ],
+            plugins: ['transform-modules-commonjs'],
+          }).code;
 
         const localRequire = (spec) => {
           if (spec === 'react') return isLayout ? layoutReactCjs : reactCjs;
@@ -1533,9 +1534,13 @@ function buildNextJsAppSrcdoc(
           return { __esModule: true, default: {} };
         };
 
-        const fn = new Function('require', 'module', 'exports', 'React', transformed);
-        fn(localRequire, mod, mod.exports, isLayout ? layoutReact : React);
-        return mod.exports;
+          const fn = new Function('require', 'module', 'exports', 'React', transformed);
+          fn(localRequire, mod, mod.exports, isLayout ? layoutReact : React);
+          return mod.exports;
+        } catch (loadErr) {
+          moduleCache.delete(path);
+          throw loadErr;
+        }
       }
 
       // Intercept relative /api/* fetch calls and dispatch to VFS route handlers
@@ -1616,19 +1621,138 @@ function buildNextJsAppSrcdoc(
       }
 
       function isAsyncFunction(fn) {
-        return typeof fn === 'function' && fn.constructor && fn.constructor.name === 'AsyncFunction';
+        return (
+          typeof fn === 'function' &&
+          ((fn.constructor && fn.constructor.name === 'AsyncFunction') ||
+            Object.prototype.toString.call(fn) === '[object AsyncFunction]')
+        );
       }
 
-      function PageRunner({ Component, params, searchParams }) {
-        const asyncMode = isAsyncFunction(Component);
+      function isReactComponentType(value) {
+        if (typeof value === 'function') return true;
+        if (value && typeof value === 'object' && value.$$typeof) return true;
+        return false;
+      }
+
+      function resolveDefaultComponent(mod) {
+        let candidate = mod && mod.default !== undefined ? mod.default : mod;
+        if (
+          candidate &&
+          typeof candidate === 'object' &&
+          candidate.__esModule &&
+          candidate.default !== undefined
+        ) {
+          candidate = candidate.default;
+        }
+        return isReactComponentType(candidate) ? candidate : null;
+      }
+
+      function unwrapAsyncComponent(comp) {
+        if (isAsyncFunction(comp)) return comp;
+        if (comp && typeof comp === 'object') {
+          if (comp.$$typeof === Symbol.for('react.memo') && isAsyncFunction(comp.type)) {
+            return comp.type;
+          }
+          if (comp.$$typeof === Symbol.for('react.forward_ref') && isAsyncFunction(comp.render)) {
+            return comp.render;
+          }
+        }
+        return null;
+      }
+
+      const PROMISE_CHILD_ERROR_RE = /\\[object Promise\\]|async Client Component|suspended while responding/i;
+
+      class PromiseChildFallbackBoundary extends React.Component {
+        constructor(props) {
+          super(props);
+          this.state = { fellBackToAsync: false, passthroughError: null };
+        }
+        static getDerivedStateFromError(error) {
+          const msg = error && error.message ? String(error.message) : String(error || '');
+          if (PROMISE_CHILD_ERROR_RE.test(msg)) {
+            return { fellBackToAsync: true, passthroughError: null };
+          }
+          return { fellBackToAsync: false, passthroughError: error };
+        }
+        componentDidCatch(error) {
+          const msg = error && error.message ? String(error.message) : String(error || '');
+          if (PROMISE_CHILD_ERROR_RE.test(msg)) {
+            if (typeof this.props.onPromiseDetected === 'function') {
+              this.props.onPromiseDetected();
+            }
+          }
+        }
+        render() {
+          if (this.state.passthroughError) {
+            throw this.state.passthroughError;
+          }
+          if (this.state.fellBackToAsync) return null;
+          return this.props.children;
+        }
+      }
+
+      class LayoutErrorBoundary extends React.Component {
+        constructor(props) {
+          super(props);
+          this.state = { failed: false };
+        }
+        static getDerivedStateFromError() {
+          return { failed: true };
+        }
+        componentDidCatch(error) {
+          console.warn('Root layout render failed; falling back to page without layout:', error);
+        }
+        render() {
+          if (this.state.failed) return this.props.fallback;
+          return this.props.children;
+        }
+      }
+
+      function LayoutRunner({ Layout, children }) {
+        const asyncLayout = unwrapAsyncComponent(Layout);
         const [asyncState, setAsyncState] = React.useState({ status: 'loading', node: null, error: null });
 
         React.useEffect(() => {
-          if (!asyncMode) return;
+          if (!asyncLayout) return;
+          let cancelled = false;
+          setAsyncState({ status: 'loading', node: null, error: null });
+          Promise.resolve(asyncLayout({ children }))
+            .then((node) => {
+              if (!cancelled) setAsyncState({ status: 'ready', node, error: null });
+            })
+            .catch((error) => {
+              if (!cancelled) setAsyncState({ status: 'error', node: null, error });
+            });
+          return () => {
+            cancelled = true;
+          };
+        }, [asyncLayout, children]);
+
+        if (!asyncLayout) {
+          return React.createElement(Layout, null, children);
+        }
+        if (asyncState.status === 'error') {
+          throw asyncState.error;
+        }
+        if (asyncState.status === 'loading') {
+          return children;
+        }
+        return asyncState.node;
+      }
+
+      function PageRunner({ Component, params, searchParams }) {
+        const unwrappedAsync = unwrapAsyncComponent(Component);
+        const [forcedAsync, setForcedAsync] = React.useState(false);
+        const asyncMode = Boolean(unwrappedAsync) || forcedAsync;
+        const asyncFn = unwrappedAsync || (forcedAsync && typeof Component === 'function' ? Component : null);
+        const [asyncState, setAsyncState] = React.useState({ status: 'loading', node: null, error: null });
+
+        React.useEffect(() => {
+          if (!asyncMode || !asyncFn) return;
           let cancelled = false;
           setAsyncState({ status: 'loading', node: null, error: null });
           Promise.resolve(
-            Component({
+            asyncFn({
               params: Promise.resolve(params),
               searchParams: Promise.resolve(searchParams),
             }),
@@ -1642,25 +1766,53 @@ function buildNextJsAppSrcdoc(
           return () => {
             cancelled = true;
           };
-        }, [asyncMode, Component, params, searchParams]);
+        }, [asyncMode, asyncFn, params, searchParams]);
+
+        const loadingFallback = React.createElement(
+          'div',
+          { style: { padding: '24px', fontFamily: 'system-ui', color: '#64748b', fontSize: '13px' } },
+          'Rendering page…',
+        );
 
         if (!asyncMode) {
-          return React.createElement(Component, {
-            params: Promise.resolve(params),
-            searchParams: Promise.resolve(searchParams),
-          });
+          const syncNode = React.createElement(
+            React.Suspense,
+            { fallback: loadingFallback },
+            React.createElement(Component, {
+              params: Promise.resolve(params),
+              searchParams: Promise.resolve(searchParams),
+            }),
+          );
+          if (typeof Component === 'function') {
+            return React.createElement(
+              PromiseChildFallbackBoundary,
+              { onPromiseDetected: () => setForcedAsync(true) },
+              syncNode,
+            );
+          }
+          return syncNode;
         }
         if (asyncState.status === 'error') {
           throw asyncState.error;
         }
         if (asyncState.status === 'loading') {
-          return React.createElement(
-            'div',
-            { style: { padding: '24px', fontFamily: 'system-ui', color: '#64748b', fontSize: '13px' } },
-            'Rendering page…',
-          );
+          return loadingFallback;
         }
         return asyncState.node;
+      }
+
+      function PageLoader({ filePath, params, searchParams, revision }) {
+        const pageMod = loadModule(filePath);
+        const Page = resolveDefaultComponent(pageMod);
+        if (!Page) {
+          throw new Error('Default export in ' + filePath + ' is not a React component.');
+        }
+        return React.createElement(PageRunner, {
+          key: filePath + ':' + revision,
+          Component: Page,
+          params,
+          searchParams,
+        });
       }
 
       const initialRouteMatch = pageRoutes.find((r) => r.filePath === ENTRY);
@@ -1671,8 +1823,8 @@ function buildNextJsAppSrcdoc(
       if (rootLayoutPath) {
         try {
           const layoutMod = loadModule(rootLayoutPath);
-          const candidate = layoutMod.default || layoutMod;
-          if (typeof candidate === 'function') RootLayoutComponent = candidate;
+          const candidate = resolveDefaultComponent(layoutMod);
+          if (candidate) RootLayoutComponent = candidate;
         } catch (layoutErr) {
           console.warn('Could not load root layout (' + rootLayoutPath + '):', layoutErr);
         }
@@ -1772,27 +1924,33 @@ function buildNextJsAppSrcdoc(
             ),
           );
         } else {
-          const pageMod = loadModule(matchedFile);
-          const Page = pageMod.default || pageMod;
-          if (typeof Page !== 'function') {
-            throw new Error('Default export in ' + matchedFile + ' is not a React component.');
-          }
-          pageElement = React.createElement(PageRunner, {
+          pageElement = React.createElement(PageLoader, {
             key: matchedFile + ':' + historyState.revision,
-            Component: Page,
+            filePath: matchedFile,
             params: matchedParams,
             searchParams: searchObj,
+            revision: historyState.revision,
           });
         }
 
+        const pageBoundary = React.createElement(
+          PreviewErrorBoundary,
+          { key: current.pathname + ':' + historyState.revision },
+          pageElement,
+        );
+
         const content = RootLayoutComponent
-          ? React.createElement(RootLayoutComponent, null, pageElement)
-          : pageElement;
+          ? React.createElement(
+              LayoutErrorBoundary,
+              { key: 'layout:' + current.pathname + ':' + historyState.revision, fallback: pageBoundary },
+              React.createElement(LayoutRunner, { Layout: RootLayoutComponent }, pageBoundary),
+            )
+          : pageBoundary;
 
         return React.createElement(
           RouterContext.Provider,
           { value: routerValue },
-          React.createElement(PreviewErrorBoundary, { key: current.pathname + ':' + historyState.revision }, content),
+          content,
         );
       }
 

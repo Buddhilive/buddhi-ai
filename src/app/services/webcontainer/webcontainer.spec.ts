@@ -641,4 +641,229 @@ export const note2 = 'Error occurred importing number from number';
     expect(starterNpm.stderr).toBe('');
     expect(starterNpm.stdout).toContain('Next.js 16 browser verify');
   });
+
+  it('flags TS2304 for undefined PascalCase JSX components while ignoring generics, props, and imported/local bindings', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/components/layout/Header.tsx',
+        content: 'export default function Header() { return <header>Nav</header>; }\n',
+      },
+      {
+        path: 'src/components/sections/Hero.tsx',
+        content: 'export default function Hero() { return <section>Hero</section>; }\n',
+      },
+      {
+        path: 'src/app/page.tsx',
+        content: `
+import Hero from '@/components/sections/Hero';
+import type { Footer } from '@/components/layout/Header';
+
+export default function HomePage() {
+  return (
+    <main>
+      <Header />
+      <Hero />
+      <Footer>Bye</Footer>
+    </main>
+  );
+}
+`,
+      },
+      {
+        path: 'src/components/Safe.tsx',
+        content: `
+'use client';
+import { useState } from 'react';
+import Header from '@/components/layout/Header';
+
+interface MenuItem { id: string; }
+function LocalBadge() { return <span>Badge</span>; }
+
+export default function Safe({ Icon }: { Icon?: React.ComponentType }) {
+  const [items] = useState<MenuItem[]>([]);
+  const list: Array<MenuItem> = items;
+  // <UnimportedComment />
+  const text = '<UnimportedString />';
+  return (
+    <React.Fragment>
+      <Header />
+      <LocalBadge />
+      {Icon && <Icon />}
+      <span>{list.length}{text}</span>
+    </React.Fragment>
+  );
+}
+`,
+      },
+    ]);
+
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(1);
+    const pageDiags = res.diagnostics.filter((d) => d.file === 'src/app/page.tsx');
+    expect(pageDiags.some((d) => d.code === 'TS2304' && d.message.includes("'Header'"))).toBe(true);
+    // `import type { Footer }` is type-only, not a runtime JSX value
+    expect(pageDiags.some((d) => d.code === 'TS2304' && d.message.includes("'Footer'"))).toBe(true);
+    expect(pageDiags.some((d) => d.message.includes("'Hero'"))).toBe(false);
+
+    // Safe.tsx must produce 0 diagnostics (no false positives on generics, props, local decls, comments, strings)
+    const safeDiags = res.diagnostics.filter((d) => d.file === 'src/components/Safe.tsx');
+    expect(safeDiags).toEqual([]);
+  });
+
+  it('handles complex TSX props (callback types, nested destructuring, paren-less arrows, BOM) and flags generic JSX tags', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/components/layout/Header.tsx',
+        content: 'export default function Header() { return <header>Nav</header>; }\n',
+      },
+      {
+        path: 'src/components/ComplexProps.tsx',
+        content: `\uFEFFimport Header from '@/components/layout/Header';
+
+interface Item { id: string; }
+interface Kit { ui: { Badge: React.ComponentType }; Tag: React.ComponentType; }
+
+const CallbackCard = ({
+  Icon,
+}: {
+  onSelect: (id: string) => void;
+  Icon: React.ComponentType;
+}) => <Icon />;
+
+function NestedDestructured({ ui: { Inner }, Footer }: { ui: { Inner: React.ComponentType }; Footer: React.ComponentType }) {
+  const kit = {} as Kit;
+  const { ui: { Badge }, Tag } = kit;
+  const comps: React.ComponentType[] = [];
+  return (
+    <div>
+      <Header />
+      <Inner />
+      <Footer />
+      <Badge />
+      <Tag />
+      {comps.map(Comp => <Comp />)}
+    </div>
+  );
+}
+
+export default function ComplexProps() {
+  return <CallbackCard onSelect={() => {}} Icon={Header} />;
+}
+`,
+      },
+      {
+        path: 'src/components/GenericMissing.tsx',
+        content: `
+interface Row { id: string; }
+export default function GenericMissing() {
+  return (
+    <div>
+      <Select<Row> />
+      <DataTable<Row>>content</DataTable>
+    </div>
+  );
+}
+`,
+      },
+    ]);
+
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(1);
+    expect(res.diagnostics.filter((d) => d.file === 'src/components/ComplexProps.tsx')).toEqual([]);
+
+    const genericDiags = res.diagnostics.filter((d) => d.file === 'src/components/GenericMissing.tsx');
+    expect(genericDiags.some((d) => d.code === 'TS2304' && d.message.includes("'Select'"))).toBe(true);
+    expect(genericDiags.some((d) => d.code === 'TS2304' && d.message.includes("'DataTable'"))).toBe(true);
+  });
+
+  it('flags undefined helper call expressions (TS2304) in TS/TSX without false positives on globals, methods, types, or JSX prose', () => {
+    const kernel = new InMemoryFallbackKernel();
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'src/components/layout/Header.tsx',
+        content: `
+'use client';
+export default function Header() {
+  const cls = getThemeClasses('dark');
+  return <header className={cls}>Title</header>;
+}
+`,
+      },
+      {
+        path: 'src/lib/pricing.ts',
+        content: `
+export function computeTotal(price: number) {
+  return formatCurrency(price * 1.1);
+}
+`,
+      },
+      {
+        path: 'src/components/SafeUsage.tsx',
+        content: `
+'use client';
+import { useState } from 'react';
+
+interface ThemeApi {
+  getThemeClasses(mode: string): string;
+  applyTheme: (mode: string) => void;
+}
+
+class HelperBox {
+  computeValue(input: number): number {
+    return Math.round(input);
+  }
+}
+
+export default function SafeUsage({ onRun }: { onRun: (v: string) => void }) {
+  const [val, setVal] = useState('');
+  const box = new HelperBox();
+  const handle = async () => {
+    try {
+      const res = await fetch('/api/health');
+      const parsed = JSON.parse(await res.text());
+      onRun(String(parseInt(parsed.id, 10) + box.computeValue(2.4)));
+    } catch (err) {
+      console.error(err);
+    }
+  };
+  return (
+    <section>
+      <p>Save (Ctrl+S) or Click (optional)</p>
+      <p>Hello, world (beta) - discount (20%) &amp; drinks (5 items)</p>
+      <button onClick={() => { setVal('ok'); void handle(); }}>{val}</button>
+    </section>
+  );
+}
+`,
+      },
+    ]);
+
+    const res = runBrowserTypecheck(kernel);
+    expect(res.exitCode).toBe(1);
+
+    const headerDiags = res.diagnostics.filter((d) => d.file === 'src/components/layout/Header.tsx');
+    expect(headerDiags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'TS2304',
+          message: "Cannot find name 'getThemeClasses'.",
+        }),
+      ]),
+    );
+
+    const pricingDiags = res.diagnostics.filter((d) => d.file === 'src/lib/pricing.ts');
+    expect(pricingDiags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'TS2304',
+          message: "Cannot find name 'formatCurrency'.",
+        }),
+      ]),
+    );
+
+    const safeDiags = res.diagnostics.filter((d) => d.file === 'src/components/SafeUsage.tsx');
+    expect(safeDiags).toEqual([]);
+  });
 });

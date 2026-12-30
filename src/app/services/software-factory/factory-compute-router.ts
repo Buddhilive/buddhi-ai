@@ -10,6 +10,40 @@ import type {
 } from './factory.types';
 import { WebContainerService } from '../webcontainer/webcontainer.service';
 
+function hasProjectTestFiles(
+  files: readonly Pick<FactoryFileRecord, 'path'>[],
+): boolean {
+  return files.some((f) => /\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs)$/i.test(f.path));
+}
+
+function isVitestCommandSegment(
+  segment: string,
+  availableScripts: Record<string, string> | null,
+): boolean {
+  if (
+    /^(?:(?:npx|(?:npm|pnpm|yarn)\s+(?:exec|dlx)|pnpm|yarn)\s+(?:(?:-y|--yes|-q|--quiet|--no-install|--no|--)\s+)*)?vitest(?:\s+.*)?$/i.test(
+      segment,
+    )
+  ) {
+    return true;
+  }
+  const scriptName = extractPackageManagerScriptName(segment);
+  if (scriptName) {
+    const lower = scriptName.toLowerCase();
+    const scriptBody = availableScripts?.[scriptName] ?? '';
+    if (/\bvitest\b/i.test(scriptBody)) {
+      return true;
+    }
+    if (
+      !scriptBody &&
+      (lower === 'test' || lower === 'tests' || lower === 'unit' || lower === 'test:unit')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Infers the default Next.js 16.x verification command for the browser WebContainer.
  */
@@ -17,9 +51,7 @@ export function inferVerificationCommand(
   files: readonly Pick<FactoryFileRecord, 'path' | 'language'>[],
 ): string {
   const paths = files.map((f) => f.path.toLowerCase());
-  const hasTests = paths.some(
-    (p) => p.endsWith('.test.ts') || p.endsWith('.test.tsx') || p.endsWith('.spec.ts'),
-  );
+  const hasTests = hasProjectTestFiles(files);
   if (paths.some((p) => p.endsWith('package.json'))) {
     return hasTests ? 'npx tsc --noEmit && npx vitest run' : 'npx tsc --noEmit';
   }
@@ -38,10 +70,10 @@ const MISSING_SCRIPT_FALLBACKS: Readonly<Record<string, string>> = {
   validate: 'npx tsc --noEmit',
   build: 'npx next build',
   compile: 'npx next build',
-  test: 'npx vitest run',
-  tests: 'npx vitest run',
-  unit: 'npx vitest run',
-  'test:unit': 'npx vitest run',
+  test: 'npx vitest run --passWithNoTests',
+  tests: 'npx vitest run --passWithNoTests',
+  unit: 'npx vitest run --passWithNoTests',
+  'test:unit': 'npx vitest run --passWithNoTests',
 };
 
 const NON_SCRIPT_PM_SUBCOMMANDS = new Set([
@@ -149,8 +181,15 @@ export function normalizeVerificationCommand(
     }
   }
 
+  const hasTests = hasProjectTestFiles(files);
   const normalized: string[] = [];
   for (const segment of rawSegments) {
+    // Skip Vitest invocations entirely when the project contains no test files
+    // so zero-test projects verify cleanly with tsc / next build / lint.
+    if (!hasTests && isVitestCommandSegment(segment, availableScripts)) {
+      continue;
+    }
+
     let resolved = segment;
 
     const scriptName = extractPackageManagerScriptName(segment);
@@ -352,6 +391,7 @@ export class FactoryComputeRouter {
         status: verified ? 'verified' : 'failed',
         verified,
         exitCode: runtimeOk ? execRes.exitCode : execRes.exitCode || 1,
+        commandExitCode: execRes.exitCode,
         stdout: execRes.stdout,
         stderr: combinedStderr,
         durationMs: Math.round(performance.now() - started),

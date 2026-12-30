@@ -450,9 +450,17 @@ describe('Phase 2: Procedural Capability Graph Seeding & Hydration', () => {
     expect(hydratedIds).toContain('skill:nextjs-app-router');
     expect(hydratedIds).toContain('skill:nextjs-rsc-vs-client');
     expect(hydratedIds).toContain('rule:nextjs-16-breaking-changes');
+    expect(hydratedIds).not.toContain('skill:nextjs-tdd-rtl');
+    expect(hydratedIds).not.toContain('skill:nextjs-testing-verify');
     expect(hydrated.prunedByPrecondition).not.toContain('skill:nextjs-rsc-vs-client');
     expect(hydrated.prunedByPrecondition).not.toContain('skill:nextjs-tailwind-ui');
     expect(hydrated.prunedByPrecondition).not.toContain('skill:nextjs-server-actions');
+
+    const blueprintSkill = archSnap.nodes.find((n) => n.id === 'skill:blueprint-dag-architect');
+    expect(String(blueprintSkill?.payload['playbook'] ?? '')).toContain('do NOT plan *.test.*');
+    expect(String(blueprintSkill?.payload['playbook'] ?? '')).toContain('src/app/**/page.tsx');
+    expect(String(blueprintSkill?.payload['playbook'] ?? '')).toContain('LAST');
+    expect(String(blueprintSkill?.payload['playbook'] ?? '')).not.toContain('npx vitest run');
 
     // Architect can also load full skill playbooks on demand via load_skill
     const loaded = await handleFactoryLoadAgentSkills(db, 'architect', ['skill:nextjs-app-router']);

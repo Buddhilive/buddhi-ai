@@ -1,5 +1,9 @@
 import { sanitizeFactoryZipPath } from './factory-persistence.service';
-import { stripLineNumberPrefixes } from './factory-guardrails';
+import {
+  buildReactChildObjectGuidance,
+  stripLineNumberPrefixes,
+  truncateCodeToTargetFile,
+} from './factory-guardrails';
 import type {
   FactoryAstSymbolRecord,
   FactoryAstSyntaxError,
@@ -25,6 +29,7 @@ export const FACTORY_MAX_ACTIVE_INPUT_TOKENS = 5600;
 export const FACTORY_MAX_CONTEXT_WINDOW = 8000;
 export const FACTORY_MAX_OUTPUT_TOKENS =
   FACTORY_MAX_CONTEXT_WINDOW - FACTORY_MAX_ACTIVE_INPUT_TOKENS;
+export const FACTORY_SINGLE_FILE_MAX_TOKENS = 1600;
 export const FACTORY_MAX_RLM_DEPTH = 1;
 export const FACTORY_MAX_SKILL_LOAD_HOPS = 2;
 export const FACTORY_MAX_DEV_SELF_FIX_RETRIES = 2;
@@ -292,7 +297,7 @@ export function parseBlueprintDag(raw: string): ParseResult<FactoryBlueprintDag>
   const verificationCommand =
     typeof obj['verificationCommand'] === 'string' && obj['verificationCommand'].trim().length > 0
       ? obj['verificationCommand'].trim()
-      : 'npx tsc --noEmit && npx vitest run';
+      : 'npx tsc --noEmit';
   const decisions = asStringArray(obj['decisions']);
 
   const normalizedFiles = normalizeMixedNextRouterFiles(files);
@@ -382,10 +387,255 @@ function normalizeMixedNextRouterFiles(
 }
 
 /**
- * Validates that a Blueprint DAG's internal file dependencies are acyclic and
- * returns a canonically topologically-sorted file list (dependencies first).
+ * Assigns a canonical Next.js App Router architectural tier rank to a Blueprint file path.
+ * Lower numbers run first:
+ *   types/lib/utils (0-2) -> components (3-4) -> API routes (5) -> layouts (6) -> pages (7) -> others (8) -> tests (9)
  */
-export function validateAndSortBlueprintDag(dag: FactoryBlueprintDag): DagValidationResult {
+export function getBlueprintLayerRank(filePath: string): number {
+  const p = filePath.replaceAll('\\', '/').toLowerCase();
+  if (isTestFilePath(p)) return 9;
+  if (
+    /(?:^|\/)(?:types|interfaces|schemas|schema|constants|models)(?:\/|\.(?:tsx?|jsx?)$)/.test(p) ||
+    p.endsWith('.d.ts')
+  ) {
+    return 0;
+  }
+  if (
+    p.endsWith('.css') ||
+    /(?:^|\/)(?:lib|utils|helpers|data|db|services|config)(?:\/|\.(?:tsx?|jsx?)$)/.test(p)
+  ) {
+    return 1;
+  }
+  if (/(?:^|\/)(?:hooks|store|stores|context|contexts|actions)(?:\/|\.(?:tsx?|jsx?)$)/.test(p)) {
+    return 2;
+  }
+  if (/(?:^|\/)components\/(?:ui|common)\//.test(p)) {
+    return 3;
+  }
+  if (/(?:^|\/)components\//.test(p)) {
+    return 4;
+  }
+  if (/(?:^|\/)app\/api\//.test(p) || /(?:^|\/)route\.(?:tsx?|jsx?)$/.test(p)) {
+    return 5;
+  }
+  if (/(?:^|\/)(?:layout|loading|error|not-found|global-error|template|proxy)\.(?:tsx?|jsx?)$/.test(p)) {
+    return 6;
+  }
+  if (/(?:^|\/)page\.(?:tsx?|jsx?)$/.test(p)) {
+    return 7;
+  }
+  return 8;
+}
+
+export function isAppPageFilePath(filePath: string): boolean {
+  const p = filePath.replaceAll('\\', '/').toLowerCase();
+  return !isTestFilePath(p) && /(?:^|\/)app\/(?:.*\/)?page\.(?:tsx?|jsx?)$/.test(p);
+}
+
+export function isComponentFilePath(filePath: string): boolean {
+  const p = filePath.replaceAll('\\', '/').toLowerCase();
+  return !isTestFilePath(p) && /(?:^|\/)components\/.+\.(?:tsx?|jsx?)$/.test(p);
+}
+
+function resolveRelativePath(fromFilePath: string, specifier: string): string {
+  const normFrom = fromFilePath.replaceAll('\\', '/');
+  const lastSlash = normFrom.lastIndexOf('/');
+  const baseParts = lastSlash >= 0 ? normFrom.slice(0, lastSlash).split('/').filter(Boolean) : [];
+  const specParts = specifier.replaceAll('\\', '/').split('/');
+  const out = [...baseParts];
+  for (const part of specParts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return out.join('/');
+}
+
+function matchKnownImportTarget(baseCandidate: string, knownPaths: ReadonlySet<string>): string | null {
+  const clean = baseCandidate.replace(/^\/+/, '');
+  if (knownPaths.has(clean)) return clean;
+  const withoutJsExt = clean.replace(/\.(?:m?js|cjs|jsx)$/, '');
+  const extensions = ['.tsx', '.ts', '.jsx', '.js'];
+  for (const ext of extensions) {
+    if (knownPaths.has(`${withoutJsExt}${ext}`)) return `${withoutJsExt}${ext}`;
+  }
+  for (const ext of extensions) {
+    if (knownPaths.has(`${withoutJsExt}/index${ext}`)) return `${withoutJsExt}/index${ext}`;
+  }
+  return null;
+}
+
+function stripJsCommentsPreservingStrings(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  let quote: "'" | '"' | '`' | null = null;
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < n) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') out += '\n';
+        i++;
+      }
+      i = Math.min(n, i + 2);
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function extractInternalImportSpecifiers(content: string): string[] {
+  if (!content.trim()) return [];
+  const cleaned = stripJsCommentsPreservingStrings(content);
+  const specifiers: string[] = [];
+  const patterns = [
+    /(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"]([^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  ];
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(cleaned)) !== null) {
+      const rawSpec = m[1]?.trim();
+      if (rawSpec) specifiers.push(rawSpec);
+    }
+  }
+  return specifiers;
+}
+
+/**
+ * Returns true if `content` contains any internal `@/...` or relative `./`/`../`
+ * import/export specifier that does not resolve to any file in `existingPaths`.
+ */
+export function hasUnresolvedInternalImports(
+  filePath: string,
+  content: string,
+  existingPaths: ReadonlySet<string>,
+): boolean {
+  const specifiers = extractInternalImportSpecifiers(content);
+  for (const rawSpec of specifiers) {
+    const spec = rawSpec.split(/[?#]/, 1)[0];
+    if (!spec) continue;
+    const candidates: string[] = [];
+    if (spec.startsWith('@/')) {
+      const sub = spec.slice(2);
+      candidates.push(`src/${sub}`, sub);
+    } else if (spec.startsWith('./') || spec.startsWith('../')) {
+      candidates.push(resolveRelativePath(filePath, spec));
+    } else {
+      continue;
+    }
+    const resolved = candidates.some((c) => Boolean(matchKnownImportTarget(c, existingPaths)));
+    if (!resolved) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extracts internal project dependencies from static/dynamic `@/...` and relative `./...`
+ * import/export specifiers in an already-generated file's source content.
+ */
+export function extractBlueprintImportDeps(
+  filePath: string,
+  content: string,
+  knownPaths: ReadonlySet<string>,
+): string[] {
+  const specifiers = extractInternalImportSpecifiers(content);
+  if (specifiers.length === 0) return [];
+
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  for (const rawSpec of specifiers) {
+    const spec = rawSpec.split(/[?#]/, 1)[0];
+    if (!spec) continue;
+    const candidates: string[] = [];
+    if (spec.startsWith('@/')) {
+      const sub = spec.slice(2);
+      candidates.push(`src/${sub}`, sub);
+    } else if (spec.startsWith('./') || spec.startsWith('../')) {
+      candidates.push(resolveRelativePath(filePath, spec));
+    } else {
+      continue;
+    }
+
+    for (const candidate of candidates) {
+      const matched = matchKnownImportTarget(candidate, knownPaths);
+      if (matched && matched !== filePath && !seen.has(matched)) {
+        seen.add(matched);
+        resolved.push(matched);
+        break;
+      }
+    }
+  }
+  return resolved;
+}
+
+function wouldCreateDepCycle(
+  source: string,
+  dep: string,
+  depsMap: ReadonlyMap<string, readonly string[]>,
+): boolean {
+  if (source === dep) return true;
+  const visited = new Set<string>();
+  const stack: string[] = [dep];
+  while (stack.length > 0) {
+    const curr = stack.pop()!;
+    if (curr === source) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    for (const next of depsMap.get(curr) ?? []) {
+      if (!visited.has(next)) stack.push(next);
+    }
+  }
+  return false;
+}
+
+export interface ValidateBlueprintDagOptions {
+  readonly existingFiles?: ReadonlyArray<{ readonly path: string; readonly content: string }>;
+}
+
+/**
+ * Validates that a Blueprint DAG's internal file dependencies are acyclic and
+ * returns a canonically topologically-sorted file list (dependencies first),
+ * using architectural tier priority (types/lib/utils -> components -> layouts -> pages -> others)
+ * as a deterministic tie-breaker and enriching page -> component and `@/...` import deps.
+ */
+export function validateAndSortBlueprintDag(
+  dag: FactoryBlueprintDag,
+  options?: ValidateBlueprintDagOptions,
+): DagValidationResult {
   if (!dag.files || dag.files.length === 0) {
     return { ok: false, error: 'Blueprint DAG has no files.' };
   }
@@ -396,20 +646,18 @@ export function validateAndSortBlueprintDag(dag: FactoryBlueprintDag): DagValida
     fileByPath.set(f.path, f);
     orderIndex.set(f.path, idx);
   });
+  const knownPaths = new Set<string>(fileByPath.keys());
 
-  const inDegree = new Map<string, number>();
-  const dependents = new Map<string, string[]>();
+  const explicitInDegree = new Map<string, number>();
+  const explicitDependents = new Map<string, string[]>();
   const normalizedDeps = new Map<string, string[]>();
 
   for (const file of dag.files) {
-    inDegree.set(file.path, 0);
-    dependents.set(file.path, []);
+    explicitInDegree.set(file.path, 0);
+    explicitDependents.set(file.path, []);
   }
 
   for (const file of dag.files) {
-    const internalDeps = Array.from(
-      new Set(file.dependencies.filter((dep) => fileByPath.has(dep) && dep !== file.path)),
-    );
     if (file.dependencies.includes(file.path)) {
       return {
         ok: false,
@@ -417,21 +665,106 @@ export function validateAndSortBlueprintDag(dag: FactoryBlueprintDag): DagValida
         error: `Self-dependency cycle detected on "${file.path}".`,
       };
     }
+    const internalDeps = Array.from(
+      new Set(file.dependencies.filter((dep) => fileByPath.has(dep) && dep !== file.path)),
+    );
     normalizedDeps.set(file.path, internalDeps);
     for (const dep of internalDeps) {
+      explicitDependents.get(dep)!.push(file.path);
+      explicitInDegree.set(file.path, (explicitInDegree.get(file.path) ?? 0) + 1);
+    }
+  }
+
+  // First verify explicit dependencies are strictly acyclic before adding inferred/implicit edges
+  const explicitQueue: string[] = dag.files
+    .filter((f) => (explicitInDegree.get(f.path) ?? 0) === 0)
+    .map((f) => f.path);
+  let explicitVisited = 0;
+  const explicitVisitedSet = new Set<string>();
+  while (explicitQueue.length > 0) {
+    const current = explicitQueue.shift()!;
+    explicitVisited++;
+    explicitVisitedSet.add(current);
+    for (const next of explicitDependents.get(current) ?? []) {
+      const nextDeg = (explicitInDegree.get(next) ?? 0) - 1;
+      explicitInDegree.set(next, nextDeg);
+      if (nextDeg === 0) {
+        explicitQueue.push(next);
+      }
+    }
+  }
+
+  if (explicitVisited !== dag.files.length) {
+    const cyclePaths = dag.files
+      .filter((f) => !explicitVisitedSet.has(f.path))
+      .map((f) => f.path);
+    return {
+      ok: false,
+      cyclePaths,
+      error: `Blueprint DAG contains a dependency cycle involving: ${cyclePaths.join(', ')}`,
+    };
+  }
+
+  // Enrich dependencies from existing file content (@/... and relative imports), cycle-safely
+  if (options?.existingFiles && options.existingFiles.length > 0) {
+    const contentByPath = new Map<string, string>();
+    for (const ef of options.existingFiles) {
+      contentByPath.set(ef.path, ef.content);
+    }
+    for (const file of dag.files) {
+      const content = contentByPath.get(file.path);
+      if (!content) continue;
+      const inferred = extractBlueprintImportDeps(file.path, content, knownPaths);
+      const currentDeps = normalizedDeps.get(file.path)!;
+      for (const dep of inferred) {
+        if (!currentDeps.includes(dep) && !wouldCreateDepCycle(file.path, dep, normalizedDeps)) {
+          currentDeps.push(dep);
+        }
+      }
+    }
+  }
+
+  // Add cycle-safe implicit deps from route pages (src/app/**/page.tsx) to component files (src/components/**)
+  const componentPaths = dag.files
+    .filter((f) => isComponentFilePath(f.path))
+    .map((f) => f.path);
+  if (componentPaths.length > 0) {
+    for (const file of dag.files) {
+      if (!isAppPageFilePath(file.path)) continue;
+      const currentDeps = normalizedDeps.get(file.path)!;
+      for (const compPath of componentPaths) {
+        if (!currentDeps.includes(compPath) && !wouldCreateDepCycle(file.path, compPath, normalizedDeps)) {
+          currentDeps.push(compPath);
+        }
+      }
+    }
+  }
+
+  // Stable Kahn's topological sort with architectural tier priority + original index tie-breaker
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  for (const file of dag.files) {
+    inDegree.set(file.path, 0);
+    dependents.set(file.path, []);
+  }
+  for (const file of dag.files) {
+    for (const dep of normalizedDeps.get(file.path) ?? []) {
       dependents.get(dep)!.push(file.path);
       inDegree.set(file.path, (inDegree.get(file.path) ?? 0) + 1);
     }
   }
 
-  // Kahn's algorithm preserving original relative order as tie-breaker
   const queue: string[] = dag.files
     .filter((f) => (inDegree.get(f.path) ?? 0) === 0)
     .map((f) => f.path);
 
   const sortedPaths: string[] = [];
   while (queue.length > 0) {
-    queue.sort((a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0));
+    queue.sort((a, b) => {
+      const rankDiff = getBlueprintLayerRank(a) - getBlueprintLayerRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0);
+    });
     const current = queue.shift()!;
     sortedPaths.push(current);
 
@@ -442,17 +775,6 @@ export function validateAndSortBlueprintDag(dag: FactoryBlueprintDag): DagValida
         queue.push(next);
       }
     }
-  }
-
-  if (sortedPaths.length !== dag.files.length) {
-    const cyclePaths = dag.files
-      .filter((f) => !sortedPaths.includes(f.path))
-      .map((f) => f.path);
-    return {
-      ok: false,
-      cyclePaths,
-      error: `Blueprint DAG contains a dependency cycle involving: ${cyclePaths.join(', ')}`,
-    };
   }
 
   const sortedFiles: FactoryBlueprintFileNode[] = sortedPaths.map((p) => {
@@ -472,38 +794,286 @@ export function validateAndSortBlueprintDag(dag: FactoryBlueprintDag): DagValida
   };
 }
 
+export interface ReorderPendingPlanResult {
+  readonly blueprint: FactoryBlueprintDag;
+  readonly tasks: readonly FactoryTaskRecord[];
+  readonly reordered: boolean;
+  readonly depsUpdated: boolean;
+  readonly firstPendingFileIndex: number;
+  readonly firstPendingTaskId?: string;
+  readonly activeTaskChanged: boolean;
+  readonly deferredFilePaths: readonly string[];
+}
+
 /**
- * Assigns a canonical Next.js App Router architectural layer rank to a Blueprint file path.
- * Lower numbers are leaf layers (types, lib/data); higher numbers are entrypoints (pages, tests).
+ * Deterministically re-sorts ONLY not-yet-done files & tasks of a persisted Blueprint DAG
+ * using stable topological order with tier priority (types/lib/utils -> components -> layouts -> pages -> others),
+ * deriving deps from existing file `@/...` imports and adding implicit page -> component deps.
+ * Never reorders already-done tasks and keeps all task IDs & displayKeys stable.
  */
-function getBlueprintLayerRank(filePath: string): number {
-  const p = filePath.toLowerCase();
-  if (isTestFilePath(p)) return 8;
-  if (/(?:^|\/)(?:types|interfaces|schemas|schema|constants|models)\.tsx?$/.test(p) || p.endsWith('.d.ts')) {
-    return 0;
+export function reorderPendingBlueprintAndTasks(params: {
+  readonly blueprint: FactoryBlueprintDag;
+  readonly tasks: readonly FactoryTaskRecord[];
+  readonly existingFiles?: ReadonlyArray<{ readonly path: string; readonly content: string }>;
+  readonly currentStartIndex?: number;
+  readonly now?: number;
+}): ReorderPendingPlanResult {
+  const now = params.now ?? Date.now();
+  const origFiles = params.blueprint.files;
+  if (origFiles.length === 0) {
+    return {
+      blueprint: params.blueprint,
+      tasks: params.tasks,
+      reordered: false,
+      depsUpdated: false,
+      firstPendingFileIndex: 0,
+      activeTaskChanged: false,
+      deferredFilePaths: [],
+    };
   }
-  if (/(?:^|\/)(?:lib|utils|helpers|data|db|services|config)\//.test(p)) {
-    return 1;
+
+  const taskByFilePath = new Map<string, FactoryTaskRecord>();
+  const fileToTaskId = new Map<string, string>();
+  for (const t of params.tasks) {
+    for (const fp of t.linkedFilePaths) {
+      taskByFilePath.set(fp, t);
+      fileToTaskId.set(fp, t.id);
+    }
   }
-  if (/(?:^|\/)(?:hooks|store|stores|context|contexts|actions)\//.test(p) || p.endsWith('/actions.ts')) {
-    return 2;
+
+  const hasLinkedPersistedTasks = taskByFilePath.size > 0;
+  const currentStartIndex = Math.max(0, params.currentStartIndex ?? 0);
+
+  const doneFiles: FactoryBlueprintFileNode[] = [];
+  const pendingFiles: FactoryBlueprintFileNode[] = [];
+  const origIndexByPath = new Map<string, number>();
+
+  origFiles.forEach((f, idx) => {
+    origIndexByPath.set(f.path, idx);
+    const task = taskByFilePath.get(f.path);
+    const isDone = hasLinkedPersistedTasks ? task?.status === 'done' : idx < currentStartIndex;
+    if (isDone) {
+      doneFiles.push(f);
+    } else {
+      pendingFiles.push(f);
+    }
+  });
+
+  if (pendingFiles.length === 0) {
+    return {
+      blueprint: params.blueprint,
+      tasks: params.tasks,
+      reordered: false,
+      depsUpdated: false,
+      firstPendingFileIndex: doneFiles.length,
+      activeTaskChanged: false,
+      deferredFilePaths: [],
+    };
   }
-  if (/(?:^|\/)components\/ui\//.test(p) || /(?:^|\/)components\/common\//.test(p)) {
-    return 3;
+
+  const knownPaths = new Set<string>(origFiles.map((f) => f.path));
+  const pendingPathSet = new Set<string>(pendingFiles.map((f) => f.path));
+  const donePathSet = new Set<string>(doneFiles.map((f) => f.path));
+  const contentByPath = new Map<string, string>();
+  for (const ef of params.existingFiles ?? []) {
+    contentByPath.set(ef.path, ef.content);
   }
-  if (/(?:^|\/)components\//.test(p)) {
-    return 4;
+
+  // Build mutable dependency map for pending files (done files are immutable prefix)
+  const depsMap = new Map<string, string[]>();
+  for (const f of doneFiles) {
+    depsMap.set(f.path, [...f.dependencies]);
   }
-  if (/(?:^|\/)app\/api\//.test(p) || /(?:^|\/)route\.tsx?$/.test(p)) {
-    return 5;
+  for (const f of pendingFiles) {
+    const cleanDeps = Array.from(
+      new Set(f.dependencies.filter((dep) => knownPaths.has(dep) && dep !== f.path)),
+    );
+    depsMap.set(f.path, cleanDeps);
   }
-  if (/(?:^|\/)(?:layout|loading|error|not-found|global-error|proxy)\.tsx?$/.test(p) || p.endsWith('.css')) {
-    return 6;
+
+  // 1. Derive deps from existing file contents (@/... and relative imports) for pending files
+  for (const f of pendingFiles) {
+    const content = contentByPath.get(f.path);
+    if (!content) continue;
+    const inferred = extractBlueprintImportDeps(f.path, content, knownPaths);
+    const currentDeps = depsMap.get(f.path)!;
+    for (const dep of inferred) {
+      if (!currentDeps.includes(dep) && !wouldCreateDepCycle(f.path, dep, depsMap)) {
+        currentDeps.push(dep);
+      }
+    }
   }
-  if (/(?:^|\/)page\.tsx?$/.test(p) || /(?:^|\/)app\//.test(p)) {
-    return 7;
+
+  // 2. Add implicit deps from pending route pages to all component files in the blueprint
+  const allComponentPaths = origFiles
+    .filter((f) => isComponentFilePath(f.path))
+    .map((f) => f.path);
+  if (allComponentPaths.length > 0) {
+    for (const f of pendingFiles) {
+      if (!isAppPageFilePath(f.path)) continue;
+      const currentDeps = depsMap.get(f.path)!;
+      for (const compPath of allComponentPaths) {
+        if (!currentDeps.includes(compPath) && !wouldCreateDepCycle(f.path, compPath, depsMap)) {
+          currentDeps.push(compPath);
+        }
+      }
+    }
   }
-  return 4;
+
+  // 3. Stable Kahn's topological sort over pendingFiles only (deps in donePathSet are already satisfied)
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  const pendingByPath = new Map<string, FactoryBlueprintFileNode>();
+  for (const f of pendingFiles) {
+    pendingByPath.set(f.path, f);
+    inDegree.set(f.path, 0);
+    dependents.set(f.path, []);
+  }
+  for (const f of pendingFiles) {
+    for (const dep of depsMap.get(f.path) ?? []) {
+      if (pendingPathSet.has(dep) && !donePathSet.has(dep)) {
+        dependents.get(dep)!.push(f.path);
+        inDegree.set(f.path, (inDegree.get(f.path) ?? 0) + 1);
+      }
+    }
+  }
+
+  const queue: string[] = pendingFiles
+    .filter((f) => (inDegree.get(f.path) ?? 0) === 0)
+    .map((f) => f.path);
+  const sortedPendingPaths: string[] = [];
+
+  while (queue.length > 0) {
+    queue.sort((a, b) => {
+      const rankDiff = getBlueprintLayerRank(a) - getBlueprintLayerRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return (origIndexByPath.get(a) ?? 0) - (origIndexByPath.get(b) ?? 0);
+    });
+    const current = queue.shift()!;
+    sortedPendingPaths.push(current);
+    for (const next of dependents.get(current) ?? []) {
+      const nextDeg = (inDegree.get(next) ?? 0) - 1;
+      inDegree.set(next, nextDeg);
+      if (nextDeg === 0) {
+        queue.push(next);
+      }
+    }
+  }
+
+  // Defensive fallback if persisted pendingFiles already contained an explicit cycle: append remaining in tier order
+  if (sortedPendingPaths.length < pendingFiles.length) {
+    const remaining = pendingFiles
+      .filter((f) => !sortedPendingPaths.includes(f.path))
+      .sort((a, b) => {
+        const rankDiff = getBlueprintLayerRank(a.path) - getBlueprintLayerRank(b.path);
+        if (rankDiff !== 0) return rankDiff;
+        return (origIndexByPath.get(a.path) ?? 0) - (origIndexByPath.get(b.path) ?? 0);
+      });
+    for (const r of remaining) {
+      sortedPendingPaths.push(r.path);
+    }
+  }
+
+  const sortedPendingFiles: FactoryBlueprintFileNode[] = sortedPendingPaths.map((p) => {
+    const orig = pendingByPath.get(p)!;
+    return {
+      ...orig,
+      dependencies: depsMap.get(p) ?? [],
+    };
+  });
+
+  const nextFiles: FactoryBlueprintFileNode[] = [...doneFiles, ...sortedPendingFiles];
+  const reordered = nextFiles.some((f, idx) => f.path !== origFiles[idx]?.path);
+  const depsUpdated = sortedPendingFiles.some((f) => {
+    const orig = pendingByPath.get(f.path)!;
+    return (
+      f.dependencies.length !== orig.dependencies.length ||
+      f.dependencies.some((d, i) => d !== orig.dependencies[i])
+    );
+  });
+
+  const firstPendingFileIndex = doneFiles.length;
+  const previousTargetPath = origFiles[Math.min(currentStartIndex, origFiles.length - 1)]?.path;
+  const nextTargetPath = nextFiles[firstPendingFileIndex]?.path;
+  const activeTaskChanged = Boolean(
+    reordered && nextTargetPath && previousTargetPath && nextTargetPath !== previousTargetPath,
+  );
+
+  // Identify any pending file that was previously active/blocked/at-or-before startIndex and moved later
+  const deferredFilePaths: string[] = [];
+  if (reordered) {
+    nextFiles.forEach((f, newIdx) => {
+      if (newIdx <= firstPendingFileIndex) return;
+      const origIdx = origIndexByPath.get(f.path) ?? newIdx;
+      const task = taskByFilePath.get(f.path);
+      const wasActiveOrBlocked =
+        task?.status === 'blocked' ||
+        task?.status === 'in_progress' ||
+        origIdx <= currentStartIndex;
+      if (wasActiveOrBlocked && newIdx > origIdx) {
+        deferredFilePaths.push(f.path);
+      }
+    });
+  }
+  const deferredSet = new Set(deferredFilePaths);
+
+  // Rebuild tasks preserving all IDs, displayKeys, and done tasks; update positions & deps
+  const usedTaskIds = new Set<string>();
+  const nextTasks: FactoryTaskRecord[] = [];
+  nextFiles.forEach((f, idx) => {
+    const existing = taskByFilePath.get(f.path);
+    if (!existing || usedTaskIds.has(existing.id)) return;
+    usedTaskIds.add(existing.id);
+
+    if (existing.status === 'done') {
+      nextTasks.push({
+        ...existing,
+        position: idx,
+      });
+      return;
+    }
+
+    const updatedDeps = f.dependencies
+      .map((dep) => fileToTaskId.get(dep))
+      .filter((depId): depId is string => Boolean(depId) && depId !== existing.id);
+
+    const isDeferred = deferredSet.has(f.path) && (existing.status === 'blocked' || existing.status === 'in_progress');
+    nextTasks.push({
+      ...existing,
+      status: isDeferred ? 'todo' : existing.status,
+      qaAttempts: isDeferred ? 0 : existing.qaAttempts,
+      lastAgentNote: isDeferred
+        ? 'Deferred until component dependencies complete.'
+        : existing.lastAgentNote,
+      dependsOnTaskIds: updatedDeps,
+      position: idx,
+      updatedAt: reordered || depsUpdated || isDeferred ? now : existing.updatedAt,
+    });
+  });
+
+  // Preserve non-blueprint tasks (e.g., final QA verification task or custom PM tasks) at the end
+  for (const t of params.tasks) {
+    if (usedTaskIds.has(t.id)) continue;
+    usedTaskIds.add(t.id);
+    nextTasks.push({
+      ...t,
+      position: nextTasks.length,
+    });
+  }
+
+  return {
+    blueprint: {
+      ...params.blueprint,
+      files: nextFiles,
+    },
+    tasks: nextTasks,
+    reordered,
+    depsUpdated,
+    firstPendingFileIndex,
+    firstPendingTaskId: nextTargetPath ? taskByFilePath.get(nextTargetPath)?.id : undefined,
+    activeTaskChanged,
+    deferredFilePaths,
+  };
 }
 
 /**
@@ -825,11 +1395,15 @@ export function parseCodingResponse(
   raw: string,
   allowRlm: boolean,
   allowLoadSkill = false,
+  targetFilePath?: string,
 ): ParseResult<CodingModelResponse> {
   const trimmed = raw.trim();
   if (!trimmed) {
     return { ok: false, error: 'Model returned empty code output.' };
   }
+
+  const constrainToTarget = (code: string): string =>
+    targetFilePath ? truncateCodeToTargetFile(code, targetFilePath) : code;
 
   if (allowLoadSkill) {
     const skillIds = parseLoadSkillAction(trimmed);
@@ -873,26 +1447,55 @@ export function parseCodingResponse(
   // fence splitting, so nested ``` fences inside JSON `"content"` strings do not truncate it.
   const unwrappedWhole = unwrapJsonFileEnvelope(trimmed, false);
   if (unwrappedWhole !== null) {
-    return { ok: true, value: { kind: 'code', content: unwrappedWhole } };
+    return { ok: true, value: { kind: 'code', content: constrainToTarget(unwrappedWhole) } };
   }
 
-  // Extract largest fenced code block if present
-  const fenceRegex = /```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/g;
-  let bestBlock: string | null = null;
+  // Extract fenced code block:
+  // - When `targetFilePath` is known, prefer a block explicitly labeled with `targetFilePath`,
+  //   otherwise take the FIRST non-empty fenced block so extra streamed files are discarded.
+  // - When `targetFilePath` is omitted, preserve legacy largest-block behavior.
+  const fenceRegex = /```([^\r\n]*)\r?\n([\s\S]*?)```/g;
+  const normalizedTarget = targetFilePath
+    ? targetFilePath.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase()
+    : '';
+  let selectedBlock: string | null = null;
+  let firstNonEmptyBlock: string | null = null;
+  let largestBlock: string | null = null;
   let match: RegExpExecArray | null;
   while ((match = fenceRegex.exec(trimmed)) !== null) {
-    const body = match[1];
-    if (bestBlock === null || body.length > bestBlock.length) {
-      bestBlock = body;
+    const infoString = match[1].toLowerCase();
+    const body = match[2];
+    if (body.trim().length === 0) continue;
+    if (firstNonEmptyBlock === null) {
+      firstNonEmptyBlock = body;
+    }
+    if (largestBlock === null || body.length > largestBlock.length) {
+      largestBlock = body;
+    }
+    if (normalizedTarget && selectedBlock === null) {
+      const beforeStart = Math.max(0, match.index - 180);
+      const preceding = trimmed.slice(beforeStart, match.index).toLowerCase();
+      const firstTwoLines = body.split(/\r?\n/, 2).join('\n').toLowerCase();
+      if (
+        infoString.includes(normalizedTarget) ||
+        preceding.includes(normalizedTarget) ||
+        firstTwoLines.includes(normalizedTarget)
+      ) {
+        selectedBlock = body;
+      }
     }
   }
+
+  const bestBlock = targetFilePath
+    ? (selectedBlock ?? firstNonEmptyBlock)
+    : largestBlock;
 
   if (bestBlock !== null) {
     const unwrapped = unwrapJsonFileEnvelope(bestBlock, false);
     if (unwrapped !== null) {
-      return { ok: true, value: { kind: 'code', content: unwrapped } };
+      return { ok: true, value: { kind: 'code', content: constrainToTarget(unwrapped) } };
     }
-    const code = bestBlock.replace(/\s+$/, '\n');
+    const code = constrainToTarget(bestBlock.replace(/\s+$/, '\n'));
     if (code.trim().length === 0) {
       return { ok: false, error: 'Code fence was empty.' };
     }
@@ -901,10 +1504,10 @@ export function parseCodingResponse(
 
   const unwrappedRaw = unwrapJsonFileEnvelope(trimmed, true);
   if (unwrappedRaw !== null) {
-    return { ok: true, value: { kind: 'code', content: unwrappedRaw } };
+    return { ok: true, value: { kind: 'code', content: constrainToTarget(unwrappedRaw) } };
   }
 
-  return { ok: true, value: { kind: 'code', content: trimmed + '\n' } };
+  return { ok: true, value: { kind: 'code', content: constrainToTarget(trimmed + '\n') } };
 }
 
 export function parseQaActionResponse(raw: string): ParseResult<QaModelAction> {
@@ -1130,6 +1733,425 @@ export function formatAstSignaturesForPrompt(
   return blocks.join('\n\n');
 }
 
+function extractTopLevelObjectKeys(objectText: string, maxKeys = 12): string[] {
+  const keys: string[] = [];
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+  let expectingKey = false;
+  let tokenStart = -1;
+  let quotedKeyCandidate: string | null = null;
+  let capturingQuotedKey: "'" | '"' | null = null;
+  let quotedKeyStart = -1;
+
+  for (let i = 0; i < objectText.length; i++) {
+    const ch = objectText[i];
+    const next = objectText[i + 1] ?? '';
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (capturingQuotedKey) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === capturingQuotedKey) {
+        quotedKeyCandidate = objectText.slice(quotedKeyStart, i);
+        capturingQuotedKey = null;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '`') inTemplate = false;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      if (depth === 1 && expectingKey && quotedKeyCandidate === null) {
+        capturingQuotedKey = ch;
+        quotedKeyStart = i + 1;
+      } else if (ch === "'") {
+        inSingle = true;
+      } else {
+        inDouble = true;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[' || ch === '(') {
+      depth++;
+      if (depth === 1 && ch === '{') {
+        expectingKey = true;
+        tokenStart = i + 1;
+        quotedKeyCandidate = null;
+      }
+      continue;
+    }
+    if (ch === '}' || ch === ']' || ch === ')') {
+      depth--;
+      if (depth === 0) break;
+      continue;
+    }
+
+    if (depth === 1) {
+      if (ch === ',') {
+        expectingKey = true;
+        tokenStart = i + 1;
+        quotedKeyCandidate = null;
+      } else if (ch === ':' && expectingKey) {
+        let key: string | null = quotedKeyCandidate;
+        if (key === null && tokenStart >= 0) {
+          const rawKey = objectText
+            .slice(tokenStart, i)
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/[^\n]*/g, '')
+            .trim();
+          const keyMatch = /^([A-Za-z_$][\w$]*)$/.exec(rawKey);
+          if (keyMatch) {
+            key = keyMatch[1];
+          }
+        }
+        if (key && !keys.includes(key)) {
+          keys.push(key);
+          if (keys.length >= maxKeys) break;
+        }
+        expectingKey = false;
+        tokenStart = -1;
+        quotedKeyCandidate = null;
+      }
+    }
+  }
+  return keys;
+}
+
+function findTopLevelAssignmentEquals(source: string, startIdx: number, maxScan = 200): number {
+  const limit = Math.min(source.length, startIdx + maxScan);
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let angle = 0;
+  for (let i = startIdx; i < limit; i++) {
+    const ch = source[i];
+    const next = source[i + 1] ?? '';
+    const prev = i > 0 ? source[i - 1] : '';
+    if (ch === '{') brace++;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+    else if (ch === '(') paren++;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '<') angle++;
+    else if (ch === '>' && prev !== '=') angle = Math.max(0, angle - 1);
+    else if (
+      ch === '=' &&
+      next !== '>' &&
+      next !== '=' &&
+      prev !== '=' &&
+      brace === 0 &&
+      paren === 0 &&
+      bracket === 0 &&
+      angle === 0
+    ) {
+      return i;
+    } else if (ch === ';' && brace === 0 && paren === 0 && bracket === 0 && angle === 0) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function sliceBalancedSnippet(source: string, startIdx: number, maxScan = 2500): string {
+  const limit = Math.min(source.length, startIdx + maxScan);
+  let brace = 0;
+  let bracket = 0;
+  let paren = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let escaped = false;
+  let sawOpen = false;
+
+  for (let i = startIdx; i < limit; i++) {
+    const ch = source[i];
+    if (inSingle) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '`') inTemplate = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '`') {
+      inTemplate = true;
+      continue;
+    }
+
+    if (ch === '{') {
+      brace++;
+      sawOpen = true;
+    } else if (ch === '}') {
+      brace = Math.max(0, brace - 1);
+    } else if (ch === '[') {
+      bracket++;
+      sawOpen = true;
+    } else if (ch === ']') {
+      bracket = Math.max(0, bracket - 1);
+    } else if (ch === '(') {
+      paren++;
+      sawOpen = true;
+    } else if (ch === ')') {
+      paren = Math.max(0, paren - 1);
+    }
+
+    if (sawOpen && brace === 0 && bracket === 0 && paren === 0) {
+      return source.slice(startIdx, i + 1);
+    }
+  }
+  return source.slice(startIdx, limit);
+}
+
+/**
+ * Resolves relative and `@/` local import specifiers in `source` against `availablePaths`.
+ */
+export function extractLocalImportPaths(
+  source: string,
+  fromFilePath: string,
+  availablePaths: readonly string[],
+): string[] {
+  if (!source || availablePaths.length === 0) return [];
+  const norm = (p: string) => p.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  const availSet = new Set(availablePaths.map(norm));
+  const fromNorm = norm(fromFilePath);
+  const fromDir = fromNorm.includes('/') ? fromNorm.split('/').slice(0, -1) : [];
+
+  const importSpecRe =
+    /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]((?:\.\.?\/|@\/)[^'"]+)['"]/g;
+  const resolved: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = importSpecRe.exec(source)) !== null) {
+    const spec = m[1];
+    const bases: string[] = [];
+    if (spec.startsWith('@/')) {
+      const rest = spec.slice(2);
+      bases.push(`src/${rest}`, rest);
+    } else {
+      const parts = [...fromDir];
+      for (const seg of spec.split('/')) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..') parts.pop();
+        else parts.push(seg);
+      }
+      bases.push(parts.join('/'));
+    }
+
+    for (const base of bases) {
+      const candidates = [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        `${base}.js`,
+        `${base}.jsx`,
+        `${base}.json`,
+        `${base}/index.ts`,
+        `${base}/index.tsx`,
+      ];
+      const match = candidates.find((c) => availSet.has(c));
+      if (match) {
+        if (!resolved.includes(match)) resolved.push(match);
+        break;
+      }
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Extracts a compact, accurate digest of actual exports and data shapes (interface fields,
+ * exported object keys, array element keys, function/component signatures) from written
+ * dependency files so the Engineer does not hallucinate property names.
+ */
+export function buildDependencyExportsDigest(
+  files: readonly Pick<FactoryFileRecord, 'path' | 'content'>[],
+  maxChars = 2400,
+): string {
+  if (files.length === 0) return '';
+  const blocks: string[] = [];
+  let usedChars = 0;
+
+  for (const file of files) {
+    if (!/\.(?:tsx?|jsx?|mjs|cjs)$/i.test(file.path)) continue;
+    const src = file.content.replace(/\r\n?/g, '\n');
+    const lines: string[] = [];
+
+    const exportRe =
+      /^export\s+(?:(default)\s+)?(?:(async)\s+)?(interface|type|function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
+    let m: RegExpExecArray | null;
+    while ((m = exportRe.exec(src)) !== null) {
+      const isDefault = Boolean(m[1]);
+      const isAsync = Boolean(m[2]);
+      const kind = m[3];
+      const name = m[4];
+      const startIdx = m.index;
+      const prefix = `export ${isDefault ? 'default ' : ''}${isAsync ? 'async ' : ''}${kind} ${name}`;
+
+      if (kind === 'interface') {
+        const braceIdx = src.indexOf('{', startIdx);
+        if (braceIdx >= 0 && braceIdx - startIdx < 160) {
+          const snippet = sliceBalancedSnippet(src, braceIdx, 1200)
+            .replace(/\s+/g, ' ')
+            .trim();
+          const compact = snippet.length > 220 ? `${snippet.slice(0, 217)}...` : snippet;
+          lines.push(`  ${prefix} ${compact}`);
+          continue;
+        }
+      } else if (kind === 'type') {
+        const semiIdx = src.indexOf(';', startIdx);
+        const raw = src
+          .slice(startIdx, semiIdx >= 0 && semiIdx - startIdx < 400 ? semiIdx + 1 : startIdx + 240)
+          .replace(/\s+/g, ' ')
+          .trim();
+        lines.push(`  ${raw.length > 240 ? `${raw.slice(0, 237)}...` : raw}`);
+        continue;
+      } else if (kind === 'function' || kind === 'class') {
+        const braceIdx = src.indexOf('{', startIdx);
+        const header = (
+          braceIdx >= 0 && braceIdx - startIdx < 300
+            ? src.slice(startIdx, braceIdx)
+            : src.slice(startIdx, startIdx + 180)
+        )
+          .replace(/\s+/g, ' ')
+          .trim();
+        lines.push(`  ${header.length > 200 ? `${header.slice(0, 197)}...` : header}`);
+        continue;
+      } else {
+        // const / let / var — inspect type annotation and literal shape (array/object/function)
+        const afterNameIdx = startIdx + m[0].length;
+        const eqIdx = findTopLevelAssignmentEquals(src, afterNameIdx, 200);
+        if (eqIdx >= 0) {
+          const typeAnn = src.slice(afterNameIdx, eqIdx).replace(/\s+/g, ' ').trim();
+          const rhsStart = src.slice(eqIdx + 1).search(/\S/);
+          const rhsIdx = rhsStart >= 0 ? eqIdx + 1 + rhsStart : eqIdx + 1;
+          const firstChar = src[rhsIdx] ?? '';
+          const typePart = typeAnn ? `${typeAnn}` : '';
+
+          if (firstChar === '[') {
+            const arrSnippet = sliceBalancedSnippet(src, rhsIdx, 1800);
+            const firstObjIdx = arrSnippet.indexOf('{');
+            if (firstObjIdx >= 0 && firstObjIdx < 120) {
+              const objKeys = extractTopLevelObjectKeys(arrSnippet.slice(firstObjIdx), 10);
+              if (objKeys.length > 0) {
+                lines.push(`  ${prefix}${typePart} = Array<{ ${objKeys.join(', ')} }>`);
+                continue;
+              }
+            }
+            lines.push(`  ${prefix}${typePart} = Array<...>`);
+            continue;
+          }
+          if (firstChar === '{') {
+            const objSnippet = sliceBalancedSnippet(src, rhsIdx, 1800);
+            const objKeys = extractTopLevelObjectKeys(objSnippet, 12);
+            if (objKeys.length > 0) {
+              lines.push(`  ${prefix}${typePart} = { ${objKeys.join(', ')} }`);
+              continue;
+            }
+          }
+          const lineEnd = src.indexOf('\n', startIdx);
+          const firstLine = src
+            .slice(startIdx, lineEnd >= 0 ? lineEnd : startIdx + 160)
+            .replace(/\s+/g, ' ')
+            .trim();
+          lines.push(`  ${firstLine.length > 180 ? `${firstLine.slice(0, 177)}...` : firstLine}`);
+          continue;
+        }
+      }
+
+      lines.push(`  ${prefix}`);
+    }
+
+    // Standalone `export default Identifier;` or `export { a, b }`
+    const reExportRe = /^export\s+(?:default\s+[A-Za-z_$][\w$]*|\{[^}\n]+\})\s*;?/gm;
+    while ((m = reExportRe.exec(src)) !== null) {
+      const stmt = m[0].replace(/\s+/g, ' ').trim();
+      if (!lines.some((l) => l.trim() === stmt)) {
+        lines.push(`  ${stmt.length > 160 ? `${stmt.slice(0, 157)}...` : stmt}`);
+      }
+    }
+
+    if (lines.length === 0) continue;
+    const block = `File: ${file.path}\n${lines.join('\n')}`;
+    if (usedChars + block.length + 2 > maxChars) {
+      if (blocks.length === 0) {
+        blocks.push(block.slice(0, maxChars));
+      }
+      break;
+    }
+    blocks.push(block);
+    usedChars += block.length + 2;
+  }
+
+  return blocks.join('\n\n');
+}
+
 export function buildRequirementsPackItems(params: {
   readonly project: FactoryProject;
   readonly capabilitiesText: string;
@@ -1194,9 +2216,9 @@ export function buildArchitecturePackItems(params: {
         `TARGET PRESET: ${params.project.preset} (${fileRange}).`,
         'TARGET STACK: Next.js 16 App Router (React 19, TypeScript, Tailwind CSS). Place routes ONLY under src/app/ (src/app/layout.tsx, src/app/page.tsx, src/app/<route>/page.tsx, src/app/api/<resource>/route.ts). NEVER use legacy src/pages/*.',
         'Apply SOLID principles, especially Single-Responsibility Principle (SRP): decompose the app into focused, cohesive files so each file can be implemented cleanly within an 8,000-token context window (<= 5,600 active input tokens).',
-        'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last.',
+        'Order files[] topologically: leaf types/lib/utils first, focused components (src/components/**) and hooks/API routes next, layouts (src/app/layout.tsx) after components, and route pages (src/app/**/page.tsx) LAST (with every component each page imports listed in its dependencies). Do NOT plan *.test.* or *.spec.* files.',
         'DEPENDENCY RULES (STRICT ACYCLIC DAG): "dependencies" MUST list ONLY earlier files in files[] that THIS file directly imports. Leaf files (like src/lib/types.ts or src/lib/data.ts) MUST have "dependencies": []. Never list downstream consumers or self-references in "dependencies".',
-        'VERIFICATION COMMAND: Use ONLY scripts defined in package.json (dev, build, lint, typecheck, test) or direct browser WebContainer commands such as "npx tsc --noEmit && npx vitest run" or "npm run typecheck && npm run test". Do NOT reference undefined npm scripts or unbundled tools like eslint.',
+        'VERIFICATION COMMAND: Use ONLY scripts defined in package.json (typecheck, build, lint) or direct browser WebContainer commands such as "npx tsc --noEmit" or "npm run typecheck && npm run build". Do NOT include vitest/test commands or reference undefined npm scripts or unbundled tools like eslint.',
         'If you need full instructions for an indexed Next.js 16 skill before designing, you may emit: {"action":"load_skill","skillIds":["skill:..."]} (max 2 hops).',
         'OUTPUT CONTRACT: Return ONLY valid JSON:',
         '{ "files": [{ "path": string, "language": string, "purpose": string, "dependencies": string[], "exports"?: string[] }], "interfaces": string[], "verificationCommand": string, "decisions": string[] }',
@@ -1481,8 +2503,9 @@ export function buildCodingPackItems(params: {
       required: true,
       priority: 100,
       content: [
-        'ROLE: Software Engineer (Software Factory Phase 3 — SOLID + TDD Per-File Implementation).',
-        'Apply SOLID principles (Single-Responsibility Principle, explicit typed contracts) and implement clean Next.js 16 code that turns the QA-authored TDD spec green.',
+        'ROLE: Software Engineer (Software Factory Phase 3 — SOLID Per-File Implementation).',
+        'Apply SOLID principles (Single-Responsibility Principle, explicit typed contracts) and implement clean, type-safe Next.js 16 code that passes TypeScript and runtime verification.',
+        `STRICT SINGLE-FILE RULE: Output ONLY the ONE target file (${params.targetFile.path}) inside a single fenced code block, then STOP immediately. Do NOT output any other files from PLANNED FILES.`,
         rlmInstruction,
       ].join('\n'),
     },
@@ -1802,13 +2825,21 @@ export function buildKanbanTasksFromBlueprint(params: {
   }, 0);
 
   const fileToTaskId = new Map<string, string>();
-  const tasks: FactoryTaskRecord[] = [];
-
-  params.blueprint.files.forEach((file, idx) => {
+  const fileToDisplayKey = new Map<string, string>();
+  for (const file of params.blueprint.files) {
     const existing = existingByFile.get(file.path);
     const id = existing?.id ?? `task:${params.projectId}:${file.path}`;
     const displayKey = existing?.displayKey ?? `T-${String(++nextNum).padStart(2, '0')}`;
     fileToTaskId.set(file.path, id);
+    fileToDisplayKey.set(file.path, displayKey);
+  }
+
+  const tasks: FactoryTaskRecord[] = [];
+
+  params.blueprint.files.forEach((file, idx) => {
+    const existing = existingByFile.get(file.path);
+    const id = fileToTaskId.get(file.path)!;
+    const displayKey = fileToDisplayKey.get(file.path)!;
 
     const priority: FactoryTaskPriority =
       idx === 0 || file.path.includes('layout.tsx') || file.path.includes('page.tsx')
@@ -1851,7 +2882,7 @@ export function buildKanbanTasksFromBlueprint(params: {
     id: existingQa?.id ?? `task:${params.projectId}:qa-verify`,
     projectId: params.projectId,
     displayKey: existingQa?.displayKey ?? `T-${String(++nextNum).padStart(2, '0')}`,
-    title: existingQa?.title ?? 'Verify Next.js Build & Tests',
+    title: existingQa?.title ?? 'Verify Next.js Build & TypeScript',
     description: `Run "${params.blueprint.verificationCommand}" in Browser WebContainer and confirm zero errors.`,
     status: existingQa?.status ?? 'todo',
     priority: 'high',
@@ -2316,7 +3347,7 @@ export function buildDeveloperQaFixPackItems(params: {
         ? `EXISTING PROJECT FILES: ${params.existingFilePaths.slice(0, 30).join(', ')}`
         : '',
       params.dependencySignaturesText
-        ? `DEPENDENCY AST SIGNATURES:\n${params.dependencySignaturesText.slice(0, 1400)}`
+        ? `DEPENDENCY EXPORTS & SIGNATURES:\n${params.dependencySignaturesText.slice(0, 2400)}`
         : '',
       `TARGET FILE: ${params.targetFile.path} (${params.targetFile.language})`,
       errorLineFocusBlock,
@@ -2335,6 +3366,10 @@ export function buildDeveloperQaFixPackItems(params: {
   }
 
   const errorBlock = params.digest?.digest || params.fallbackStderr.slice(0, 1200);
+  const reactChildGuidance = buildReactChildObjectGuidance(
+    [params.qaComment, errorBlock].filter(Boolean).join('\n'),
+    { path: params.targetFile.path, content: params.targetFile.content },
+  );
   items.push({
     id: 'work:dev_fix_error',
     bucket: 'working',
@@ -2344,6 +3379,7 @@ export function buildDeveloperQaFixPackItems(params: {
       `REVIEW / FAILURE COMMENT:\n${params.qaComment}`,
       params.developerNote ? `USER FIX GUIDANCE:\n${params.developerNote}` : '',
       `ERROR DETAILS:\n${errorBlock}`,
+      reactChildGuidance ?? '',
       params.rlmSliceText ? `RLM DEPTH-1 INSPECTION RESULT:\n${params.rlmSliceText}` : '',
       params.nudgeMessage ? `GUARDRAIL NOTICE:\n${params.nudgeMessage}` : '',
     ]

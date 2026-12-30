@@ -474,7 +474,7 @@ export interface FactoryOrchestratorRunOptions {
   readonly autoApprovePlanGate?: boolean;
   /** Toggle guarded Depth-1 RLM inspection (true for FULL, false for V3 ablation arm). Defaults to true. */
   readonly rlmEnabled?: boolean;
-  /** Toggle QA-in-the-loop TDD spec generation & per-module Red-Green-Refactor retries. Defaults to true. */
+  /** Legacy toggle for QA-in-the-loop TDD spec generation (disabled by TDD_PHASE_ENABLED = false). */
   readonly tddEnabled?: boolean;
   /** Optional per-turn inference timeout in ms to detect WebGPU hangs. */
   readonly turnTimeoutMs?: number;
@@ -1011,6 +1011,8 @@ export interface FactoryVerificationResult {
   readonly status: FactoryVerificationStatus;
   readonly verified: boolean;
   readonly exitCode: number | null;
+  /** Raw exit code of the compiler/test command before runtime-preview check folding. */
+  readonly commandExitCode?: number | null;
   readonly stdout: string;
   readonly stderr: string;
   readonly durationMs: number;

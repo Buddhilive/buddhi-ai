@@ -255,5 +255,49 @@ export function increment(value: number, step: number = 1): number {
       expect(res.srcdoc).toContain('<\\/script');
       expect(res.srcdoc).toContain('<\\/style');
     });
+
+    it('supports async/wrapped React components and isolates root layout errors from page evaluation', () => {
+      const files: FactoryFileRecord[] = [
+        makeFile(
+          'src/app/layout.tsx',
+          `import type { Metadata } from "next";\nexport default async function RootLayout({ children }: { children: React.ReactNode }) { return <html><body>{children}</body></html>; }`,
+          'tsx',
+        ),
+        makeFile(
+          'src/app/page.tsx',
+          `import React from 'react';\nconst Home = React.memo(function Home() { return <main>Hello</main>; });\nexport default Home;`,
+          'tsx',
+        ),
+      ];
+
+      const res = buildFactoryLivePreview(files);
+      expect(res.mode).toBe('nextjs-app');
+      expect(res.srcdoc).toContain('function isReactComponentType');
+      expect(res.srcdoc).toContain('function resolveDefaultComponent');
+      expect(res.srcdoc).toContain('class LayoutErrorBoundary');
+      expect(res.srcdoc).toContain('function LayoutRunner');
+      expect(res.srcdoc).toContain('class PromiseChildFallbackBoundary');
+      expect(res.srcdoc).toContain('function PageLoader');
+      expect(res.srcdoc).toContain('moduleCache.delete(path)');
+
+      // Verify PROMISE_CHILD_ERROR_RE in emitted srcdoc is properly escaped (NOT a `[object Promise]` char class!)
+      const reMatch = /const PROMISE_CHILD_ERROR_RE = \/(.+?)\/([a-z]*);/.exec(res.srcdoc);
+      expect(reMatch).not.toBeNull();
+      const promiseErrRe = new RegExp(reMatch![1], reMatch![2]);
+      expect(promiseErrRe.test('Objects are not valid as a React child (found: [object Promise]).')).toBe(true);
+      expect(promiseErrRe.test("TypeError: Cannot read properties of undefined (reading 'menu')")).toBe(false);
+
+      // Every inline <script> block must parse cleanly
+      const scriptBlocks = Array.from(
+        res.srcdoc.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/gi),
+      );
+      expect(scriptBlocks.length).toBe(2);
+      for (const [, attrs, body] of scriptBlocks) {
+        const isModule = /type=["']module["']/i.test(attrs);
+        expect(() =>
+          isModule ? new Function(`return (async () => {\n${body}\n});`) : new Function(body),
+        ).not.toThrow();
+      }
+    });
   });
 });

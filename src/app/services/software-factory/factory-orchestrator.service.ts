@@ -26,14 +26,33 @@ import {
 import { getFixToolsForMode } from './factory-action-tools';
 import { createFactoryFixMachine, type FixActionOutcome, type FixVerifyResult } from './factory-fix-machine';
 import {
+  buildStructuredErrorSignature,
+  buildUnresolvedIdentifierGuidance,
+  dedupeDuplicateImports,
+  detectSingleFileStreamStop,
+  ensureDefaultExportComponent,
+  ensureUseClientIfNeeded,
   EvidenceLedger,
+  fixDuplicateTopLevelDeclarations,
+  fixReactChildObjectRender,
   FuzzyReplaceEngine,
+  isIdentifierCalledInSource,
+  isNextDefaultExportRoutePath,
+  isRuntimePreviewOnlyFailure,
   looksLikeToolEnvelope,
   normalizePatchText,
+  parseDeterministicAutoFixTargets,
+  prependMissingImports,
+  prependUseClientDirective,
   RepeatCallTracker,
+  resolveMissingImportCandidate,
+  resolveRuntimeErrorTargetFile,
+  sanitizeSourceFileContent,
   stripLineNumberPrefixes,
+  synthesizeMissingHelperStub,
 } from './factory-guardrails';
 import { FactoryHarnessService } from './factory-harness.service';
+import { buildNextJsStarterFiles } from './factory-nextjs-starter';
 import { FactoryPersistenceService } from './factory-persistence.service';
 import { FactoryTraceStoreService } from './factory-trace-store.service';
 import {
@@ -49,18 +68,22 @@ import {
   buildCodingTddRetryPackItems,
   buildDeveloperQaFixPackItems,
   buildDocumentationPackItems,
+  buildDependencyExportsDigest,
   buildKanbanTasksFromBlueprint,
   buildRequirementsPackItems,
   buildSyntaxRepairPackItems,
   buildTddSpecPackItems,
   deriveTestPathForSourceFile,
   describeBlueprintDagCycleEdges,
+  extractLocalImportPaths,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
   FACTORY_MAX_CONTEXT_WINDOW,
   FACTORY_MAX_DEV_SELF_FIX_RETRIES,
   FACTORY_MAX_QA_RETRIES,
   FACTORY_MAX_SKILL_LOAD_HOPS,
   FACTORY_MAX_TDD_DEV_RETRIES,
+  FACTORY_SINGLE_FILE_MAX_TOKENS,
+  hasUnresolvedInternalImports,
   extractVerifyChecksFromCapabilities,
   findInvalidTypeRuntimeAssertions,
   formatActiveTaskForPrompt,
@@ -77,6 +100,7 @@ import {
   parsePrdArtifact,
   parseQaActionResponse,
   repairCyclicBlueprintDag,
+  reorderPendingBlueprintAndTasks,
   unwrapJsonFileEnvelope,
   validateAndSortBlueprintDag,
 } from './factory-protocol';
@@ -138,8 +162,48 @@ export const FACTORY_EMBEDDING_ADAPTER = new InjectionToken<FactoryEmbeddingAdap
   'FACTORY_EMBEDDING_ADAPTER',
 );
 
+/**
+ * Master feature flag for QA-authored TDD test spec generation.
+ * Disabled for Next.js factory projects so small on-device models do not invent
+ * conflicting test contracts before implementation.
+ */
+export const TDD_PHASE_ENABLED = false;
+
 const MAX_FORMAT_REPAIR_RETRIES = 1;
 const MAX_CONSOLE_LOG_CHUNKS = 200;
+
+const NEXTJS_STARTER_PATHS = new Set(
+  buildNextJsStarterFiles('starter').map((f) =>
+    f.path.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase(),
+  ),
+);
+
+function isFactoryGeneratedTestSpecFile(
+  file: Pick<FactoryFileRecord, 'id' | 'path'>,
+): boolean {
+  const normalized = file.path.replaceAll('\\', '/').replace(/^\/+/, '');
+  if (!isTestFilePath(normalized)) return false;
+  if (NEXTJS_STARTER_PATHS.has(normalized.toLowerCase())) return false;
+  if (file.id.includes('-starter-')) return false;
+  return true;
+}
+
+function referencesPrunedTestSpecOrVitest(
+  text: string | undefined | null,
+  prunedPaths: readonly string[],
+): boolean {
+  if (!text) return false;
+  if (/\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs)\b/i.test(text) || /\bvitest\b/i.test(text)) {
+    return true;
+  }
+  for (const p of prunedPaths) {
+    const base = p.split('/').pop() ?? p;
+    if (text.includes(p) || (base.length > 0 && text.includes(base))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function makeId(prefix: string): string {
   return `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
@@ -382,9 +446,130 @@ export class FactoryOrchestratorService {
       return project;
     }
 
+    // Prune previously QA-generated TDD spec files on resume when TDD is disabled,
+    // and clear stale failure/fix state that referenced them so blocked tasks retry cleanly.
+    const pruneResult = await this.pruneTddSpecFilesAndStaleState(projectId, restoredState);
+    restoredState = pruneResult.state;
+
+    // One-time resume-time sweep over existing workspace code files to dedupe any persisted
+    // duplicate imports (e.g. duplicate `import type { Metadata } from "next"` in layout.tsx).
+    await this.sweepWorkspaceDuplicateImportsOnResume(projectId);
+
+    // Deterministically re-sort not-yet-done Blueprint files & Kanban tasks on resume
+    // (types/lib/utils -> components -> layouts -> pages -> others), deriving deps from
+    // existing `@/...` imports and adding implicit page -> component deps without touching done tasks.
+    let activeTasks = tasks;
+    let reorderedOnResume = false;
+    if (restoredState.blueprint && restoredState.blueprint.files.length > 0) {
+      const existingFiles = await this.persistence.listFiles(projectId);
+      const appFiles = existingFiles.filter((f) => !isBuddhiDocPath(f.path));
+      const currentStartIndex = Math.max(
+        0,
+        restoredState.activeTaskIndex ?? restoredState.nextFileIndex ?? 0,
+      );
+      const reorderResult = reorderPendingBlueprintAndTasks({
+        blueprint: restoredState.blueprint,
+        tasks: activeTasks,
+        existingFiles: appFiles,
+        currentStartIndex,
+      });
+
+      if (reorderResult.reordered || reorderResult.depsUpdated) {
+        reorderedOnResume = reorderResult.reordered;
+        activeTasks = reorderResult.tasks;
+
+        const prevVersion = artifacts
+          .filter((a) => a.kind === 'blueprint_dag')
+          .reduce((m, a) => Math.max(m, a.version), 0);
+        await this.persistence.upsertArtifact({
+          id: makeId('art'),
+          projectId,
+          kind: 'blueprint_dag',
+          version: prevVersion + 1,
+          content: reorderResult.blueprint as unknown as Record<string, unknown>,
+          createdAt: Date.now(),
+        });
+        if (activeTasks.length > 0 && typeof this.persistence.upsertTasks === 'function') {
+          await this.persistence.upsertTasks(activeTasks);
+        }
+        this.tasks.set(activeTasks);
+        this.blueprint.set(reorderResult.blueprint);
+
+        if (
+          reorderResult.deferredFilePaths.length > 0 &&
+          typeof this.persistence.deleteFile === 'function'
+        ) {
+          const existingPathSet = new Set(appFiles.map((f) => f.path));
+          for (const deferredPath of reorderResult.deferredFilePaths) {
+            const existingFile = appFiles.find((f) => f.path === deferredPath);
+            if (!existingFile) continue;
+            const hasBrokenImports =
+              existingFile.astStatus === 'syntax_error' ||
+              hasUnresolvedInternalImports(deferredPath, existingFile.content, existingPathSet);
+            if (hasBrokenImports) {
+              await this.persistence.deleteFile(projectId, deferredPath).catch(() => undefined);
+              this.emitEvent(
+                'guardrail_nudge',
+                projectId,
+                'coding',
+                'architect',
+                `Deferred ${deferredPath} until its component dependencies are generated (removed premature uncompiled file).`,
+                deferredPath,
+                { deferredOnResume: true },
+              );
+            }
+          }
+        }
+
+        const nextIndex = reorderResult.firstPendingFileIndex;
+        restoredState = {
+          ...restoredState,
+          blueprint: reorderResult.blueprint,
+          ...(reorderResult.reordered
+            ? {
+                activeTaskIndex: nextIndex,
+                nextFileIndex: nextIndex,
+                activeTaskId: reorderResult.firstPendingTaskId ?? restoredState.activeTaskId,
+              }
+            : {}),
+          ...(reorderResult.activeTaskChanged
+            ? {
+                devFixAttempts: 0,
+                qaAttempts: 0,
+                pendingDeveloperFix: false,
+                lastFailureSummary: undefined,
+                lastFailurePointers: undefined,
+                lastDeveloperNote: undefined,
+                lastQaDigest: undefined,
+                lastQaStderr: undefined,
+                pauseReason: undefined,
+                pausedStage: undefined,
+              }
+            : {}),
+        };
+
+        if (reorderResult.reordered) {
+          const nextFilePath = reorderResult.blueprint.files[nextIndex]?.path ?? null;
+          this.emitEvent(
+            'guardrail_nudge',
+            projectId,
+            'coding',
+            'architect',
+            `Re-sorted pending tasks by dependency tier (components before pages); resuming at ${nextFilePath ?? `index ${nextIndex}`}.`,
+            nextFilePath ?? undefined,
+            {
+              reorderedOnResume: true,
+              nextFileIndex: nextIndex,
+              deferredFilePaths: reorderResult.deferredFilePaths,
+            },
+          );
+        }
+      }
+    }
+
     // When resuming after a paused checkpoint (including post-reload), automatically reopen
     // any blocked tasks and reset retry budgets so the Developer can recover cleanly.
-    const blockedTasks = tasks.filter((t) => t.status === 'blocked');
+    const blockedTasks = activeTasks.filter((t) => t.status === 'blocked');
     if (blockedTasks.length > 0) {
       for (const task of blockedTasks) {
         await this.moveTaskStatus(
@@ -400,7 +585,7 @@ export class FactoryOrchestratorService {
         ...restoredState,
         devFixAttempts: 0,
         qaAttempts: 0,
-        pendingDeveloperFix: true,
+        pendingDeveloperFix: !pruneResult.clearedStaleState,
         activeTaskId: blockedTasks[0].id,
         pauseReason: undefined,
         pausedStage: undefined,
@@ -413,14 +598,35 @@ export class FactoryOrchestratorService {
       return this.executeLifecycle(project, resumePhase, nextState, options);
     }
 
+    const hasPendingBlueprintFiles = Boolean(
+      restoredState.blueprint &&
+        (restoredState.activeTaskIndex ?? restoredState.nextFileIndex ?? 0) <
+          restoredState.blueprint.files.length,
+    );
+
+    if (pruneResult.clearedStaleState || reorderedOnResume) {
+      const cleanPhase: FactoryPhase =
+        reorderedOnResume && hasPendingBlueprintFiles
+          ? 'coding'
+          : checkpoint?.phase && checkpoint.phase !== 'idle' && checkpoint.phase !== 'tdd_specs'
+            ? checkpoint.phase
+            : 'coding';
+      const nextFilePath =
+        restoredState.blueprint?.files[restoredState.activeTaskIndex ?? restoredState.nextFileIndex ?? 0]
+          ?.path ?? this.currentFilePath();
+      await this.saveCheckpoint(projectId, cleanPhase, nextFilePath, restoredState);
+    }
+
     this.syncUiFromProject(project, restoredState);
 
     const startPhase: FactoryPhase =
-      checkpoint?.phase && checkpoint.phase !== 'idle'
-        ? checkpoint.phase
-        : project.currentPhase !== 'idle'
-          ? project.currentPhase
-          : 'requirements';
+      reorderedOnResume && hasPendingBlueprintFiles
+        ? 'coding'
+        : checkpoint?.phase && checkpoint.phase !== 'idle'
+          ? checkpoint.phase
+          : project.currentPhase !== 'idle'
+            ? project.currentPhase
+            : 'requirements';
 
     return this.executeLifecycle(project, startPhase, restoredState, options);
   }
@@ -460,7 +666,9 @@ export class FactoryOrchestratorService {
       0,
     );
 
-    const state = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    const hydratedState = this.hydrateStateFromCheckpoint(checkpoint, artifacts);
+    const pruneResult = await this.pruneTddSpecFilesAndStaleState(projectId, hydratedState);
+    const state = pruneResult.state;
     let nextFileIndex = state.nextFileIndex;
     if (state.blueprint && target.linkedFilePaths.length > 0) {
       const idx = state.blueprint.files.findIndex((f) =>
@@ -474,10 +682,11 @@ export class FactoryOrchestratorService {
     const nextState: FactoryOrchestratorCheckpointState = {
       ...state,
       nextFileIndex,
+      activeTaskIndex: nextFileIndex,
       activeTaskId: target.id,
       devFixAttempts: 0,
       qaAttempts: 0,
-      pendingDeveloperFix: true,
+      pendingDeveloperFix: !pruneResult.clearedStaleState,
       pauseReason: undefined,
       pausedStage: undefined,
     };
@@ -525,7 +734,11 @@ export class FactoryOrchestratorService {
     }
 
     const approvedDag = validation.dag;
-    if (editedBlueprint) {
+    const blueprintChanged =
+      Boolean(editedBlueprint) ||
+      approvedDag.files.length !== candidateDag.files.length ||
+      approvedDag.files.some((f, idx) => f.path !== candidateDag.files[idx]?.path);
+    if (blueprintChanged) {
       const prevVersion =
         artifacts.filter((a) => a.kind === 'blueprint_dag').reduce((m, a) => Math.max(m, a.version), 0);
       await this.persistence.upsertArtifact({
@@ -642,7 +855,7 @@ export class FactoryOrchestratorService {
           pendingFilePaths.add(fp);
         }
       }
-      const targetUnits: FactoryBlueprintFileNode[] = [...pendingFilePaths].map(
+      const rawTargetUnits: FactoryBlueprintFileNode[] = [...pendingFilePaths].map(
         (fp) =>
           mergedBlueprint.files.find((f) => f.path === fp) ?? {
             path: fp,
@@ -653,6 +866,17 @@ export class FactoryOrchestratorService {
             dependencies: [],
           },
       );
+      const sortedTargetCheck =
+        rawTargetUnits.length > 1
+          ? validateAndSortBlueprintDag({
+              ...mergedBlueprint,
+              files: rawTargetUnits,
+            })
+          : null;
+      const targetUnits: FactoryBlueprintFileNode[] =
+        sortedTargetCheck?.ok && sortedTargetCheck.dag
+          ? [...sortedTargetCheck.dag.files]
+          : rawTargetUnits;
 
       const initialTaskState: FactoryOrchestratorCheckpointState = {
         ...baseState,
@@ -674,7 +898,7 @@ export class FactoryOrchestratorService {
         signal: controller.signal,
         enablePrefixCache: false,
         rlmEnabled: false,
-        tddEnabled: _options?.tddEnabled ?? true,
+        tddEnabled: TDD_PHASE_ENABLED && (_options?.tddEnabled ?? false),
       });
 
       if (outcome.paused) {
@@ -967,6 +1191,7 @@ export class FactoryOrchestratorService {
         await this.saveCheckpoint(project.id, 'plan_gate', null, state);
         await this.llm.flushConversation(controller.signal);
 
+        const effectiveTddEnabled = TDD_PHASE_ENABLED && (options?.tddEnabled ?? false);
         if (options?.autoApprovePlanGate) {
           const nextPhase: FactoryPhase = 'coding';
           this.emitEvent(
@@ -974,9 +1199,9 @@ export class FactoryOrchestratorService {
             project.id,
             'plan_gate',
             'product_manager',
-            options?.tddEnabled === false
-              ? `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting task-by-task build.`
-              : `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting task-by-task TDD build.`,
+            effectiveTddEnabled
+              ? `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting task-by-task TDD build.`
+              : `Architect & PM decomposed ${blueprintDag.files.length} SOLID/SRP tasks. Starting task-by-task build.`,
           );
           currentPhase = nextPhase;
           await this.saveCheckpoint(project.id, nextPhase, null, state);
@@ -1013,7 +1238,7 @@ export class FactoryOrchestratorService {
           signal: controller.signal,
           enablePrefixCache: options?.enablePrefixCache === true,
           rlmEnabled: options?.rlmEnabled ?? true,
-          tddEnabled: options?.tddEnabled ?? true,
+          tddEnabled: TDD_PHASE_ENABLED && (options?.tddEnabled ?? false),
         });
         state = taskOutcome.state;
         if (taskOutcome.paused) {
@@ -1437,16 +1662,24 @@ export class FactoryOrchestratorService {
     readonly pausedStage?: FactoryPauseStage;
     readonly pauseReason?: string;
   }> {
-    const { project, blueprint, targetFiles, signal, enablePrefixCache, rlmEnabled, tddEnabled } =
-      params;
+    const { project, blueprint, targetFiles, signal, enablePrefixCache, rlmEnabled } = params;
+    const tddEnabled = TDD_PHASE_ENABLED && params.tddEnabled;
     let state: FactoryOrchestratorCheckpointState = { ...params.state };
     const startIndex = Math.max(0, state.activeTaskIndex ?? state.nextFileIndex ?? 0);
     const prefixCacheKey = enablePrefixCache ? `factory:${project.id}:coding` : undefined;
     const pendingLessons: string[] = [];
 
-    // Prune any stale malformed QA test files persisted from earlier runs/checkpoints
-    // so they cannot poison Dev Self-Check or full QA verification on resume.
-    if (typeof this.persistence.deleteFile === 'function') {
+    if (!tddEnabled) {
+      // When TDD phase is disabled, prune any previously QA-generated spec files
+      // and clear stale test-failure state before task-by-task execution.
+      const pruneResult = await this.pruneTddSpecFilesAndStaleState(project.id, state);
+      state = pruneResult.state;
+      if (pruneResult.clearedStaleState) {
+        await this.saveCheckpoint(project.id, 'coding', this.currentFilePath(), state);
+      }
+    } else if (typeof this.persistence.deleteFile === 'function') {
+      // Prune any stale malformed QA test files persisted from earlier runs/checkpoints
+      // so they cannot poison Dev Self-Check or full QA verification on resume.
       const existingAtEntry = await this.persistence.listFiles(project.id);
       for (const f of existingAtEntry) {
         if (
@@ -1575,12 +1808,33 @@ export class FactoryOrchestratorService {
         }
       }
 
-      // Skip test files as standalone implementation targets if already authored in TDD
+      // Skip test files as standalone implementation targets when TDD is disabled or already authored in TDD
       const preFiles = await this.persistence.listFiles(project.id);
-      const derivedTestPath = deriveTestPathForSourceFile(targetFile.path);
+      const derivedTestPath = tddEnabled ? deriveTestPathForSourceFile(targetFile.path) : null;
       const explicitTestInFiles = preFiles.find(
         (f) => isTestFilePath(f.path) && f.path === targetFile.path,
       );
+      if (!tddEnabled && isTestFilePath(targetFile.path)) {
+        if (linkedTask) {
+          await this.moveTaskStatus(
+            project.id,
+            linkedTask.id,
+            'done',
+            'engineer',
+            `Skipped legacy TDD spec task ${targetFile.path} (TDD phase disabled)`,
+          );
+        }
+        state = {
+          ...state,
+          activeTaskIndex: i + 1,
+          nextFileIndex: i + 1,
+          devFixAttempts: 0,
+          qaAttempts: 0,
+          pendingDeveloperFix: false,
+        };
+        await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+        continue;
+      }
       if (!skipInitialCode && tddEnabled && isTestFilePath(targetFile.path) && explicitTestInFiles?.content.trim()) {
         if (linkedTask) {
           await this.moveTaskStatus(
@@ -1644,7 +1898,9 @@ export class FactoryOrchestratorService {
 
         const [capText, episodicNotes, depSignaturesText] = await Promise.all([
           this.hydrateCapabilityText({
-            query: `implement solid tdd ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
+            query: tddEnabled
+              ? `implement solid tdd ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`
+              : `implement solid ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
             phase: 'coding',
             role: 'engineer',
             language: targetFile.language,
@@ -1685,6 +1941,8 @@ export class FactoryOrchestratorService {
           items: firstItems,
           rlmDepth: 0,
           prefixCacheKey,
+          singleFileTargetPath: targetFile.path,
+          maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
           signal,
         });
 
@@ -1692,7 +1950,7 @@ export class FactoryOrchestratorService {
         let skillLoadHops = 0;
         const loadedSkillIds = new Set<string>();
         const accumulatedLoaded: FactoryCapabilityHydratedNode[] = [];
-        let parsedCoding = parseCodingResponse(firstRaw, allowRlm, true);
+        let parsedCoding = parseCodingResponse(firstRaw, allowRlm, true, targetFile.path);
 
         while (
           parsedCoding.ok &&
@@ -1748,12 +2006,15 @@ export class FactoryOrchestratorService {
             items: hopItems,
             rlmDepth,
             prefixCacheKey,
+            singleFileTargetPath: targetFile.path,
+            maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
             signal,
           });
           parsedCoding = parseCodingResponse(
             hopRaw,
             allowRlm,
             skillLoadHops < FACTORY_MAX_SKILL_LOAD_HOPS,
+            targetFile.path,
           );
         }
 
@@ -1806,9 +2067,11 @@ export class FactoryOrchestratorService {
             items: secondItems,
             rlmDepth: 1,
             prefixCacheKey,
+            singleFileTargetPath: targetFile.path,
+            maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
             signal,
           });
-          parsedCoding = parseCodingResponse(secondRaw, false, false);
+          parsedCoding = parseCodingResponse(secondRaw, false, false, targetFile.path);
         } else if (parsedCoding.ok && parsedCoding.value.kind === 'inspect_ast') {
           const rlmResult = await this.harness.executeRlmQuery({
             current_depth: 0,
@@ -1854,9 +2117,11 @@ export class FactoryOrchestratorService {
             items: secondItems,
             rlmDepth,
             prefixCacheKey,
+            singleFileTargetPath: targetFile.path,
+            maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
             signal,
           });
-          parsedCoding = parseCodingResponse(secondRaw, false, false);
+          parsedCoding = parseCodingResponse(secondRaw, false, false, targetFile.path);
         }
 
         if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
@@ -1897,9 +2162,11 @@ export class FactoryOrchestratorService {
             items: repairItems,
             rlmDepth,
             prefixCacheKey,
+            singleFileTargetPath: targetFile.path,
+            maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
             signal,
           });
-          parsedCoding = parseCodingResponse(repairedRaw, false);
+          parsedCoding = parseCodingResponse(repairedRaw, false, false, targetFile.path);
         }
 
         if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
@@ -1908,7 +2175,10 @@ export class FactoryOrchestratorService {
           );
         }
 
-        let codeContent = parsedCoding.value.content;
+        let codeContent = ensureUseClientIfNeeded(
+          targetFile.path,
+          parsedCoding.value.content,
+        ).content;
         let fileRecord = await this.saveFactoryFile(
           project.id,
           targetFile.path,
@@ -1935,11 +2205,16 @@ export class FactoryOrchestratorService {
             }),
             rlmDepth,
             prefixCacheKey,
+            singleFileTargetPath: targetFile.path,
+            maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
             signal,
           });
-          const repairedParsed = parseCodingResponse(repairRaw, false);
+          const repairedParsed = parseCodingResponse(repairRaw, false, false, targetFile.path);
           if (repairedParsed.ok && repairedParsed.value.kind === 'code') {
-            codeContent = repairedParsed.value.content;
+            codeContent = ensureUseClientIfNeeded(
+              targetFile.path,
+              repairedParsed.value.content,
+            ).content;
             fileRecord = await this.saveFactoryFile(
               project.id,
               targetFile.path,
@@ -2022,6 +2297,75 @@ export class FactoryOrchestratorService {
       }).catch(() => undefined);
 
       if (!selfCheck.passed) {
+        if (isRuntimePreviewOnlyFailure(selfCheck.lastResult)) {
+          const runtimeMsgs = [
+            ...(selfCheck.lastResult?.runtimeCheck?.errors ?? []),
+            ...(selfCheck.lastResult?.runtimeCheck?.consoleErrors ?? []),
+          ];
+          const shortRuntime = (runtimeMsgs[0] ?? 'Runtime preview error').slice(0, 160);
+          const warningNote = `Done with runtime warning (TS passed, 0 errors): ${shortRuntime}`;
+          const report = await this.persistQaReport(
+            project.id,
+            {
+              tier: selfCheck.lastResult?.tier ?? 'webcontainer',
+              status: selfCheck.lastResult?.status ?? 'failed',
+              verified: false,
+              exitCode: selfCheck.lastResult?.exitCode ?? 1,
+              attempts: selfCheck.attempts,
+              stdout: selfCheck.lastResult?.stdout ?? '',
+              stderr: selfCheck.lastResult?.stderr ?? warningNote,
+              digest: selfCheck.lastResult?.digest,
+              runtimeCheck: selfCheck.lastResult?.runtimeCheck,
+              updatedAt: Date.now(),
+            },
+            project.title,
+            state.requirementFolder,
+          );
+          this.qaReport.set(report);
+          if (linkedTask) {
+            await this.moveTaskStatus(
+              project.id,
+              linkedTask.id,
+              'done',
+              'engineer',
+              warningNote.slice(0, 240),
+              selfCheck.attempts,
+            );
+          }
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'coding',
+            'engineer',
+            `GUARDRAIL done-with-warning: ${linkedTask ? `[${linkedTask.displayKey}] ` : ''}${targetFile.path} passed TS (0 errors); continuing past runtime preview error (${shortRuntime})`,
+            targetFile.path,
+            {
+              guardrail: 'done_with_warning',
+              taskKey: linkedTask?.displayKey,
+              runtimeErrors: runtimeMsgs.slice(0, 5),
+            },
+          );
+          state = {
+            ...state,
+            activeTaskIndex: i + 1,
+            activeTaskId: undefined,
+            nextFileIndex: i + 1,
+            devFixAttempts: 0,
+            qaAttempts: 0,
+            pendingDeveloperFix: false,
+            pausedStage: undefined,
+            lastFailureSummary: undefined,
+            lastFailurePointers: undefined,
+            lastDeveloperNote: undefined,
+            lastQaDigest: undefined,
+            lastQaStderr: undefined,
+            qaReport: report,
+            pauseReason: undefined,
+          };
+          await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+          continue;
+        }
+
         const pausedReason = selfCheck.pauseReason ?? `Dev self-check failed for ${targetFile.path}.`;
         const report = await this.persistQaReport(
           project.id,
@@ -2215,6 +2559,76 @@ export class FactoryOrchestratorService {
 
         // QA failed — check retry cap
         if (qaAttempt >= FACTORY_MAX_QA_RETRIES) {
+          if (isRuntimePreviewOnlyFailure(verifyRes)) {
+            const runtimeMsgs = [
+              ...(verifyRes.runtimeCheck?.errors ?? []),
+              ...(verifyRes.runtimeCheck?.consoleErrors ?? []),
+            ];
+            const shortRuntime = (runtimeMsgs[0] ?? 'Runtime preview error').slice(0, 160);
+            const warningNote = `Done with runtime warning (TS passed, 0 errors): ${shortRuntime}`;
+            const report = await this.persistQaReport(
+              project.id,
+              {
+                tier: verifyRes.tier,
+                status: verifyRes.status,
+                verified: false,
+                exitCode: verifyRes.exitCode,
+                attempts: qaAttempt,
+                stdout: verifyRes.stdout,
+                stderr: verifyRes.stderr,
+                digest: verifyRes.digest,
+                runtimeCheck: verifyRes.runtimeCheck,
+                updatedAt: Date.now(),
+              },
+              project.title,
+              state.requirementFolder,
+            );
+            this.qaReport.set(report);
+            if (linkedTask) {
+              await this.moveTaskStatus(
+                project.id,
+                linkedTask.id,
+                'done',
+                'qa_engineer',
+                warningNote.slice(0, 240),
+                qaAttempt,
+              );
+            }
+            this.emitEvent(
+              'guardrail_nudge',
+              project.id,
+              'verification',
+              'qa_engineer',
+              `GUARDRAIL done-with-warning: ${linkedTask ? `[${linkedTask.displayKey}] ` : ''}${targetFile.path} passed TS (0 errors); continuing past runtime preview error (${shortRuntime})`,
+              targetFile.path,
+              {
+                guardrail: 'done_with_warning',
+                taskKey: linkedTask?.displayKey,
+                runtimeErrors: runtimeMsgs.slice(0, 5),
+              },
+            );
+            state = {
+              ...state,
+              activeTaskIndex: i + 1,
+              activeTaskId: undefined,
+              nextFileIndex: i + 1,
+              devFixAttempts: 0,
+              qaAttempts: 0,
+              pendingDeveloperFix: false,
+              pausedStage: undefined,
+              lastFailureSummary: undefined,
+              lastFailurePointers: undefined,
+              lastDeveloperNote: undefined,
+              lastQaDigest: undefined,
+              lastQaStderr: undefined,
+              qaReport: report,
+              pauseReason: undefined,
+            };
+            await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+            qaPassed = true;
+            break;
+          }
+
           const haltedReason = linkedTask
             ? `[${linkedTask.displayKey}] QA failed after ${FACTORY_MAX_QA_RETRIES} QA → Developer fix cycles.`
             : `QA failed after ${FACTORY_MAX_QA_RETRIES} QA → Developer fix cycles.`;
@@ -2345,6 +2759,57 @@ export class FactoryOrchestratorService {
           pendingLessons.push(...postFixSelfCheck.lessons);
         }
         if (!postFixSelfCheck.passed) {
+          if (isRuntimePreviewOnlyFailure(postFixSelfCheck.lastResult)) {
+            const runtimeMsgs = [
+              ...(postFixSelfCheck.lastResult?.runtimeCheck?.errors ?? []),
+              ...(postFixSelfCheck.lastResult?.runtimeCheck?.consoleErrors ?? []),
+            ];
+            const shortRuntime = (runtimeMsgs[0] ?? 'Runtime preview error').slice(0, 160);
+            const warningNote = `Done with runtime warning (TS passed, 0 errors): ${shortRuntime}`;
+            if (linkedTask) {
+              await this.moveTaskStatus(
+                project.id,
+                linkedTask.id,
+                'done',
+                'engineer',
+                warningNote.slice(0, 240),
+                postFixSelfCheck.attempts,
+              );
+            }
+            this.emitEvent(
+              'guardrail_nudge',
+              project.id,
+              'coding',
+              'engineer',
+              `GUARDRAIL done-with-warning: ${linkedTask ? `[${linkedTask.displayKey}] ` : ''}${targetFile.path} passed TS (0 errors); continuing past runtime preview error (${shortRuntime})`,
+              targetFile.path,
+              {
+                guardrail: 'done_with_warning',
+                taskKey: linkedTask?.displayKey,
+                runtimeErrors: runtimeMsgs.slice(0, 5),
+              },
+            );
+            state = {
+              ...state,
+              activeTaskIndex: i + 1,
+              activeTaskId: undefined,
+              nextFileIndex: i + 1,
+              devFixAttempts: 0,
+              qaAttempts: 0,
+              pendingDeveloperFix: false,
+              pausedStage: undefined,
+              lastFailureSummary: undefined,
+              lastFailurePointers: undefined,
+              lastDeveloperNote: undefined,
+              lastQaDigest: undefined,
+              lastQaStderr: undefined,
+              pauseReason: undefined,
+            };
+            await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+            qaPassed = true;
+            break;
+          }
+
           const haltedReason =
             postFixSelfCheck.pauseReason ?? `Dev self-check failed after QA fix for ${targetFile.path}.`;
           if (linkedTask) {
@@ -2429,6 +2894,80 @@ export class FactoryOrchestratorService {
     return { state, paused: false };
   }
 
+  private async pruneTddSpecFilesAndStaleState(
+    projectId: string,
+    state: FactoryOrchestratorCheckpointState,
+  ): Promise<{
+    readonly state: FactoryOrchestratorCheckpointState;
+    readonly prunedPaths: readonly string[];
+    readonly clearedStaleState: boolean;
+  }> {
+    if (TDD_PHASE_ENABLED) {
+      return { state, prunedPaths: [], clearedStaleState: false };
+    }
+
+    const prunedPaths: string[] = [];
+    if (typeof this.persistence.deleteFile === 'function') {
+      const existingFiles = await this.persistence.listFiles(projectId);
+      for (const file of existingFiles) {
+        if (isFactoryGeneratedTestSpecFile(file)) {
+          await this.persistence.deleteFile(projectId, file.path).catch(() => undefined);
+          prunedPaths.push(file.path);
+          this.emitEvent(
+            'guardrail_nudge',
+            projectId,
+            'coding',
+            'engineer',
+            `Pruned QA-generated TDD spec ${file.path} (TDD phase disabled).`,
+            file.path,
+            { prunedOnResume: true, tddPhaseDisabled: true },
+          );
+        }
+      }
+    }
+
+    const hasTestPointer = (state.lastFailurePointers ?? []).some(
+      (p) =>
+        isTestFilePath(p) ||
+        prunedPaths.some((pp) => {
+          const base = pp.split('/').pop() ?? pp;
+          return p.includes(pp) || (base.length > 0 && p.includes(base));
+        }),
+    );
+    const staleTestFailure =
+      prunedPaths.length > 0 ||
+      hasTestPointer ||
+      referencesPrunedTestSpecOrVitest(state.lastFailureSummary, prunedPaths) ||
+      referencesPrunedTestSpecOrVitest(state.lastQaStderr, prunedPaths) ||
+      referencesPrunedTestSpecOrVitest(state.lastQaDigest?.digest, prunedPaths) ||
+      referencesPrunedTestSpecOrVitest(state.lastDeveloperNote, prunedPaths) ||
+      referencesPrunedTestSpecOrVitest(state.pauseReason, prunedPaths);
+
+    if (!staleTestFailure) {
+      return { state, prunedPaths, clearedStaleState: false };
+    }
+
+    const cleanedNote = referencesPrunedTestSpecOrVitest(state.lastDeveloperNote, prunedPaths)
+      ? undefined
+      : state.lastDeveloperNote;
+
+    const cleanedState: FactoryOrchestratorCheckpointState = {
+      ...state,
+      tddSpecsGenerated: false,
+      pendingDeveloperFix: false,
+      devFixAttempts: 0,
+      qaAttempts: 0,
+      lastFailureSummary: undefined,
+      lastFailurePointers: undefined,
+      lastQaDigest: undefined,
+      lastQaStderr: undefined,
+      lastDeveloperNote: cleanedNote,
+      pauseReason: undefined,
+      pausedStage: undefined,
+    };
+    return { state: cleanedState, prunedPaths, clearedStaleState: true };
+  }
+
   private async authorPerTaskTddSpec(params: {
     readonly project: FactoryProject;
     readonly prd?: FactoryPrdArtifact;
@@ -2438,6 +2977,9 @@ export class FactoryOrchestratorService {
     readonly linkedTask: FactoryTaskRecord | null;
     readonly signal: AbortSignal;
   }): Promise<FactoryFileRecord | undefined> {
+    if (!TDD_PHASE_ENABLED) {
+      return undefined;
+    }
     const { project, prd, blueprint, sourceNode, testPath, signal } = params;
     this.setPhaseAndRole('tdd_specs', 'qa_engineer', project.id);
     this.currentFilePath.set(testPath);
@@ -2596,8 +3138,15 @@ export class FactoryOrchestratorService {
   }> {
     const { project, blueprint, targetFile, linkedTask, taskTestPaths, developerNote, rlmEnabled, signal } =
       params;
+    const extraVerifyPaths = new Set<string>();
+    const llmFixAttemptsByFile = new Map<string, number>();
+    const prePatchContentByFile = new Map<string, string>();
+    const normPath = (p: string) => p.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
 
-    const verifyOnce = async (attempt: number): Promise<{
+    const verifyOnce = async (
+      attempt: number,
+      activeTargetPath?: string,
+    ): Promise<{
       readonly raw: FactoryVerificationResult;
       readonly machine: FixVerifyResult;
       readonly appFiles: FactoryFileRecord[];
@@ -2606,30 +3155,55 @@ export class FactoryOrchestratorService {
         throw new DOMException('Aborted during Developer self-check.', 'AbortError');
       }
       this.setPhaseAndRole('coding', 'engineer', project.id);
-      const allFiles = await this.persistence.listFiles(project.id);
-      const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
 
-      const verifyRes =
+      const effectiveDependencyPaths = [
+        ...new Set([...(targetFile.dependencies ?? []), ...extraVerifyPaths]),
+      ];
+
+      const runSmokeCheck = async (filesToVerify: FactoryFileRecord[]) =>
         typeof this.computeRouter.verifyDeveloperSmokeCheck === 'function'
           ? await this.computeRouter.verifyDeveloperSmokeCheck({
               projectId: project.id,
-              files: appFiles,
+              files: filesToVerify,
               command: blueprint.verificationCommand,
               taskTestPaths,
               targetFilePath: targetFile.path,
-              dependencyPaths: targetFile.dependencies,
+              dependencyPaths: effectiveDependencyPaths,
               computeMode: project.computeMode,
               signal,
               onChunk: (chunk) => this.appendConsoleChunk(chunk),
             })
           : await this.computeRouter.verifyProject({
               projectId: project.id,
-              files: appFiles,
+              files: filesToVerify,
               command: blueprint.verificationCommand,
               computeMode: project.computeMode,
               signal,
               onChunk: (chunk) => this.appendConsoleChunk(chunk),
             });
+
+      let allFiles = await this.persistence.listFiles(project.id);
+      let appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+      let verifyRes = await runSmokeCheck(appFiles);
+
+      // Deterministic auto-fix pass (NEXT_RSC_01/04, TS2300 duplicate decls, missing default export,
+      // TS2304/TS2552/ReferenceError missing imports, auto-stub, React #31) without spending an LLM turn.
+      for (let autoFixPass = 0; autoFixPass < 2; autoFixPass++) {
+        if (verifyRes.verified || verifyRes.status === 'ast_only') break;
+        const autoFix = await this.tryDeterministicSelfCheckAutoFix({
+          projectId: project.id,
+          verifyRes,
+          appFiles,
+          fallbackTargetPath: activeTargetPath ?? targetFile.path,
+          blueprint,
+          llmFixAttemptsByFile,
+          prePatchContentByFile,
+        });
+        if (!autoFix.fixed) break;
+        allFiles = await this.persistence.listFiles(project.id);
+        appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+        verifyRes = await runSmokeCheck(appFiles);
+      }
 
       const passed = verifyRes.verified || verifyRes.status === 'ast_only';
       if (passed) {
@@ -2653,15 +3227,51 @@ export class FactoryOrchestratorService {
         Boolean(targetRecord && !targetRecord.path.endsWith('.json') && looksLikeToolEnvelope(targetRecord.content)) ||
         (verifyRes.digest?.digest ?? '').includes('FACTORY_JSON_ENVELOPE');
 
-      const summary = [
+      const fullErrorText = [
         verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
           ? `Runtime/Console errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
           : '',
         verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
       ]
         .filter((s) => s.trim().length > 0)
-        .join('\n')
-        .slice(0, 500);
+        .join('\n');
+
+      const structuredSig = !passed
+        ? buildStructuredErrorSignature({
+            errorText: fullErrorText,
+            targetFilePath: targetFile.path,
+            preferredTargetPath: activeTargetPath ?? targetFile.path,
+            workspaceFiles: appFiles,
+          })
+        : null;
+
+      const summary = (structuredSig?.prioritizedErrorText || fullErrorText).slice(0, 500);
+
+      const structuredTargetPath =
+        structuredSig && appFiles.some((f) => normPath(f.path) === normPath(structuredSig.attributedFilePath))
+          ? appFiles.find((f) => normPath(f.path) === normPath(structuredSig.attributedFilePath))?.path
+          : undefined;
+      const runtimeErrTarget = !passed
+        ? resolveRuntimeErrorTargetFile(fullErrorText, appFiles)
+        : null;
+      const pointerTargetPath = !passed
+        ? extractFilePointerCandidate(verifyRes.digest?.file_pointers ?? [], appFiles)?.path
+        : undefined;
+      const syntaxTargetPath =
+        !passed &&
+        verifyRes.syntaxErrorFiles.length > 0 &&
+        appFiles.some((f) => f.path === verifyRes.syntaxErrorFiles[0])
+          ? verifyRes.syntaxErrorFiles[0]
+          : undefined;
+      const resolvedTargetPath =
+        structuredTargetPath ??
+        runtimeErrTarget?.filePath ??
+        pointerTargetPath ??
+        syntaxTargetPath ??
+        targetFile.path;
+      if (resolvedTargetPath !== targetFile.path) {
+        extraVerifyPaths.add(resolvedTargetPath);
+      }
 
       return {
         raw: verifyRes,
@@ -2669,10 +3279,11 @@ export class FactoryOrchestratorService {
         machine: {
           passed,
           corrupt: isCorrupt,
-          errorSignature: summary.slice(0, 200),
+          errorSignature: structuredSig?.signature ?? summary.slice(0, 200),
           errorSummary: summary,
           astValidCount: appFiles.filter((f) => f.astStatus === 'valid').length,
           status: verifyRes.status,
+          resolvedTargetPath,
         },
       };
     };
@@ -2681,8 +3292,8 @@ export class FactoryOrchestratorService {
       let latestRaw: FactoryVerificationResult | undefined;
       let latestAppFiles: FactoryFileRecord[] = [];
       const machine = createFactoryFixMachine({
-        verify: async ({ attempt }) => {
-          const res = await verifyOnce(attempt);
+        verify: async ({ targetPath, attempt }) => {
+          const res = await verifyOnce(attempt, targetPath);
           latestRaw = res.raw;
           latestAppFiles = res.appFiles;
           return res.machine;
@@ -2716,6 +3327,30 @@ export class FactoryOrchestratorService {
         fixStep: async ({ targetPath, mode, attempt, maxAttempts, errorSummary, nudgeMessage }) => {
           const allFiles = await this.persistence.listFiles(project.id);
           const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
+          const combinedErrText = [
+            errorSummary,
+            latestRaw?.runtimeCheck && !latestRaw.runtimeCheck.ok
+              ? [...latestRaw.runtimeCheck.errors, ...latestRaw.runtimeCheck.consoleErrors].join('\n')
+              : '',
+            latestRaw?.digest?.digest ?? '',
+            latestRaw?.stderr ?? '',
+            latestRaw?.error ?? '',
+          ]
+            .filter((s) => s.trim().length > 0)
+            .join('\n');
+          const structuredFixSig = buildStructuredErrorSignature({
+            errorText: combinedErrText,
+            targetFilePath: targetFile.path,
+            preferredTargetPath: targetPath,
+            workspaceFiles: appFiles,
+          });
+          const structuredFile =
+            appFiles.find((f) => normPath(f.path) === normPath(structuredFixSig.attributedFilePath)) ??
+            null;
+          const runtimeErrTarget = resolveRuntimeErrorTargetFile(combinedErrText, appFiles);
+          const runtimeFile = runtimeErrTarget
+            ? (appFiles.find((f) => f.path === runtimeErrTarget.filePath) ?? null)
+            : null;
           const pointerTarget = latestRaw
             ? extractFilePointerCandidate(latestRaw.digest?.file_pointers ?? [], appFiles)
             : null;
@@ -2724,6 +3359,8 @@ export class FactoryOrchestratorService {
               ? (appFiles.find((f) => f.path === latestRaw!.syntaxErrorFiles[0]) ?? null)
               : null;
           const fixTarget =
+            structuredFile ??
+            runtimeFile ??
             pointerTarget ??
             syntaxTarget ??
             appFiles.find((f) => f.path === targetPath) ??
@@ -2732,6 +3369,17 @@ export class FactoryOrchestratorService {
           if (!fixTarget) {
             return { kind: 'abort', message: `Target file ${targetPath} not found.` } satisfies FixActionOutcome;
           }
+          if (fixTarget.path !== targetFile.path) {
+            extraVerifyPaths.add(fixTarget.path);
+          }
+          const normFixPath = normPath(fixTarget.path);
+          prePatchContentByFile.set(normFixPath, fixTarget.content);
+          llmFixAttemptsByFile.set(normFixPath, (llmFixAttemptsByFile.get(normFixPath) ?? 0) + 1);
+          const unresolvedGuidance = buildUnresolvedIdentifierGuidance({
+            errorText: combinedErrText,
+            targetFilePath: fixTarget.path,
+            workspaceFiles: appFiles,
+          });
           const pairedTestFile =
             taskTestPaths.length > 0
               ? (appFiles.find((f) => taskTestPaths.includes(f.path)) ?? null)
@@ -2745,6 +3393,9 @@ export class FactoryOrchestratorService {
             selfCheckComment.slice(0, 200),
             fixTarget.path,
           );
+          const combinedNote = [developerNote, unresolvedGuidance, nudgeMessage]
+            .filter((s): s is string => Boolean(s && s.trim().length > 0))
+            .join('\n\n');
           const fixRes = await this.runDeveloperFixTurn({
             project,
             blueprint,
@@ -2753,9 +3404,7 @@ export class FactoryOrchestratorService {
             failureComment: selfCheckComment,
             digest: latestRaw?.digest,
             fallbackStderr: latestRaw?.stderr || latestRaw?.error || '',
-            developerNote: nudgeMessage
-              ? [developerNote, nudgeMessage].filter(Boolean).join('\n')
-              : developerNote,
+            developerNote: combinedNote || undefined,
             stageLabel: 'Dev Self-Check',
             maxAttempts,
             attempt,
@@ -2773,14 +3422,15 @@ export class FactoryOrchestratorService {
             message: `Fix step (${mode}) did not mutate ${fixTarget.path}.`,
           };
         },
-        onTransition: (label) => {
+        onTransition: (label, ctx) => {
+          const activePath = ctx?.targetPath || targetFile.path;
           this.emitEvent(
             'guardrail_nudge',
             project.id,
             'coding',
             'engineer',
-            `Fix statechart: ${label} (${targetFile.path})`,
-            targetFile.path,
+            `Fix statechart: ${label} (${activePath})`,
+            activePath,
           );
         },
       });
@@ -2824,34 +3474,9 @@ export class FactoryOrchestratorService {
     const loopRepeatTracker = new RepeatCallTracker();
 
     for (let attempt = params.initialAttempts; attempt <= FACTORY_MAX_DEV_SELF_FIX_RETRIES; attempt++) {
-      if (signal.aborted) {
-        throw new DOMException('Aborted during Developer self-check.', 'AbortError');
-      }
-      this.setPhaseAndRole('coding', 'engineer', project.id);
-      const allFiles = await this.persistence.listFiles(project.id);
-      const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
-
-      const verifyRes =
-        typeof this.computeRouter.verifyDeveloperSmokeCheck === 'function'
-          ? await this.computeRouter.verifyDeveloperSmokeCheck({
-              projectId: project.id,
-              files: appFiles,
-              command: blueprint.verificationCommand,
-              taskTestPaths,
-              targetFilePath: targetFile.path,
-              dependencyPaths: targetFile.dependencies,
-              computeMode: project.computeMode,
-              signal,
-              onChunk: (chunk) => this.appendConsoleChunk(chunk),
-            })
-          : await this.computeRouter.verifyProject({
-              projectId: project.id,
-              files: appFiles,
-              command: blueprint.verificationCommand,
-              computeMode: project.computeMode,
-              signal,
-              onChunk: (chunk) => this.appendConsoleChunk(chunk),
-            });
+      const checked = await verifyOnce(attempt);
+      const appFiles = checked.appFiles;
+      const verifyRes = checked.raw;
       lastResult = verifyRes;
 
       if (verifyRes.verified || verifyRes.status === 'ast_only') {
@@ -2890,6 +3515,18 @@ export class FactoryOrchestratorService {
         };
       }
 
+      const fallbackErrText = [
+        verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
+          ? `Runtime/Console errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
+          : '',
+        verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
+      ]
+        .filter((s) => s.trim().length > 0)
+        .join('\n');
+      const runtimeErrTarget = resolveRuntimeErrorTargetFile(fallbackErrText, appFiles);
+      const runtimeResolvedFile = runtimeErrTarget
+        ? (appFiles.find((f) => f.path === runtimeErrTarget.filePath) ?? null)
+        : null;
       const pointerTarget = extractFilePointerCandidate(
         verifyRes.digest?.file_pointers ?? [],
         appFiles,
@@ -2903,21 +3540,17 @@ export class FactoryOrchestratorService {
           ? (appFiles.find((f) => f.path === verifyRes.runtimeCheck!.entryPath) ?? null)
           : null;
       const fixTarget =
+        runtimeResolvedFile ??
         pointerTarget ??
         syntaxTarget ??
         runtimeTarget ??
         appFiles.find((f) => f.path === targetFile.path) ??
         appFiles[appFiles.length - 1];
+      if (fixTarget && fixTarget.path !== targetFile.path) {
+        extraVerifyPaths.add(fixTarget.path);
+      }
 
-      const summary = [
-        verifyRes.runtimeCheck && !verifyRes.runtimeCheck.ok
-          ? `Runtime/Console errors: ${[...verifyRes.runtimeCheck.errors, ...verifyRes.runtimeCheck.consoleErrors].join(' | ')}`
-          : '',
-        verifyRes.digest?.digest || verifyRes.stderr || verifyRes.error || '',
-      ]
-        .filter((s) => s.trim().length > 0)
-        .join('\n')
-        .slice(0, 500);
+      const summary = fallbackErrText.slice(0, 500);
 
       const selfCheckComment = `Dev self-check failed (${attempt + 1}/${FACTORY_MAX_DEV_SELF_FIX_RETRIES}) on ${fixTarget?.path ?? targetFile.path}: ${summary}`;
       this.emitEvent(
@@ -2931,6 +3564,14 @@ export class FactoryOrchestratorService {
 
       let mutatedFilesThisAttempt: { path: string; content: string }[] = [];
       if (fixTarget) {
+        const unresolvedGuidance = buildUnresolvedIdentifierGuidance({
+          errorText: fallbackErrText,
+          targetFilePath: fixTarget.path,
+          workspaceFiles: appFiles,
+        });
+        const combinedFallbackNote = [developerNote, unresolvedGuidance]
+          .filter((s): s is string => Boolean(s && s.trim().length > 0))
+          .join('\n\n');
         const pairedTestFile =
           taskTestPaths.length > 0
             ? (appFiles.find((f) => taskTestPaths.includes(f.path)) ?? null)
@@ -2943,7 +3584,7 @@ export class FactoryOrchestratorService {
           failureComment: selfCheckComment,
           digest: verifyRes.digest,
           fallbackStderr: verifyRes.stderr || verifyRes.error || '',
-          developerNote,
+          developerNote: combinedFallbackNote || undefined,
           stageLabel: 'Dev Self-Check',
           maxAttempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES,
           attempt: attempt + 1,
@@ -2978,6 +3619,276 @@ export class FactoryOrchestratorService {
     }
 
     return { passed: false, attempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES, lastResult, lessons: [] };
+  }
+
+  /**
+   * Deterministic self-check auto-fixer for mechanical Next.js / TypeScript errors
+   * (`NEXT_RSC_01`/`NEXT_RSC_04` missing `"use client";`, `TS2300` exact/near-identical
+   * duplicate top-level declarations). Runs without spending an LLM turn.
+   */
+  private async tryDeterministicSelfCheckAutoFix(params: {
+    readonly projectId: string;
+    readonly verifyRes: FactoryVerificationResult;
+    readonly appFiles: readonly FactoryFileRecord[];
+    readonly fallbackTargetPath: string;
+    readonly blueprint?: FactoryBlueprintDag;
+    readonly llmFixAttemptsByFile?: ReadonlyMap<string, number>;
+    readonly prePatchContentByFile?: ReadonlyMap<string, string>;
+  }): Promise<{ readonly fixed: boolean; readonly descriptions: readonly string[] }> {
+    const errorText = [
+      params.verifyRes.stderr ?? '',
+      params.verifyRes.digest?.digest ?? '',
+      params.verifyRes.error ?? '',
+      ...(params.verifyRes.runtimeCheck
+        ? [
+            ...params.verifyRes.runtimeCheck.errors,
+            ...params.verifyRes.runtimeCheck.consoleErrors,
+          ]
+        : []),
+    ]
+      .filter((s) => s.trim().length > 0)
+      .join('\n');
+
+    if (!errorText) {
+      return { fixed: false, descriptions: [] };
+    }
+
+    const effectiveFallback =
+      params.verifyRes.runtimeCheck &&
+      !params.verifyRes.runtimeCheck.ok &&
+      params.verifyRes.runtimeCheck.entryPath
+        ? params.verifyRes.runtimeCheck.entryPath
+        : params.fallbackTargetPath;
+    const targets = parseDeterministicAutoFixTargets(errorText, effectiveFallback, params.appFiles);
+
+    const normalizePath = (p: string) =>
+      p.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    const fileByNormPath = new Map<string, FactoryFileRecord>();
+    for (const f of params.appFiles) {
+      fileByNormPath.set(normalizePath(f.path), f);
+    }
+
+    const workingContent = new Map<string, string>();
+    const descriptions: string[] = [];
+
+    for (const relPath of targets.useClientFiles) {
+      const file = fileByNormPath.get(normalizePath(relPath));
+      if (!file) continue;
+      const current = workingContent.get(file.path) ?? file.content;
+      const res = prependUseClientDirective(current);
+      if (res.changed) {
+        workingContent.set(file.path, res.content);
+        descriptions.push(`NEXT_RSC_01: prepended "use client" to ${file.path}`);
+      }
+    }
+
+    for (const [relPath, identifiers] of targets.duplicateDeclTargets.entries()) {
+      const file = fileByNormPath.get(normalizePath(relPath));
+      if (!file) continue;
+      const current = workingContent.get(file.path) ?? file.content;
+      const res = fixDuplicateTopLevelDeclarations(current, identifiers, {
+        requireDefaultExport: isNextDefaultExportRoutePath(file.path),
+        resolveDifferingDuplicates: true,
+      });
+      if (res.changed) {
+        workingContent.set(file.path, res.content);
+        descriptions.push(
+          `TS2300: dropped duplicate declaration(s) (${res.removedIdentifiers.join(', ')}) in ${file.path}`,
+        );
+      }
+    }
+
+    for (const relPath of targets.missingDefaultExportFiles) {
+      const file = fileByNormPath.get(normalizePath(relPath));
+      if (!file) continue;
+      const current = workingContent.get(file.path) ?? file.content;
+      const res = ensureDefaultExportComponent(current);
+      if (res.changed) {
+        workingContent.set(file.path, res.content);
+        descriptions.push(
+          `DEFAULT_EXPORT: appended "export default ${res.exportedName}" to ${file.path}`,
+        );
+      }
+    }
+
+    for (const [relPath, identifiers] of targets.missingImportTargets.entries()) {
+      const file = fileByNormPath.get(normalizePath(relPath));
+      if (!file) continue;
+      let current = workingContent.get(file.path) ?? file.content;
+      const normFile = normalizePath(file.path);
+      const blueprintNode = params.blueprint?.files.find(
+        (bf) => normalizePath(bf.path) === normFile,
+      );
+      const resolvedImports: {
+        readonly identifier: string;
+        readonly specifier: string;
+        readonly kind: 'default' | 'named' | 'type';
+      }[] = [];
+      const unresolvedCalledIds: string[] = [];
+      for (const identifier of identifiers) {
+        const candidate = resolveMissingImportCandidate({
+          identifier,
+          targetFilePath: file.path,
+          workspaceFiles: params.appFiles,
+          blueprintDeps: blueprintNode?.dependencies,
+        });
+        if (candidate) {
+          resolvedImports.push({
+            identifier,
+            specifier: candidate.specifier,
+            kind: candidate.kind,
+          });
+        } else if (isIdentifierCalledInSource(current, identifier)) {
+          unresolvedCalledIds.push(identifier);
+        }
+      }
+      if (resolvedImports.length > 0) {
+        const res = prependMissingImports(current, resolvedImports);
+        if (res.changed) {
+          current = res.content;
+          workingContent.set(file.path, current);
+          descriptions.push(
+            `MISSING_IMPORT: prepended ${res.addedImports.join(', ')} to ${file.path}`,
+          );
+        }
+      }
+
+      // Deterministic auto-stub: when TS2304/ReferenceError names a called helper X(...)
+      // that doesn't exist in workspace exports and the file already had >=1 failed LLM fix
+      // (or X was newly introduced by a patch), synthesize X in src/lib/utils.ts and import it.
+      if (unresolvedCalledIds.length > 0) {
+        const priorFailedFixes = params.llmFixAttemptsByFile?.get(normFile) ?? 0;
+        const prePatch = params.prePatchContentByFile?.get(normFile);
+        const utilsPath = 'src/lib/utils.ts';
+        for (const identifier of unresolvedCalledIds) {
+          const introducedByPatch =
+            typeof prePatch === 'string' && !isIdentifierCalledInSource(prePatch, identifier);
+          if (priorFailedFixes < 1 && !introducedByPatch) continue;
+
+          const existingUtilsFile = fileByNormPath.get(utilsPath);
+          const currentUtilsContent =
+            workingContent.get(existingUtilsFile?.path ?? utilsPath) ??
+            existingUtilsFile?.content ??
+            '';
+          const stubRes = synthesizeMissingHelperStub({
+            identifier,
+            offendingFilePath: file.path,
+            offendingFileContent: current,
+            utilsFilePath: existingUtilsFile?.path ?? utilsPath,
+            utilsFileContent: currentUtilsContent,
+          });
+          if (!stubRes.ok) continue;
+
+          if (stubRes.utilsChanged) {
+            workingContent.set(stubRes.utilsFilePath, stubRes.utilsContent);
+          }
+          if (stubRes.offendingChanged) {
+            current = stubRes.offendingContent;
+            workingContent.set(file.path, current);
+          }
+          this.emitEvent(
+            'guardrail_nudge',
+            params.projectId,
+            'coding',
+            'engineer',
+            `GUARDRAIL auto-stub: synthesized ${identifier}() in ${stubRes.utilsFilePath} (${stubRes.returnShape.kind}) and imported in ${file.path}`,
+            file.path,
+            {
+              guardrail: 'auto_stub',
+              identifier,
+              utilsFilePath: stubRes.utilsFilePath,
+              returnShape: stubRes.returnShape,
+            },
+          );
+          descriptions.push(
+            `GUARDRAIL auto-stub: synthesized ${identifier}() in ${stubRes.utilsFilePath} for ${file.path}`,
+          );
+        }
+      }
+    }
+
+    // Deterministic React #31 fix (conservative): when runtime error is #31 with
+    // `object with keys {k1,k2}`, rewrite locatable JSX child `{x}` / `{x.y}` expressions
+    // whose declared object literal / mapped array element has exactly those keys.
+    const react31CandidatePaths = new Set<string>();
+    const structuredForReact31 = buildStructuredErrorSignature({
+      errorText,
+      targetFilePath: effectiveFallback,
+      workspaceFiles: params.appFiles,
+    });
+    for (const entry of structuredForReact31.entries) {
+      if (entry.code === 'REACT_31' && entry.filePath) {
+        react31CandidatePaths.add(normalizePath(entry.filePath));
+      }
+    }
+    const react31Resolved = resolveRuntimeErrorTargetFile(errorText, params.appFiles);
+    if (react31Resolved?.filePath) react31CandidatePaths.add(normalizePath(react31Resolved.filePath));
+    react31CandidatePaths.add(normalizePath(effectiveFallback));
+    react31CandidatePaths.add(normalizePath(params.fallbackTargetPath));
+    for (const normCand of react31CandidatePaths) {
+      const file = fileByNormPath.get(normCand);
+      if (!file) continue;
+      const current = workingContent.get(file.path) ?? file.content;
+      const r31 = fixReactChildObjectRender(current, errorText);
+      if (!r31.changed) continue;
+      workingContent.set(file.path, r31.content);
+      this.emitEvent(
+        'guardrail_nudge',
+        params.projectId,
+        'coding',
+        'engineer',
+        `GUARDRAIL react-31 auto-fix: rewrote {${r31.rewrittenExpressions.join(', ')}} to render {${r31.keys.join(', ')}} fields in ${file.path}`,
+        file.path,
+        {
+          guardrail: 'react_31_auto_fix',
+          keys: r31.keys,
+          rewrittenExpressions: r31.rewrittenExpressions,
+        },
+      );
+      descriptions.push(
+        `REACT_31: rewrote {${r31.rewrittenExpressions.join(', ')}} in ${file.path}`,
+      );
+      break;
+    }
+
+    if (workingContent.size === 0) {
+      return { fixed: false, descriptions: [] };
+    }
+
+    for (const [filePath, nextContent] of workingContent.entries()) {
+      const original = params.appFiles.find((f) => f.path === filePath);
+      const language = original?.language ?? inferLanguageFromPath(filePath);
+      const targetSavePath = original?.path ?? filePath;
+      const saved = await this.saveFactoryFile(
+        params.projectId,
+        targetSavePath,
+        language,
+        nextContent,
+        'pending',
+        false,
+      );
+      const astRes = await this.harness.indexFileAst(params.projectId, saved).catch(() => null);
+      const astOk = astRes ? !astRes.syntaxErrorFiles.includes(saved.path) : true;
+      await this.saveFactoryFile(
+        params.projectId,
+        saved.path,
+        saved.language,
+        saved.content,
+        astOk ? 'valid' : 'syntax_error',
+        false,
+      );
+    }
+
+    this.emitEvent(
+      'guardrail_nudge',
+      params.projectId,
+      'coding',
+      'engineer',
+      `Deterministic auto-fix applied (${descriptions.join('; ')}) — re-running self-check without LLM turn.`,
+      params.fallbackTargetPath,
+    );
+
+    return { fixed: true, descriptions };
   }
 
   private async runDeveloperFixTurn(params: {
@@ -3025,9 +3936,19 @@ export class FactoryOrchestratorService {
         computeMode: project.computeMode,
       }),
       this.fetchTopEpisodicNotes(project.id, `${targetFile.path} ${failureComment.slice(0, 120)}`, 3),
-      targetNode && targetNode.dependencies.length > 0
-        ? this.collectDependencyAstSignatures(project.id, targetNode)
-        : Promise.resolve(''),
+      this.collectDependencyAstSignatures(
+        project.id,
+        targetNode ?? {
+          path: targetFile.path,
+          language: targetFile.language,
+          purpose: '',
+          dependencies: [],
+        },
+        {
+          existingFiles: allFiles,
+          currentFileContent: targetFile.content,
+        },
+      ),
     ]);
 
     const repeatTracker = new RepeatCallTracker();
@@ -3207,11 +4128,19 @@ export class FactoryOrchestratorService {
           cleanReplace,
         );
         if (patchRes.ok) {
+          const sanitizedPatchContent = sanitizeSourceFileContent(
+            patchRes.content,
+            fileToPatch.path,
+          ).content;
+          const normalizedPatchContent = ensureUseClientIfNeeded(
+            fileToPatch.path,
+            sanitizedPatchContent,
+          ).content;
           const updated = await this.saveFactoryFile(
             project.id,
             fileToPatch.path,
             fileToPatch.language,
-            patchRes.content,
+            normalizedPatchContent,
             'pending',
             false,
           );
@@ -3269,7 +4198,15 @@ export class FactoryOrchestratorService {
           return { mutated: false };
         }
         const existing = mutableFiles.find((f) => f.path === action.path);
-        if (existing && existing.content.trim() === action.content.trim()) {
+        const sanitizedWriteContent = sanitizeSourceFileContent(
+          action.content,
+          action.path,
+        ).content;
+        const normalizedWriteContent = ensureUseClientIfNeeded(
+          action.path,
+          sanitizedWriteContent,
+        ).content;
+        if (existing && existing.content.trim() === normalizedWriteContent.trim()) {
           nudgeMessage = `write_file for "${action.path}" was a no-op (identical to current source). Make an actual code change that fixes the error.`;
           if (step < MAX_INNER_FIX_STEPS - 1) continue;
           return { mutated: false };
@@ -3279,7 +4216,7 @@ export class FactoryOrchestratorService {
           project.id,
           action.path,
           lang,
-          action.content,
+          normalizedWriteContent,
           'pending',
           false,
         );
@@ -3326,6 +4263,9 @@ export class FactoryOrchestratorService {
     initialState: FactoryOrchestratorCheckpointState,
     signal: AbortSignal,
   ): Promise<FactoryOrchestratorCheckpointState> {
+    if (!TDD_PHASE_ENABLED) {
+      return { ...initialState, tddSpecsGenerated: false };
+    }
     const blueprint = initialState.blueprint!;
     let state = { ...initialState };
     const startIndex = Math.max(0, state.nextTestIndex ?? 0);
@@ -3567,8 +4507,9 @@ export class FactoryOrchestratorService {
     signal: AbortSignal,
     enablePrefixCache: boolean,
     rlmEnabled = true,
-    tddEnabled = true,
+    tddEnabledParam = TDD_PHASE_ENABLED,
   ): Promise<FactoryOrchestratorCheckpointState> {
+    const tddEnabled = TDD_PHASE_ENABLED && tddEnabledParam;
     const blueprint = initialState.blueprint!;
     let state = { ...initialState };
     const startIndex = Math.max(0, state.nextFileIndex);
@@ -3582,8 +4523,13 @@ export class FactoryOrchestratorService {
       const targetFile = blueprint.files[i];
       this.currentFilePath.set(targetFile.path);
 
-      // Skip test files already authored by QA in Phase 2.8 (tdd_specs)
+      // Skip test files when TDD is disabled or already authored by QA in Phase 2.8 (tdd_specs)
       const existingFiles = await this.persistence.listFiles(project.id);
+      if (!tddEnabled && isTestFilePath(targetFile.path)) {
+        state = { ...state, nextFileIndex: i + 1 };
+        await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+        continue;
+      }
       if (tddEnabled && isTestFilePath(targetFile.path)) {
         const existingSpec = existingFiles.find((f) => f.path === targetFile.path);
         if (existingSpec && existingSpec.content.trim().length > 0) {
@@ -3619,7 +4565,9 @@ export class FactoryOrchestratorService {
 
       const [capText, episodicNotes, depSignaturesText] = await Promise.all([
         this.hydrateCapabilityText({
-          query: `implement solid tdd ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
+          query: tddEnabled
+            ? `implement solid tdd ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`
+            : `implement solid ${targetFile.path} ${targetFile.language} ${targetFile.purpose}`,
           phase: 'coding',
           role: 'engineer',
           language: targetFile.language,
@@ -3654,6 +4602,8 @@ export class FactoryOrchestratorService {
         items: firstItems,
         rlmDepth: 0,
         prefixCacheKey,
+        singleFileTargetPath: targetFile.path,
+        maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
         signal,
       });
 
@@ -3662,7 +4612,7 @@ export class FactoryOrchestratorService {
       const loadedSkillIds = new Set<string>();
       const accumulatedLoaded: FactoryCapabilityHydratedNode[] = [];
 
-      let parsedCoding = parseCodingResponse(firstRaw, allowRlm, true);
+      let parsedCoding = parseCodingResponse(firstRaw, allowRlm, true, targetFile.path);
 
       // Optional bounded progressive-disclosure load_skill hops (max FACTORY_MAX_SKILL_LOAD_HOPS)
       while (
@@ -3714,12 +4664,15 @@ export class FactoryOrchestratorService {
           items: hopItems,
           rlmDepth,
           prefixCacheKey,
+          singleFileTargetPath: targetFile.path,
+          maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
           signal,
         });
         parsedCoding = parseCodingResponse(
           hopRaw,
           allowRlm,
           skillLoadHops < FACTORY_MAX_SKILL_LOAD_HOPS,
+          targetFile.path,
         );
       }
 
@@ -3765,9 +4718,11 @@ export class FactoryOrchestratorService {
           items: secondItems,
           rlmDepth: 1,
           prefixCacheKey,
+          singleFileTargetPath: targetFile.path,
+          maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
           signal,
         });
-        parsedCoding = parseCodingResponse(secondRaw, false, false);
+        parsedCoding = parseCodingResponse(secondRaw, false, false, targetFile.path);
       } else if (parsedCoding.ok && parsedCoding.value.kind === 'inspect_ast') {
         const rlmResult = await this.harness.executeRlmQuery({
           current_depth: 0,
@@ -3806,9 +4761,11 @@ export class FactoryOrchestratorService {
           items: secondItems,
           rlmDepth,
           prefixCacheKey,
+          singleFileTargetPath: targetFile.path,
+          maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
           signal,
         });
-        parsedCoding = parseCodingResponse(secondRaw, false, false);
+        parsedCoding = parseCodingResponse(secondRaw, false, false, targetFile.path);
       }
 
       if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
@@ -3839,9 +4796,11 @@ export class FactoryOrchestratorService {
           items: repairItems,
           rlmDepth,
           prefixCacheKey,
+          singleFileTargetPath: targetFile.path,
+          maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
           signal,
         });
-        parsedCoding = parseCodingResponse(repairedRaw, false);
+        parsedCoding = parseCodingResponse(repairedRaw, false, false, targetFile.path);
       }
 
       if (!parsedCoding.ok || parsedCoding.value.kind !== 'code') {
@@ -3850,7 +4809,10 @@ export class FactoryOrchestratorService {
         );
       }
 
-      let codeContent = parsedCoding.value.content;
+      let codeContent = ensureUseClientIfNeeded(
+        targetFile.path,
+        parsedCoding.value.content,
+      ).content;
       let fileRecord = await this.saveFactoryFile(
         project.id,
         targetFile.path,
@@ -3875,11 +4837,16 @@ export class FactoryOrchestratorService {
           }),
           rlmDepth,
           prefixCacheKey,
+          singleFileTargetPath: targetFile.path,
+          maxTokens: FACTORY_SINGLE_FILE_MAX_TOKENS,
           signal,
         });
-        const repairedParsed = parseCodingResponse(repairRaw, false);
+        const repairedParsed = parseCodingResponse(repairRaw, false, false, targetFile.path);
         if (repairedParsed.ok && repairedParsed.value.kind === 'code') {
-          codeContent = repairedParsed.value.content;
+          codeContent = ensureUseClientIfNeeded(
+            targetFile.path,
+            repairedParsed.value.content,
+          ).content;
           fileRecord = await this.saveFactoryFile(
             project.id,
             targetFile.path,
@@ -4427,8 +5394,10 @@ export class FactoryOrchestratorService {
         }
 
         if (action.action === 'patch_file') {
-          if (action.search.trim() === action.replace.trim()) {
-            nudgeMessage = `patch_file was a no-op (search and replace are identical). Provide an actual code change for "${targetFile.path}".`;
+          const cleanSearch = stripLineNumberPrefixes(action.search);
+          const cleanReplace = stripLineNumberPrefixes(action.replace);
+          if (cleanSearch.trim() === cleanReplace.trim()) {
+            nudgeMessage = `patch_file was a no-op (search and replace are identical). Provide an actual code change for "${targetFile.path}" without "N|" prefixes.`;
             if (step === 0) continue;
             break;
           }
@@ -4440,15 +5409,23 @@ export class FactoryOrchestratorService {
           }
           const patchRes = this.fuzzyReplace.replace(
             fileToPatch.content,
-            action.search,
-            action.replace,
+            cleanSearch,
+            cleanReplace,
           );
           if (patchRes.ok) {
+            const sanitizedQaPatch = sanitizeSourceFileContent(
+              patchRes.content,
+              fileToPatch.path,
+            ).content;
+            const normalizedQaPatch = ensureUseClientIfNeeded(
+              fileToPatch.path,
+              sanitizedQaPatch,
+            ).content;
             const updated = await this.saveFactoryFile(
               project.id,
               fileToPatch.path,
               fileToPatch.language,
-              patchRes.content,
+              normalizedQaPatch,
               'pending',
               false,
             );
@@ -4493,11 +5470,13 @@ export class FactoryOrchestratorService {
           }
           const existing = files.find((f) => f.path === action.path);
           const lang = action.language ?? existing?.language ?? inferLanguageFromPath(action.path);
+          const sanitizedQaWrite = sanitizeSourceFileContent(action.content, action.path).content;
+          const normalizedQaWrite = ensureUseClientIfNeeded(action.path, sanitizedQaWrite).content;
           const updated = await this.saveFactoryFile(
             project.id,
             action.path,
             lang,
-            action.content,
+            normalizedQaWrite,
             'pending',
             false,
           );
@@ -4851,6 +5830,8 @@ export class FactoryOrchestratorService {
     readonly rlmDepth: number;
     readonly prefixCacheKey?: string;
     readonly tools?: readonly EngineToolDefinition[];
+    readonly maxTokens?: number;
+    readonly singleFileTargetPath?: string;
     readonly signal: AbortSignal;
   }): Promise<string> {
     // Update MemGPT Core Project Blocks deterministically at phase boundaries
@@ -4967,6 +5948,10 @@ export class FactoryOrchestratorService {
         }
 
         let timedOut = false;
+        let streamedText = '';
+        let earlyStopped = false;
+        let earlyStopTruncated = '';
+        let earlyStopReason = '';
         const timeoutHandle =
           turnTimeoutMs > 0
             ? setTimeout(() => {
@@ -4984,6 +5969,7 @@ export class FactoryOrchestratorService {
             {
               model: params.project.modelId,
               rawMode: true,
+              ...(params.maxTokens ? { max_tokens: params.maxTokens } : {}),
               temperature: useConstrainedTools
                 ? 0.1
                 : params.phase === 'coding' || params.phase === 'verification'
@@ -5005,11 +5991,71 @@ export class FactoryOrchestratorService {
             {
               signal: turnController.signal,
               onChunk: (chunk) => {
-                this.streamingText.update((prev) => prev + chunk);
+                if (earlyStopped) return;
+                streamedText += chunk;
+                this.streamingText.set(streamedText);
+                if (params.singleFileTargetPath) {
+                  const stopCheck = detectSingleFileStreamStop(
+                    streamedText,
+                    params.singleFileTargetPath,
+                  );
+                  if (stopCheck.shouldStop) {
+                    earlyStopped = true;
+                    earlyStopTruncated = stopCheck.truncated;
+                    earlyStopReason = stopCheck.reason ?? 'single_file_boundary';
+                    this.streamingText.set(earlyStopTruncated);
+                    turnController.abort(new Error(`Early stop: ${earlyStopReason}`));
+                  }
+                }
               },
             },
           );
+          if (earlyStopped && response) {
+            this.emitEvent(
+              'guardrail_nudge',
+              params.project.id,
+              params.phase,
+              params.role,
+              `Constrained streaming output (${earlyStopReason}) to ${params.singleFileTargetPath}.`,
+              params.singleFileTargetPath,
+            );
+            response = {
+              ...response,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: earlyStopTruncated },
+                  finish_reason: 'stop',
+                },
+              ],
+            };
+          }
         } catch (err) {
+          if (earlyStopped && !params.signal.aborted) {
+            this.emitEvent(
+              'guardrail_nudge',
+              params.project.id,
+              params.phase,
+              params.role,
+              `Stopped streaming early (${earlyStopReason}) to constrain output to ${params.singleFileTargetPath}.`,
+              params.singleFileTargetPath,
+            );
+            response = {
+              id: makeId('early-stop'),
+              object: 'chat.completion',
+              created: Math.floor(Date.now() / 1000),
+              model: params.project.modelId,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: earlyStopTruncated },
+                  finish_reason: 'stop',
+                },
+              ],
+            };
+            break;
+          }
+
           const normalizedErr = timedOut
             ? new Error(`WebGPU inference timeout after ${turnTimeoutMs}ms`)
             : err;
@@ -5358,12 +6404,82 @@ export class FactoryOrchestratorService {
   private async collectDependencyAstSignatures(
     projectId: string,
     targetFile: FactoryBlueprintFileNode,
+    options?: {
+      readonly existingFiles?: readonly FactoryFileRecord[];
+      readonly currentFileContent?: string;
+    },
   ): Promise<string> {
-    if (targetFile.dependencies.length === 0) return '';
+    const isRouteFile = isNextDefaultExportRoutePath(targetFile.path);
+    if (
+      targetFile.dependencies.length === 0 &&
+      !options?.currentFileContent &&
+      !isRouteFile
+    ) {
+      return '';
+    }
     try {
+      const norm = (p: string) => p.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
+      const existingFiles =
+        options?.existingFiles ?? (await this.persistence.listFiles(projectId).catch(() => []));
+      const fileByPath = new Map<string, FactoryFileRecord>();
+      for (const f of existingFiles) {
+        fileByPath.set(norm(f.path), f);
+      }
+
+      const depPaths: string[] = [];
+      const addDep = (p: string) => {
+        const n = norm(p);
+        if (n && n !== norm(targetFile.path) && !depPaths.includes(n)) {
+          depPaths.push(n);
+        }
+      };
+
+      for (const dep of targetFile.dependencies) {
+        addDep(dep);
+      }
+      if (options?.currentFileContent) {
+        const localImports = extractLocalImportPaths(
+          options.currentFileContent,
+          targetFile.path,
+          [...fileByPath.keys()],
+        );
+        for (const imp of localImports) {
+          addDep(imp);
+        }
+      }
+      // For Next.js page/layout files, always include written data/types/lib modules
+      // so the Engineer sees actual exported data shapes even if blueprint omitted the edge.
+      if (isRouteFile) {
+        for (const [normPath] of fileByPath) {
+          if (
+            /(?:^|\/)(?:lib|data|types)\/[^/]+\.(?:ts|tsx|js|jsx)$/i.test(normPath) &&
+            !/\.(?:test|spec)\.(?:ts|tsx|js|jsx)$/i.test(normPath)
+          ) {
+            addDep(normPath);
+          }
+        }
+      }
+
+      const matchedDepFiles: FactoryFileRecord[] = [];
+      const missingDepPaths: string[] = [];
+      for (const depPath of depPaths) {
+        const found = fileByPath.get(depPath);
+        if (found) matchedDepFiles.push(found);
+        else missingDepPaths.push(depPath);
+      }
+
+      const sourceDigest = buildDependencyExportsDigest(matchedDepFiles, 2400);
+      if (sourceDigest) {
+        return sourceDigest;
+      }
+
+      if (missingDepPaths.length === 0 && depPaths.length === 0) {
+        return '';
+      }
+
       const collected: FactoryAstSymbolRecord[] = [];
       const seen = new Set<string>();
-      for (const depPath of targetFile.dependencies) {
+      for (const depPath of depPaths) {
         const hits = await this.harness.searchAstHybrid({
           projectId,
           query: depPath,
@@ -5391,6 +6507,60 @@ export class FactoryOrchestratorService {
     }
   }
 
+  private async sweepWorkspaceDuplicateImportsOnResume(projectId: string): Promise<void> {
+    const existingFiles = await this.persistence.listFiles(projectId);
+    for (const file of existingFiles) {
+      if (isBuddhiDocPath(file.path)) continue;
+      const isJsTs = /\.(?:tsx|ts|jsx|js|mjs|cjs)$/i.test(file.path);
+      const isStyle = /\.(?:css|scss)$/i.test(file.path);
+      if (!isJsTs && !isStyle) continue;
+
+      const sanitized = sanitizeSourceFileContent(file.content, file.path);
+      const deduped = isJsTs
+        ? dedupeDuplicateImports(sanitized.content)
+        : { content: sanitized.content, changed: false, removedCount: 0 };
+      if (!sanitized.changed && !deduped.changed) continue;
+
+      const saved = await this.saveFactoryFile(
+        projectId,
+        file.path,
+        file.language,
+        deduped.content,
+        file.astStatus,
+        file.verified,
+      );
+      const astRes = await this.harness.indexFileAst(projectId, saved).catch(() => null);
+      if (astRes && file.astStatus === 'syntax_error' && !astRes.syntaxErrorFiles.includes(saved.path)) {
+        await this.saveFactoryFile(
+          projectId,
+          saved.path,
+          saved.language,
+          saved.content,
+          'valid',
+          file.verified,
+        );
+      }
+      const notes: string[] = [];
+      if (sanitized.removedFenceLines > 0) {
+        notes.push(`${sanitized.removedFenceLines} stray fence line(s) removed`);
+      }
+      if (sanitized.strippedLineNumbers) {
+        notes.push('line-number gutters stripped');
+      }
+      if (deduped.removedCount > 0) {
+        notes.push(`${deduped.removedCount} duplicate import(s) removed/merged`);
+      }
+      this.emitEvent(
+        'guardrail_nudge',
+        projectId,
+        'coding',
+        'engineer',
+        `Sanitized ${file.path} on resume (${notes.join(', ') || 'normalized'}).`,
+        file.path,
+      );
+    }
+  }
+
   private async saveFactoryFile(
     projectId: string,
     path: string,
@@ -5399,12 +6569,21 @@ export class FactoryOrchestratorService {
     astStatus: FactoryFileRecord['astStatus'],
     verified: boolean,
   ): Promise<FactoryFileRecord> {
+    let normalizedContent = content;
+    if (!isBuddhiDocPath(path)) {
+      if (/\.(?:tsx|ts|jsx|js|mjs|cjs|css|scss)$/i.test(path)) {
+        normalizedContent = sanitizeSourceFileContent(normalizedContent, path).content;
+      }
+      if (/\.(?:tsx|ts|jsx|js|mjs|cjs)$/i.test(path)) {
+        normalizedContent = dedupeDuplicateImports(normalizedContent).content;
+      }
+    }
     const file: FactoryFileRecord = {
       id: `file:${projectId}:${path}`,
       projectId,
       path,
       language,
-      content,
+      content: normalizedContent,
       astStatus,
       verified,
       updatedAt: Date.now(),
