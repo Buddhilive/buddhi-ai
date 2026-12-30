@@ -41,8 +41,10 @@ import {
   handleClassroomAppendTrace,
   handleClassroomCreateSession,
   handleClassroomDeleteSession,
+  handleClassroomExportAll,
   handleClassroomGetSession,
   handleClassroomListSessions,
+  handleClassroomRestoreAll,
   handleClassroomSampleChunks,
   handleClassroomSearchChunksForDocs,
   handleClassroomUpdateSession,
@@ -780,6 +782,16 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
         break;
       case 'classroomUpsertMastery':
         result = await handleClassroomUpsertMastery(await ensureDb(), req.payload.rows);
+        break;
+      case 'classroomExportAll':
+        result = await handleClassroomExportAll(await ensureDb());
+        break;
+      case 'classroomRestoreAll':
+        result = await handleClassroomRestoreAll(
+          await ensureDb(),
+          req.payload.backup,
+          req.payload.mode,
+        );
         break;
     }
 

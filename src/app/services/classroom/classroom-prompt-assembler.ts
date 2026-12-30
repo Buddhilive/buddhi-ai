@@ -6,6 +6,7 @@ import {
 } from './classroom-wasm-bridge';
 import type {
   ClassroomAvatarRole,
+  ClassroomCrossSessionLink,
   ClassroomDialogEntry,
   ClassroomLearnerProfile,
   ClassroomPedagogicalStage,
@@ -14,6 +15,7 @@ import type {
   SlideMisconceptionCard,
   ZpdBand,
 } from './classroom.types';
+import { formatAmemRecallHints } from './classroom-amem.utils';
 
 export const DEFAULT_CLASSROOM_MAX_INPUT_TOKENS = 3500;
 export const DEFAULT_CLASSROOM_FIFO_TURNS = 6;
@@ -37,6 +39,7 @@ export interface CoalaPromptInput {
   readonly zpdDirective?: string | null;
   readonly effectiveMastery?: number | null;
   readonly learnerProfile?: ClassroomLearnerProfile | null;
+  readonly crossSessionLinks?: readonly ClassroomCrossSessionLink[] | null;
 }
 
 export interface CoalaAssembledPrompt {
@@ -179,6 +182,12 @@ export function assembleClassroomPrompt(input: CoalaPromptInput): CoalaAssembled
     }
     if (memLines.length > 0) {
       userSections.push(`Learner Memory (D_s/D_w):\n${memLines.join('\n')}`);
+    }
+  }
+  if (input.crossSessionLinks && input.crossSessionLinks.length > 0) {
+    const amemText = formatAmemRecallHints(input.crossSessionLinks, 2);
+    if (amemText) {
+      userSections.push(`Cross-Session Recall (A-MEM):\n${amemText}`);
     }
   }
   if (fifoLines.length > 0) {

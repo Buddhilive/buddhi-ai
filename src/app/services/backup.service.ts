@@ -16,6 +16,7 @@ import {
   type RestoreSummary,
 } from './backup.types';
 import { ChatDbService } from './chat-db.service';
+import { ClassroomDbService } from './classroom/classroom-db.service';
 import { LabPersistenceService } from './lab/lab-persistence.service';
 import { MemoryService } from './memory/memory.service';
 import { KnowledgeBaseService } from './rag/knowledge-base.service';
@@ -41,29 +42,33 @@ export class BackupService {
   private readonly knowledgeBase = inject(KnowledgeBaseService);
   private readonly memory = inject(MemoryService);
   private readonly labPersistence = inject(LabPersistenceService);
+  private readonly classroomDb = inject(ClassroomDbService);
   private readonly settings = inject(SettingsService);
   private readonly theme = inject(ThemeService);
   private readonly usageDb = inject(UsageDbService);
   private readonly usageAnalytics = inject(UsageAnalyticsService);
 
   async getLocalSummary(): Promise<LocalBackupSummary> {
-    const [recentChats, readyDocs, usageEvents, memStats, labPage] = await Promise.all([
-      this.chatDb.getRecentChats(1),
-      this.knowledgeBase.refreshReadyCount().catch(() => this.knowledgeBase.readyDocumentCount()),
-      this.usageDb.listEvents().catch(() => this.usageAnalytics.events()),
-      this.memory.refreshStats().catch(() => this.memory.stats()),
-      this.labPersistence.listProjects({ page: 1, pageSize: 1 }).catch(() => ({
-        items: [],
-        totalCount: 0,
-        page: 1,
-        pageSize: 1,
-      })),
-    ]);
+    const [recentChats, readyDocs, usageEvents, memStats, labPage, classroomSessions] =
+      await Promise.all([
+        this.chatDb.getRecentChats(1),
+        this.knowledgeBase.refreshReadyCount().catch(() => this.knowledgeBase.readyDocumentCount()),
+        this.usageDb.listEvents().catch(() => this.usageAnalytics.events()),
+        this.memory.refreshStats().catch(() => this.memory.stats()),
+        this.labPersistence.listProjects({ page: 1, pageSize: 1 }).catch(() => ({
+          items: [],
+          totalCount: 0,
+          page: 1,
+          pageSize: 1,
+        })),
+        this.classroomDb.listSessions(undefined, 100).catch(() => []),
+      ]);
 
     const chatCount = recentChats.totalCount;
     const docCount = readyDocs;
     const usageCount = usageEvents.length;
     const labCount = labPage.totalCount;
+    const classroomCount = classroomSessions.length;
     const hasMemory =
       memStats.coreBlockCount > 0 ||
       memStats.archivalEntryCount > 0 ||
@@ -78,6 +83,7 @@ export class BackupService {
         memoryArchivalEntries: memStats.archivalEntryCount,
         memoryRecallMessages: memStats.recallMessageCount,
         labProjects: labCount,
+        classroomSessions: classroomCount,
         hasSettings: true,
         usageEvents: usageCount,
       },
@@ -86,6 +92,7 @@ export class BackupService {
         knowledgeBase: docCount > 0,
         memory: hasMemory,
         lab: labCount > 0,
+        classroom: classroomCount > 0,
         settings: true,
         usage: usageCount > 0,
       },
@@ -135,6 +142,12 @@ export class BackupService {
       bump();
     }
 
+    let classroom: BuddhiBackupV1['classroom'];
+    if (selected.classroom) {
+      classroom = await this.classroomDb.exportAllForBackup();
+      bump();
+    }
+
     let settings: BuddhiBackupV1['settings'];
     if (selected.settings) {
       const nonSecretSettings = await this.settings.exportSettings();
@@ -159,6 +172,7 @@ export class BackupService {
       ...(knowledgeBase !== undefined ? { knowledgeBase } : {}),
       ...(memory !== undefined ? { memory } : {}),
       ...(lab !== undefined ? { lab } : {}),
+      ...(classroom !== undefined ? { classroom } : {}),
       ...(settings !== undefined ? { settings } : {}),
       ...(usage !== undefined ? { usage } : {}),
     };
@@ -283,6 +297,24 @@ export class BackupService {
             restoredCount: 0,
             status: 'failed',
             error: err instanceof Error ? err.message : 'Failed to restore Agent Laboratory data.',
+          });
+        }
+      }
+    }
+
+    if (selected.classroom) {
+      if (!archive.classroom) {
+        outcomes.push({ category: 'classroom', restoredCount: 0, status: 'skipped' });
+      } else {
+        try {
+          const count = await this.classroomDb.restoreFromBackup(archive.classroom, mode);
+          outcomes.push({ category: 'classroom', restoredCount: count, status: 'restored' });
+        } catch (err) {
+          outcomes.push({
+            category: 'classroom',
+            restoredCount: 0,
+            status: 'failed',
+            error: err instanceof Error ? err.message : 'Failed to restore Classroom data.',
           });
         }
       }

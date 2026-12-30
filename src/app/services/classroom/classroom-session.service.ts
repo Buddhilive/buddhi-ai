@@ -6,8 +6,14 @@ import {
   CLASSROOM_SYMBOLIC_PERSONAS,
   parseClassroomAgentOutput,
 } from '../ai-persona/classroom-personas';
+import { ClassroomAmemService } from './classroom-amem.service';
 import { ClassroomDbService } from './classroom-db.service';
+import {
+  buildClassroomMarkdownExport,
+  slugifyClassroomFilename,
+} from './classroom-export.utils';
 import { assembleClassroomPrompt } from './classroom-prompt-assembler';
+import { ClassroomQuizService } from './classroom-quiz.service';
 import { ClassroomReflectionService } from './classroom-reflection.service';
 import { ClassroomSynthesizerService } from './classroom-synthesizer.service';
 import { ensureSlideMisconception } from './classroom-synthesizer.utils';
@@ -23,11 +29,13 @@ import {
 import type {
   ClassroomAvatarRole,
   ClassroomCitation,
+  ClassroomCrossSessionLink,
   ClassroomDialogEntry,
   ClassroomLearnerProfile,
   ClassroomLessonPlan,
   ClassroomPedagogicalStage,
   ClassroomPeerReaction,
+  ClassroomQuizState,
   ClassroomSampledChunk,
   ClassroomSessionBundle,
   ClassroomSessionRecord,
@@ -167,6 +175,8 @@ export class ClassroomSessionService {
   private readonly db = inject(ClassroomDbService);
   private readonly synthesizer = inject(ClassroomSynthesizerService);
   private readonly reflection = inject(ClassroomReflectionService);
+  private readonly amem = inject(ClassroomAmemService);
+  private readonly quizService = inject(ClassroomQuizService);
   private readonly coordinator = inject(ModelEngineCoordinatorService);
 
   readonly session = signal<ClassroomSessionRecord | null>(null);
@@ -200,6 +210,13 @@ export class ClassroomSessionService {
   readonly lastReflectionNotice = signal<string | null>(null);
   readonly masteryClockMs = signal<number>(Date.now());
   private turnsSinceReflection = 0;
+
+  // Phase 4: A-MEM cross-session links & Post-Class Adaptive Quiz
+  readonly crossSessionLinks = signal<readonly ClassroomCrossSessionLink[]>([]);
+  readonly isLinkingAmem = signal(false);
+  readonly quizState = signal<ClassroomQuizState | null>(null);
+  readonly isGeneratingQuiz = signal(false);
+  readonly isGradingQuiz = signal(false);
 
   readonly effectiveMasterySnapshots = computed<readonly EffectiveMasterySnapshot[]>(() => {
     const now = this.masteryClockMs();
@@ -417,6 +434,7 @@ export class ClassroomSessionService {
       }
       this.applyBundle(bundle);
       this.scheduleInactivityTimers();
+      void this.refreshCrossSessionLinks();
       return true;
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to load classroom session.');
@@ -479,6 +497,9 @@ export class ClassroomSessionService {
       this.session.set(updated);
     }
     void this.runLearnerReflection('stage_change');
+    if (evalRes.nextStage === 'reflect' && !this.quizState()) {
+      void this.generateAdaptiveQuiz();
+    }
     this.scheduleInactivityTimers();
   }
 
@@ -510,6 +531,8 @@ export class ClassroomSessionService {
     if (updated) {
       this.session.set(updated);
     }
+
+    void this.refreshCrossSessionLinks();
 
     if (!this.l2TraceByConcept.has(slide.conceptId) && this.l1TraceId) {
       const l2 = await this.db.appendTrace({
@@ -783,6 +806,7 @@ export class ClassroomSessionService {
             zpdDirective: activeSnapshot?.zpdDirective ?? null,
             effectiveMastery: activeSnapshot?.effectiveMastery ?? null,
             learnerProfile: this.learnerProfile(),
+            crossSessionLinks: this.crossSessionLinks(),
           });
           this.lastPromptTokens.set(assembled.estimatedInputTokens);
 
@@ -983,6 +1007,8 @@ export class ClassroomSessionService {
       stageLearnerTurns: overrides.stageLearnerTurns ?? this.stageLearnerTurns(),
       autoNudgeEnabled: this.autoNudgeEnabled(),
       learnerProfile: this.learnerProfile(),
+      crossSessionLinks: this.crossSessionLinks(),
+      quizState: this.quizState(),
     };
   }
 
@@ -1117,6 +1143,14 @@ export class ClassroomSessionService {
     this.stageLearnerTurns.set(p2.stageLearnerTurns);
     this.autoNudgeEnabled.set(p2.autoNudgeEnabled);
     this.learnerProfile.set(readLearnerProfile(bundle.session.metadata));
+    const rawLinks = bundle.session.metadata['crossSessionLinks'];
+    this.crossSessionLinks.set(
+      Array.isArray(rawLinks) ? (rawLinks as ClassroomCrossSessionLink[]) : [],
+    );
+    const rawQuiz = bundle.session.metadata['quizState'];
+    this.quizState.set(
+      rawQuiz && typeof rawQuiz === 'object' ? (rawQuiz as ClassroomQuizState) : null,
+    );
     this.turnsSinceReflection = 0;
     this.lastReflectionNotice.set(null);
     this.masteryClockMs.set(Date.now());
@@ -1165,5 +1199,120 @@ export class ClassroomSessionService {
 
     const lastSpeaker = entries.at(-1)?.speaker ?? 'teacher';
     this.activeSpeaker.set(lastSpeaker === 'system' ? 'teacher' : lastSpeaker);
+  }
+
+  // ---- Phase 4: A-MEM, Adaptive Quiz, Markdown Export ----
+
+  async refreshCrossSessionLinks(): Promise<void> {
+    const session = this.session();
+    const activeSlide = this.activeSlide();
+    if (!session || !activeSlide || this.isLinkingAmem()) return;
+
+    const concept = this.concepts().find((c) => c.id === activeSlide.conceptId);
+    if (!concept) return;
+
+    this.isLinkingAmem.set(true);
+    try {
+      const links = await this.amem.findCrossSessionLinks(session.id, concept, 3);
+      this.crossSessionLinks.set(links);
+      await this.persistMetadata();
+    } catch (err) {
+      console.warn('[ClassroomSession] A-MEM link refresh failed:', err);
+    } finally {
+      this.isLinkingAmem.set(false);
+    }
+  }
+
+  async generateAdaptiveQuiz(): Promise<ClassroomQuizState | null> {
+    const session = this.session();
+    if (!session || this.isGeneratingQuiz()) return null;
+
+    this.isGeneratingQuiz.set(true);
+    try {
+      const state = await this.quizService.generateQuiz({
+        sessionTitle: session.title,
+        concepts: this.concepts(),
+        slides: this.slides(),
+        snapshots: this.effectiveMasterySnapshots(),
+        learnerProfile: this.learnerProfile(),
+        maxQuestions: 4,
+      });
+      this.quizState.set(state);
+      await this.persistMetadata();
+      return state;
+    } catch (err) {
+      console.warn('[ClassroomSession] Quiz generation failed:', err);
+      return null;
+    } finally {
+      this.isGeneratingQuiz.set(false);
+    }
+  }
+
+  async submitQuizAnswer(params: {
+    readonly questionId: string;
+    readonly userAnswer: string;
+    readonly selectedOptionIndex: number | null;
+  }): Promise<void> {
+    const current = this.quizState();
+    if (!current || this.isGradingQuiz()) return;
+    if (current.answers.some((a) => a.questionId === params.questionId)) return;
+
+    const question = current.questions.find((q) => q.id === params.questionId);
+    if (!question) return;
+
+    this.isGradingQuiz.set(true);
+    try {
+      const graded = await this.quizService.gradeAnswer(question, {
+        userAnswer: params.userAnswer,
+        selectedOptionIndex: params.selectedOptionIndex,
+      });
+      const nextAnswers = [...current.answers, graded];
+      const completedAt =
+        nextAnswers.length >= current.questions.length ? Date.now() : current.completedAt;
+      this.quizState.set({ ...current, answers: nextAnswers, completedAt });
+
+      // Update concept mastery immediately from quiz evidence
+      await this.applyMasteryEvent(
+        question.conceptId,
+        graded.isCorrect ? 'strong_explanation' : 'struggled',
+      );
+      await this.persistMetadata();
+    } catch (err) {
+      console.warn('[ClassroomSession] Quiz grading failed:', err);
+    } finally {
+      this.isGradingQuiz.set(false);
+    }
+  }
+
+  buildMarkdownExport(): { readonly filename: string; readonly markdown: string } | null {
+    const session = this.session();
+    const plan = this.lessonPlan();
+    if (!session || !plan) return null;
+
+    const markdown = buildClassroomMarkdownExport({
+      session,
+      lessonPlan: plan,
+      snapshots: this.effectiveMasterySnapshots(),
+      learnerProfile: this.learnerProfile(),
+      crossSessionLinks: this.crossSessionLinks(),
+      quiz: this.quizState(),
+      dialogEntries: this.dialogEntries(),
+    });
+    return { filename: slugifyClassroomFilename(session.title), markdown };
+  }
+
+  exportSessionMarkdown(): void {
+    const payload = this.buildMarkdownExport();
+    if (!payload || typeof document === 'undefined') return;
+
+    const blob = new Blob([payload.markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = payload.filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }

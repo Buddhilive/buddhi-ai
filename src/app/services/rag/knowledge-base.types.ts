@@ -1,5 +1,6 @@
 import type { KnowledgeBaseBackup, RestoreMode } from '../backup.types';
 import type {
+  ClassroomBackup,
   ClassroomCreateSessionInput,
   ClassroomUpdateSessionInput,
   LearnerMasteryRecord,
@@ -403,6 +404,18 @@ export type KbWorkerRequest =
       readonly id: number;
       readonly type: 'classroomUpsertMastery';
       readonly payload: { readonly rows: readonly LearnerMasteryRecord[] };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomExportAll';
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomRestoreAll';
+      readonly payload: {
+        readonly backup: ClassroomBackup;
+        readonly mode: 'merge' | 'replace';
+      };
     };
 
 export type KbWorkerResponse =

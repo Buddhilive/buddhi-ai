@@ -214,3 +214,85 @@ export interface ClassroomLearnerProfile {
 export interface ClassroomUpsertMasteryInput {
   readonly rows: readonly LearnerMasteryRecord[];
 }
+
+// ---- Phase 4: Cross-Session Intelligence & Evaluation ----
+
+export interface ClassroomCrossSessionLink {
+  readonly id: string;
+  readonly sourceConceptId: string;
+  readonly sourceConceptLabel: string;
+  readonly targetSessionId: string;
+  readonly targetSessionTitle: string;
+  readonly targetConceptId: string | null;
+  readonly targetLabel: string;
+  readonly snippet: string;
+  readonly relation: 'builds_on' | 'related_to' | 'revisits_weakness';
+  readonly score: number;
+  readonly source: 'vector' | 'hybrid' | 'lexical';
+  readonly createdAt: number;
+}
+
+export type ClassroomQuizQuestionType = 'mcq' | 'short_answer';
+
+export interface ClassroomQuizQuestion {
+  readonly id: string;
+  readonly conceptId: string;
+  readonly conceptLabel: string;
+  readonly type: ClassroomQuizQuestionType;
+  readonly prompt: string;
+  readonly options?: readonly string[];
+  readonly correctOptionIndex?: number;
+  readonly expectedAnswer: string;
+  readonly keyTerms: readonly string[];
+  readonly targetReason: string;
+}
+
+export interface ClassroomQuizAnswerRecord {
+  readonly questionId: string;
+  readonly conceptId: string;
+  readonly userAnswer: string;
+  readonly selectedOptionIndex: number | null;
+  readonly isCorrect: boolean;
+  readonly score: number;
+  readonly feedback: string;
+  readonly gradedBy: 'deterministic' | 'slm' | 'heuristic';
+  readonly answeredAt: number;
+}
+
+export interface ClassroomQuizState {
+  readonly id: string;
+  readonly generatedBy: 'slm' | 'heuristic';
+  readonly generatedAt: number;
+  readonly questions: readonly ClassroomQuizQuestion[];
+  readonly answers: readonly ClassroomQuizAnswerRecord[];
+  readonly completedAt: number | null;
+}
+
+export interface ClassroomBackup {
+  readonly sessions: readonly ClassroomSessionRecord[];
+  readonly concepts: readonly Omit<ConceptGraphNodeRecord, 'hasEmbedding'>[];
+  readonly mastery: readonly LearnerMasteryRecord[];
+  readonly traces: readonly Omit<TraceForestNodeRecord, 'hasEmbedding'>[];
+}
+
+export interface ClassroomBenchmarkItem {
+  readonly id: string;
+  readonly category: 'ttft' | 'persona_alignment' | 'grounding_fidelity' | 'depth_guardrail' | 'prompt_budget';
+  readonly label: string;
+  readonly passed: boolean;
+  readonly detail: string;
+  readonly value: number;
+  readonly target: number;
+  readonly unit: string;
+}
+
+export interface ClassroomBenchmarkReport {
+  readonly mode: 'deterministic' | 'live_slm';
+  readonly modelId: string | null;
+  readonly runAt: number;
+  readonly ttftMs: number | null;
+  readonly personaHoldRate: number;
+  readonly groundingFidelity: number;
+  readonly allPassed: boolean;
+  readonly items: readonly ClassroomBenchmarkItem[];
+}

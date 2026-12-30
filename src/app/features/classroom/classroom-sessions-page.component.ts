@@ -2,6 +2,7 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import {
+  LucideActivity,
   LucideArrowRight,
   LucideGraduationCap,
   LucidePlus,
@@ -14,10 +15,19 @@ import { LkIcon } from '../../components/ui/icon/icon';
 import { LkSidebarTrigger } from '../../components/ui/sidebar';
 import { ClassroomDbService } from '../../services/classroom/classroom-db.service';
 import type { ClassroomSessionRecord } from '../../services/classroom/classroom.types';
+import { ClassroomBenchmarkModalComponent } from './components/classroom-benchmark-modal.component';
 
 @Component({
   selector: 'app-classroom-sessions-page',
-  imports: [FormsModule, RouterLink, LkBadge, LkButton, LkIcon, LkSidebarTrigger],
+  imports: [
+    FormsModule,
+    RouterLink,
+    LkBadge,
+    LkButton,
+    LkIcon,
+    LkSidebarTrigger,
+    ClassroomBenchmarkModalComponent,
+  ],
   host: {
     class: 'flex h-full min-h-0 flex-col bg-background text-foreground',
   },
@@ -29,10 +39,22 @@ import type { ClassroomSessionRecord } from '../../services/classroom/classroom.
         <h1 class="text-base font-semibold">2D Classroom</h1>
         <span lkBadge variant="secondary" class="text-[10px]">MVP</span>
       </div>
-      <a lkButton size="sm" routerLink="/app/classroom/new">
-        <lk-icon [icon]="PlusIcon" size="xs" />
-        New Lesson
-      </a>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          lkButton
+          variant="outline"
+          size="sm"
+          (click)="showBenchmark.set(true)"
+        >
+          <lk-icon [icon]="ActivityIcon" size="xs" />
+          Benchmark
+        </button>
+        <a lkButton size="sm" routerLink="/app/classroom/new">
+          <lk-icon [icon]="PlusIcon" size="xs" />
+          New Lesson
+        </a>
+      </div>
     </header>
 
     <div class="flex-1 overflow-y-auto p-6">
@@ -131,6 +153,10 @@ import type { ClassroomSessionRecord } from '../../services/classroom/classroom.
         }
       </div>
     </div>
+
+    @if (showBenchmark()) {
+      <app-classroom-benchmark-modal (closed)="showBenchmark.set(false)" />
+    }
   `,
 })
 export class ClassroomSessionsPageComponent implements OnInit {
@@ -142,6 +168,9 @@ export class ClassroomSessionsPageComponent implements OnInit {
   readonly SearchIcon = LucideSearch;
   readonly TrashIcon = LucideTrash2;
   readonly ArrowIcon = LucideArrowRight;
+  readonly ActivityIcon = LucideActivity;
+
+  readonly showBenchmark = signal(false);
 
   readonly sessions = signal<readonly ClassroomSessionRecord[]>([]);
   readonly loading = signal(true);

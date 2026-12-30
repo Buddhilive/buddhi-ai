@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import { KnowledgeBaseService } from '../rag/knowledge-base.service';
 import type {
+  ClassroomBackup,
   ClassroomCreateSessionInput,
   ClassroomSampledChunk,
   ClassroomSessionBundle,
@@ -87,6 +88,21 @@ export class ClassroomDbService {
       id: 0,
       type: 'classroomUpsertMastery',
       payload: { rows },
+    });
+  }
+
+  exportAllForBackup(): Promise<ClassroomBackup> {
+    return this.kb.executeWorkerRpc<ClassroomBackup>({
+      id: 0,
+      type: 'classroomExportAll',
+    });
+  }
+
+  restoreFromBackup(backup: ClassroomBackup, mode: 'merge' | 'replace'): Promise<number> {
+    return this.kb.executeWorkerRpc<number>({
+      id: 0,
+      type: 'classroomRestoreAll',
+      payload: { backup, mode },
     });
   }
 }

@@ -1,5 +1,6 @@
 import type { PGlite } from '@electric-sql/pglite';
 import type {
+  ClassroomBackup,
   ClassroomCreateSessionInput,
   ClassroomPedagogicalStage,
   ClassroomSampledChunk,
@@ -526,4 +527,143 @@ export async function handleClassroomUpsertMastery(
     }
   }
   return saved;
+}
+
+export async function handleClassroomExportAll(db: PGlite): Promise<ClassroomBackup> {
+  const [sessionsRes, conceptsRes, masteryRes, tracesRes] = await Promise.all([
+    db.query<Record<string, unknown>>(
+      `SELECT * FROM classroom_sessions ORDER BY updated_at DESC, id ASC;`,
+    ),
+    db.query<Record<string, unknown>>(
+      `SELECT id, session_id, label, summary, order_index, prerequisite_ids,
+              difficulty, source_chunk_ids, metadata, created_at, updated_at
+       FROM concept_graph_nodes ORDER BY session_id ASC, order_index ASC, id ASC;`,
+    ),
+    db.query<Record<string, unknown>>(`SELECT * FROM learner_mastery ORDER BY session_id ASC, id ASC;`),
+    db.query<Record<string, unknown>>(
+      `SELECT id, session_id, parent_id, level, role, speaker_id,
+              concept_id, content, metadata, created_at
+       FROM trace_forest_nodes ORDER BY session_id ASC, created_at ASC, id ASC;`,
+    ),
+  ]);
+
+  const stripEmbed = <T extends { hasEmbedding: boolean }>(row: T): Omit<T, 'hasEmbedding'> => {
+    const { hasEmbedding: _h, ...rest } = row;
+    return rest;
+  };
+
+  return {
+    sessions: sessionsRes.rows.map(mapSessionRow),
+    concepts: conceptsRes.rows.map((r) => stripEmbed(mapConceptRow(r))),
+    mastery: masteryRes.rows.map(mapMasteryRow),
+    traces: tracesRes.rows.map((r) => stripEmbed(mapTraceRow(r))),
+  };
+}
+
+export async function handleClassroomRestoreAll(
+  db: PGlite,
+  backup: ClassroomBackup,
+  mode: 'merge' | 'replace',
+): Promise<number> {
+  if (mode === 'replace') {
+    await db.exec(`
+      DELETE FROM trace_forest_nodes;
+      DELETE FROM learner_mastery;
+      DELETE FROM concept_graph_nodes;
+      DELETE FROM classroom_sessions;
+    `);
+  }
+
+  for (const s of backup.sessions ?? []) {
+    await db.query(
+      `INSERT INTO classroom_sessions (
+         id, title, topic, document_ids, stage, status, active_concept_id,
+         lesson_plan, metadata, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4::text[], $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         topic = EXCLUDED.topic,
+         document_ids = EXCLUDED.document_ids,
+         stage = EXCLUDED.stage,
+         status = EXCLUDED.status,
+         active_concept_id = EXCLUDED.active_concept_id,
+         lesson_plan = EXCLUDED.lesson_plan,
+         metadata = EXCLUDED.metadata,
+         updated_at = EXCLUDED.updated_at;`,
+      [
+        s.id,
+        s.title,
+        s.topic,
+        s.documentIds,
+        s.stage,
+        s.status,
+        s.activeConceptId,
+        JSON.stringify(s.lessonPlan),
+        JSON.stringify(s.metadata),
+        s.createdAt,
+        s.updatedAt,
+      ],
+    );
+  }
+
+  for (const c of backup.concepts ?? []) {
+    await db.query(
+      `INSERT INTO concept_graph_nodes (
+         id, session_id, label, summary, order_index, prerequisite_ids,
+         difficulty, source_chunk_ids, metadata, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8::text[], $9::jsonb, $10, $11)
+       ON CONFLICT (id) DO UPDATE SET
+         label = EXCLUDED.label,
+         summary = EXCLUDED.summary,
+         order_index = EXCLUDED.order_index,
+         prerequisite_ids = EXCLUDED.prerequisite_ids,
+         difficulty = EXCLUDED.difficulty,
+         source_chunk_ids = EXCLUDED.source_chunk_ids,
+         metadata = EXCLUDED.metadata,
+         updated_at = EXCLUDED.updated_at;`,
+      [
+        c.id,
+        c.sessionId,
+        c.label,
+        c.summary,
+        c.orderIndex,
+        c.prerequisiteIds,
+        c.difficulty,
+        c.sourceChunkIds,
+        JSON.stringify(c.metadata),
+        c.createdAt,
+        c.updatedAt,
+      ],
+    );
+  }
+
+  if ((backup.mastery?.length ?? 0) > 0) {
+    await handleClassroomUpsertMastery(db, backup.mastery);
+  }
+
+  for (const t of backup.traces ?? []) {
+    await db.query(
+      `INSERT INTO trace_forest_nodes (
+         id, session_id, parent_id, level, role, speaker_id,
+         concept_id, content, metadata, created_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+       ON CONFLICT (id) DO UPDATE SET
+         content = EXCLUDED.content,
+         metadata = EXCLUDED.metadata;`,
+      [
+        t.id,
+        t.sessionId,
+        t.parentId,
+        t.level,
+        t.role,
+        t.speakerId,
+        t.conceptId,
+        t.content,
+        JSON.stringify(t.metadata),
+        t.createdAt,
+      ],
+    );
+  }
+
+  return backup.sessions?.length ?? 0;
 }

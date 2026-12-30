@@ -17,6 +17,7 @@ import { LkButton } from '../../../components/ui/button';
 import { LkIcon } from '../../../components/ui/icon/icon';
 import type {
   ClassroomCitation,
+  ClassroomCrossSessionLink,
   ClassroomLearnerProfile,
   EffectiveMasterySnapshot,
   TraceForestNodeRecord,
@@ -260,6 +261,54 @@ interface TraceTreeGroup {
                 </ul>
               </section>
             }
+
+            <section class="space-y-1.5 border-t border-border/60 pt-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-[10px] font-semibold uppercase tracking-wide text-primary">
+                  Cross-Session Links (A-MEM)
+                </h3>
+                <button
+                  type="button"
+                  lkButton
+                  variant="ghost"
+                  size="sm"
+                  class="h-6 gap-1 px-1.5 text-[10px]"
+                  [disabled]="isLinkingAmem()"
+                  (click)="refreshLinks.emit()"
+                >
+                  <lk-icon
+                    [icon]="isLinkingAmem() ? SpinnerIcon : RefreshIcon"
+                    size="xs"
+                    [class.animate-spin]="isLinkingAmem()"
+                  />
+                  Refresh Links
+                </button>
+              </div>
+              @if (crossSessionLinks().length === 0) {
+                <p class="text-[11px] text-muted-foreground">
+                  No related prior sessions linked yet.
+                </p>
+              } @else {
+                <ul class="space-y-1.5">
+                  @for (link of crossSessionLinks(); track link.id) {
+                    <li class="rounded border border-border bg-muted/20 p-2 text-[11px]">
+                      <div class="flex items-center justify-between gap-1.5">
+                        <span class="truncate font-medium">{{ link.targetLabel }}</span>
+                        <span lkBadge variant="outline" class="shrink-0 px-1 py-0 text-[9px]">
+                          {{ link.relation }}
+                        </span>
+                      </div>
+                      <p class="mt-0.5 text-[10px] text-muted-foreground">
+                        {{ link.targetSessionTitle }} · {{ link.source }}
+                      </p>
+                      <p class="mt-1 line-clamp-2 text-[10px] text-muted-foreground">
+                        {{ link.snippet }}
+                      </p>
+                    </li>
+                  }
+                </ul>
+              }
+            </section>
           </div>
         }
 
@@ -355,7 +404,10 @@ export class ClassroomMasteryDrawerComponent {
   readonly traces = input.required<readonly TraceForestNodeRecord[]>();
   readonly isReflecting = input<boolean>(false);
   readonly reflectionNotice = input<string | null>(null);
+  readonly crossSessionLinks = input<readonly ClassroomCrossSessionLink[]>([]);
+  readonly isLinkingAmem = input<boolean>(false);
   readonly analyzeNow = output<void>();
+  readonly refreshLinks = output<void>();
 
   readonly BrainIcon = LucideBrain;
   readonly SparklesIcon = LucideSparkles;

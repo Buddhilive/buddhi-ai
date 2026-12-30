@@ -7,6 +7,7 @@ import {
   LucideBell,
   LucideBellOff,
   LucideCheckCircle2,
+  LucideDownload,
   LucideGraduationCap,
   LucideLoader2,
   LucideSend,
@@ -19,6 +20,7 @@ import { ClassroomSessionService } from '../../services/classroom/classroom-sess
 import type { ClassroomPedagogicalStage } from '../../services/classroom/classroom.types';
 import { ClassroomDialogBoxComponent } from './components/classroom-dialog-box.component';
 import { ClassroomMasteryDrawerComponent } from './components/classroom-mastery-drawer.component';
+import { ClassroomQuizDrawerComponent } from './components/classroom-quiz-drawer.component';
 import { ClassroomSimulationCanvasComponent } from './components/classroom-simulation-canvas.component';
 import { ClassroomWhiteboardComponent } from './components/classroom-whiteboard.component';
 
@@ -51,6 +53,7 @@ const MENTION_CHIPS: readonly {
     ClassroomSimulationCanvasComponent,
     ClassroomWhiteboardComponent,
     ClassroomMasteryDrawerComponent,
+    ClassroomQuizDrawerComponent,
     ClassroomDialogBoxComponent,
   ],
   host: {
@@ -123,6 +126,20 @@ const MENTION_CHIPS: readonly {
             <span class="hidden lg:inline">
               {{ store.autoNudgeEnabled() ? 'Nudge On' : 'Nudge Off' }}
             </span>
+          </button>
+
+          <!-- Export Markdown Notes -->
+          <button
+            type="button"
+            lkButton
+            variant="outline"
+            size="sm"
+            class="h-8 gap-1 px-2 text-xs"
+            title="Export lesson notes, mastery summary, quiz, and transcript as Markdown"
+            (click)="onExportMarkdown()"
+          >
+            <lk-icon [icon]="DownloadIcon" size="xs" />
+            <span class="hidden sm:inline">Export</span>
           </button>
         </div>
       }
@@ -228,22 +245,34 @@ const MENTION_CHIPS: readonly {
               type="button"
               role="tab"
               [attr.aria-selected]="sideTab() === 'mastery'"
-              class="flex flex-1 items-center justify-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+              class="flex flex-1 items-center justify-center gap-1.5 border-b-2 px-2 py-2 text-xs font-medium transition-colors"
               [class]="sideTab() === 'mastery'
                 ? 'border-primary text-foreground'
                 : 'border-transparent text-muted-foreground hover:text-foreground'"
               (click)="sideTab.set('mastery')"
             >
-              <span>Mastery &amp; Trace</span>
+              <span>Mastery</span>
               @if (store.dueConceptCount() > 0) {
                 <span
                   lkBadge
                   variant="outline"
                   class="border-amber-500/50 px-1 py-0 text-[9px] text-amber-600 dark:text-amber-400"
                 >
-                  {{ store.dueConceptCount() }} due
+                  {{ store.dueConceptCount() }}
                 </span>
               }
+            </button>
+            <button
+              type="button"
+              role="tab"
+              [attr.aria-selected]="sideTab() === 'quiz'"
+              class="flex flex-1 items-center justify-center gap-1 border-b-2 px-2 py-2 text-xs font-medium transition-colors"
+              [class]="sideTab() === 'quiz'
+                ? 'border-primary text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'"
+              (click)="sideTab.set('quiz')"
+            >
+              <span>Quiz</span>
             </button>
           </div>
 
@@ -255,7 +284,7 @@ const MENTION_CHIPS: readonly {
               [generatedBy]="store.lessonPlan()?.generatedBy ?? null"
               (slideChange)="onSlideChange($event)"
             />
-          } @else {
+          } @else if (sideTab() === 'mastery') {
             <app-classroom-mastery-drawer
               class="min-h-0 flex-1"
               [snapshots]="store.effectiveMasterySnapshots()"
@@ -264,7 +293,19 @@ const MENTION_CHIPS: readonly {
               [traces]="store.traces()"
               [isReflecting]="store.isReflecting()"
               [reflectionNotice]="store.lastReflectionNotice()"
+              [crossSessionLinks]="store.crossSessionLinks()"
+              [isLinkingAmem]="store.isLinkingAmem()"
               (analyzeNow)="onAnalyzeNow()"
+              (refreshLinks)="onRefreshLinks()"
+            />
+          } @else {
+            <app-classroom-quiz-drawer
+              class="min-h-0 flex-1"
+              [quiz]="store.quizState()"
+              [isGenerating]="store.isGeneratingQuiz()"
+              [isGrading]="store.isGradingQuiz()"
+              (generateQuiz)="onGenerateQuiz()"
+              (submitAnswer)="onSubmitQuizAnswer($event)"
             />
           }
         </aside>
@@ -284,11 +325,12 @@ export class ClassroomWorkspacePageComponent implements OnInit, OnDestroy {
   readonly BellOffIcon = LucideBellOff;
   readonly AlertIcon = LucideAlertCircle;
   readonly CheckIcon = LucideCheckCircle2;
+  readonly DownloadIcon = LucideDownload;
 
   readonly stages = STAGES;
   readonly mentionChips = MENTION_CHIPS;
   readonly draft = signal('');
-  readonly sideTab = signal<'whiteboard' | 'mastery'>('whiteboard');
+  readonly sideTab = signal<'whiteboard' | 'mastery' | 'quiz'>('whiteboard');
 
   async ngOnInit(): Promise<void> {
     const id = this.route.snapshot.paramMap.get('id');
@@ -318,6 +360,29 @@ export class ClassroomWorkspacePageComponent implements OnInit, OnDestroy {
 
   onStageClick(stage: ClassroomPedagogicalStage): void {
     void this.store.setStage(stage);
+    if (stage === 'reflect') {
+      this.sideTab.set('quiz');
+    }
+  }
+
+  onExportMarkdown(): void {
+    this.store.exportSessionMarkdown();
+  }
+
+  onRefreshLinks(): void {
+    void this.store.refreshCrossSessionLinks();
+  }
+
+  onGenerateQuiz(): void {
+    void this.store.generateAdaptiveQuiz();
+  }
+
+  onSubmitQuizAnswer(payload: {
+    readonly questionId: string;
+    readonly userAnswer: string;
+    readonly selectedOptionIndex: number | null;
+  }): void {
+    void this.store.submitQuizAnswer(payload);
   }
 
   onToggleAutoNudge(): void {
