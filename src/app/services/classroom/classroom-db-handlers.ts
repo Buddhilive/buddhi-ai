@@ -484,3 +484,46 @@ export async function handleClassroomAppendTrace(
   );
   return mapTraceRow(res.rows[0]);
 }
+
+export async function handleClassroomUpsertMastery(
+  db: PGlite,
+  rows: readonly LearnerMasteryRecord[],
+): Promise<LearnerMasteryRecord[]> {
+  if (rows.length === 0) return [];
+  const saved: LearnerMasteryRecord[] = [];
+  for (const m of rows) {
+    const res = await db.query<Record<string, unknown>>(
+      `INSERT INTO learner_mastery (
+         id, concept_id, session_id, mastery, confidence, stability,
+         misconceptions, attempts, last_reviewed_at, next_review_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11)
+       ON CONFLICT (concept_id) DO UPDATE SET
+         mastery = EXCLUDED.mastery,
+         confidence = EXCLUDED.confidence,
+         stability = EXCLUDED.stability,
+         misconceptions = EXCLUDED.misconceptions,
+         attempts = EXCLUDED.attempts,
+         last_reviewed_at = EXCLUDED.last_reviewed_at,
+         next_review_at = EXCLUDED.next_review_at,
+         updated_at = EXCLUDED.updated_at
+       RETURNING *;`,
+      [
+        m.id,
+        m.conceptId,
+        m.sessionId,
+        m.mastery,
+        m.confidence,
+        m.stability,
+        JSON.stringify(m.misconceptions),
+        m.attempts,
+        m.lastReviewedAt,
+        m.nextReviewAt,
+        m.updatedAt,
+      ],
+    );
+    if (res.rows[0]) {
+      saved.push(mapMasteryRow(res.rows[0]));
+    }
+  }
+  return saved;
+}

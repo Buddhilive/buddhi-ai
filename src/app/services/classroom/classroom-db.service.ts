@@ -6,6 +6,7 @@ import type {
   ClassroomSessionBundle,
   ClassroomSessionRecord,
   ClassroomUpdateSessionInput,
+  LearnerMasteryRecord,
   TraceForestNodeRecord,
 } from './classroom.types';
 
@@ -78,6 +79,14 @@ export class ClassroomDbService {
       id: 0,
       type: 'classroomAppendTrace',
       payload: { node },
+    });
+  }
+
+  upsertMastery(rows: readonly LearnerMasteryRecord[]): Promise<LearnerMasteryRecord[]> {
+    return this.kb.executeWorkerRpc<LearnerMasteryRecord[]>({
+      id: 0,
+      type: 'classroomUpsertMastery',
+      payload: { rows },
     });
   }
 }

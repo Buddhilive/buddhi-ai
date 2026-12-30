@@ -8,11 +8,14 @@ import {
 } from '../ai-persona/classroom-personas';
 import { ClassroomDbService } from './classroom-db.service';
 import { assembleClassroomPrompt } from './classroom-prompt-assembler';
+import { ClassroomReflectionService } from './classroom-reflection.service';
 import { ClassroomSynthesizerService } from './classroom-synthesizer.service';
 import { ensureSlideMisconception } from './classroom-synthesizer.utils';
 import {
   capOutputTokens,
+  computeEffectiveMasteryDeterministic,
   ensureClassroomWasmReady,
+  evaluateMasteryTransitionDeterministic,
   evaluateStageDeterministic,
   routeSpeakerDeterministic,
   type ClassroomSpeakerCounts,
@@ -21,6 +24,7 @@ import type {
   ClassroomAvatarRole,
   ClassroomCitation,
   ClassroomDialogEntry,
+  ClassroomLearnerProfile,
   ClassroomLessonPlan,
   ClassroomPedagogicalStage,
   ClassroomPeerReaction,
@@ -30,10 +34,22 @@ import type {
   ClassroomSlideCard,
   ClassroomSpeakerRole,
   ConceptGraphNodeRecord,
+  EffectiveMasterySnapshot,
   LearnerMasteryRecord,
+  MasteryTransitionEvent,
   SlideMisconceptionCard,
   TraceForestNodeRecord,
+  ZpdBand,
 } from './classroom.types';
+
+const DEFAULT_LEARNER_PROFILE: ClassroomLearnerProfile = {
+  strengths: [],
+  weaknesses: [],
+  misconceptions: [],
+  source: 'heuristic',
+  lastAnalyzedAt: null,
+  analyzedTurnCount: 0,
+};
 
 const DEFAULT_SPEAKER_COUNTS: ClassroomSpeakerCounts = {
   teacher: 0,
@@ -131,10 +147,26 @@ function learnerAddressedMisconception(
   return (hasCorrectionCue && matchedKeywords >= 1) || matchedKeywords >= 2;
 }
 
+function readLearnerProfile(metadata: Record<string, unknown>): ClassroomLearnerProfile {
+  const raw = metadata['learnerProfile'] as Partial<ClassroomLearnerProfile> | undefined;
+  if (!raw || typeof raw !== 'object') return DEFAULT_LEARNER_PROFILE;
+  const toStrings = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  return {
+    strengths: toStrings(raw.strengths),
+    weaknesses: toStrings(raw.weaknesses),
+    misconceptions: toStrings(raw.misconceptions),
+    source: raw.source === 'slm' ? 'slm' : 'heuristic',
+    lastAnalyzedAt: typeof raw.lastAnalyzedAt === 'number' ? raw.lastAnalyzedAt : null,
+    analyzedTurnCount: Number(raw.analyzedTurnCount ?? 0),
+  };
+}
+
 @Injectable({ providedIn: 'root' })
 export class ClassroomSessionService {
   private readonly db = inject(ClassroomDbService);
   private readonly synthesizer = inject(ClassroomSynthesizerService);
+  private readonly reflection = inject(ClassroomReflectionService);
   private readonly coordinator = inject(ModelEngineCoordinatorService);
 
   readonly session = signal<ClassroomSessionRecord | null>(null);
@@ -161,6 +193,60 @@ export class ClassroomSessionService {
   readonly lastTurnReason = signal<string | null>(null);
   readonly lastPromptTokens = signal<number>(0);
   readonly inactivityNudgeSent = signal<boolean>(false);
+
+  // Phase 3: Closed-Loop Memory, Mastery & Adaptive ZPD state
+  readonly learnerProfile = signal<ClassroomLearnerProfile>(DEFAULT_LEARNER_PROFILE);
+  readonly isReflecting = signal<boolean>(false);
+  readonly lastReflectionNotice = signal<string | null>(null);
+  readonly masteryClockMs = signal<number>(Date.now());
+  private turnsSinceReflection = 0;
+
+  readonly effectiveMasterySnapshots = computed<readonly EffectiveMasterySnapshot[]>(() => {
+    const now = this.masteryClockMs();
+    const conceptList = this.concepts();
+    const masteryByConcept = new Map(this.mastery().map((m) => [m.conceptId, m]));
+    return conceptList.map((c) => {
+      const m = masteryByConcept.get(c.id);
+      const rawMastery = m?.mastery ?? 0;
+      const stability = m?.stability ?? 1;
+      const lastReviewedAt = m?.lastReviewedAt ?? null;
+      const calc = computeEffectiveMasteryDeterministic({
+        rawMastery,
+        stabilityDays: stability,
+        lastReviewedAt,
+        nowMs: now,
+      });
+      return {
+        conceptId: c.id,
+        conceptLabel: c.label,
+        rawMastery,
+        effectiveMastery: calc.effectiveMastery,
+        confidence: m?.confidence ?? 0,
+        stability,
+        retention: calc.retention,
+        daysElapsed: calc.daysElapsed,
+        isDue: calc.isDue,
+        attempts: m?.attempts ?? 0,
+        misconceptions: m?.misconceptions ?? [],
+        lastReviewedAt,
+        nextReviewAt: m?.nextReviewAt ?? null,
+        zpdBand: calc.zpdBand,
+        zpdDirective: calc.zpdDirective,
+      };
+    });
+  });
+
+  readonly activeMasterySnapshot = computed<EffectiveMasterySnapshot | null>(() => {
+    const activeId = this.activeSlide()?.conceptId;
+    if (!activeId) return null;
+    return this.effectiveMasterySnapshots().find((s) => s.conceptId === activeId) ?? null;
+  });
+
+  readonly activeZpdBand = computed<ZpdBand>(() => this.activeMasterySnapshot()?.zpdBand ?? 'low');
+
+  readonly dueConceptCount = computed<number>(
+    () => this.effectiveMasterySnapshots().filter((s) => s.isDue).length,
+  );
 
   readonly slides = computed<readonly ClassroomSlideCard[]>(() => this.lessonPlan()?.slides ?? []);
   readonly activeSlide = computed<ClassroomSlideCard | null>(() => {
@@ -392,6 +478,7 @@ export class ClassroomSessionService {
     if (updated) {
       this.session.set(updated);
     }
+    void this.runLearnerReflection('stage_change');
     this.scheduleInactivityTimers();
   }
 
@@ -530,12 +617,22 @@ export class ClassroomSessionService {
       ]);
 
       // Check deterministic heuristic resolution of Sam's misconception
+      let misconceptionJustResolved = false;
       if (activeMisc && !miscResolved && learnerAddressedMisconception(text, activeMisc)) {
         miscResolved = true;
+        misconceptionJustResolved = true;
         this.markMisconceptionResolved(activeMisc.id);
       }
 
-      // Route next speaker deterministically (handles @mentions, stage rules, turn balance)
+      // Immediate deterministic mastery transition on learner turn (hybrid update)
+      if (conceptId) {
+        await this.applyMasteryEvent(
+          conceptId,
+          misconceptionJustResolved ? 'misconception_resolved' : 'learner_turn',
+        );
+      }
+
+      // Route next speaker deterministically (handles @mentions, stage rules, ZPD band, turn balance)
       const route = routeSpeakerDeterministic({
         stage: session.stage,
         learnerMessage: text,
@@ -543,6 +640,7 @@ export class ClassroomSessionService {
         lastSpeaker,
         hasActiveMisconception: Boolean(activeMisc),
         misconceptionResolved: miscResolved,
+        zpdBand: this.activeZpdBand(),
       });
 
       const outcome = await this.generateAgentTurnInternal({
@@ -555,6 +653,9 @@ export class ClassroomSessionService {
       if (outcome.misconceptionResolvedHint && activeMisc && !miscResolved) {
         miscResolved = true;
         this.markMisconceptionResolved(activeMisc.id);
+        if (conceptId) {
+          await this.applyMasteryEvent(conceptId, 'misconception_resolved');
+        }
       }
 
       // Evaluate hybrid 4-stage FSM progression after the turn completes
@@ -569,6 +670,7 @@ export class ClassroomSessionService {
 
       const nextStageTurns = stageEval.changed ? 0 : this.stageLearnerTurns();
       this.stageLearnerTurns.set(nextStageTurns);
+      this.turnsSinceReflection++;
 
       const updatedSession = await this.db.updateSession({
         id: session.id,
@@ -580,6 +682,13 @@ export class ClassroomSessionService {
       });
       if (updatedSession) {
         this.session.set(updatedSession);
+      }
+
+      // Phase 3: auto-run batched Mem0 reflection on stage transition OR every 4 learner turns
+      if (stageEval.changed) {
+        void this.runLearnerReflection('stage_change');
+      } else if (this.turnsSinceReflection >= 4) {
+        void this.runLearnerReflection('turn_batch');
       }
     } catch (err) {
       this.error.set(err instanceof Error ? err.message : 'Failed to send message.');
@@ -656,6 +765,7 @@ export class ClassroomSessionService {
       let retryFeedback: string | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
+          const activeSnapshot = this.activeMasterySnapshot();
           const assembled = assembleClassroomPrompt({
             role: params.speaker,
             stage: session.stage,
@@ -669,6 +779,10 @@ export class ClassroomSessionService {
             learnerMessage: params.learnerMessage,
             turnReason: params.turnReason,
             retryFeedback,
+            zpdBand: activeSnapshot?.zpdBand ?? null,
+            zpdDirective: activeSnapshot?.zpdDirective ?? null,
+            effectiveMastery: activeSnapshot?.effectiveMastery ?? null,
+            learnerProfile: this.learnerProfile(),
           });
           this.lastPromptTokens.set(assembled.estimatedInputTokens);
 
@@ -868,7 +982,111 @@ export class ClassroomSessionService {
       speakerCounts: { ...this.speakerCounts() },
       stageLearnerTurns: overrides.stageLearnerTurns ?? this.stageLearnerTurns(),
       autoNudgeEnabled: this.autoNudgeEnabled(),
+      learnerProfile: this.learnerProfile(),
     };
+  }
+
+  async analyzeLearnerProfileNow(): Promise<void> {
+    await this.runLearnerReflection('manual');
+  }
+
+  private async applyMasteryEvent(
+    conceptId: string,
+    event: MasteryTransitionEvent,
+    extraMisconceptions?: readonly string[],
+  ): Promise<void> {
+    const session = this.session();
+    if (!session) return;
+    const concept = this.concepts().find((c) => c.id === conceptId);
+    const existing = this.mastery().find((m) => m.conceptId === conceptId);
+    const now = Date.now();
+    const transition = evaluateMasteryTransitionDeterministic({
+      currentMastery: existing?.mastery ?? 0,
+      currentConfidence: existing?.confidence ?? 0,
+      currentStability: existing?.stability ?? 1,
+      currentAttempts: existing?.attempts ?? 0,
+      difficulty: concept?.difficulty ?? 0.5,
+      event,
+      nowMs: now,
+    });
+
+    const mergedMisc = extraMisconceptions
+      ? Array.from(new Set([...(existing?.misconceptions ?? []), ...extraMisconceptions])).slice(0, 5)
+      : existing?.misconceptions ?? [];
+
+    const nextRow: LearnerMasteryRecord = {
+      id: existing?.id ?? `mst-${nanoid(10)}`,
+      conceptId,
+      sessionId: session.id,
+      mastery: transition.mastery,
+      confidence: transition.confidence,
+      stability: transition.stability,
+      misconceptions: mergedMisc,
+      attempts: transition.attempts,
+      lastReviewedAt: transition.lastReviewedAt,
+      nextReviewAt: transition.nextReviewAt,
+      updatedAt: now,
+    };
+
+    const saved = await this.db.upsertMastery([nextRow]);
+    const persisted = saved[0] ?? nextRow;
+    this.mastery.update((prev) => {
+      const idx = prev.findIndex((m) => m.conceptId === conceptId);
+      if (idx < 0) return [...prev, persisted];
+      const copy = [...prev];
+      copy[idx] = persisted;
+      return copy;
+    });
+    this.masteryClockMs.set(now);
+  }
+
+  private async runLearnerReflection(
+    trigger: 'stage_change' | 'turn_batch' | 'manual',
+  ): Promise<void> {
+    const session = this.session();
+    if (!session || this.isReflecting()) return;
+    if (this.dialogEntries().length === 0) return;
+
+    this.isReflecting.set(true);
+    this.turnsSinceReflection = 0;
+    try {
+      const activeConcept =
+        this.concepts().find((c) => c.id === this.activeSlide()?.conceptId) ?? null;
+      const out = await this.reflection.extractLearnerProfile({
+        sessionId: session.id,
+        sessionTitle: session.title,
+        activeConcept,
+        dialogEntries: this.dialogEntries(),
+        mastery: this.mastery(),
+        concepts: this.concepts(),
+        resolvedMisconceptionIds: this.resolvedMisconceptionIds(),
+        existingProfile: this.learnerProfile(),
+      });
+
+      this.learnerProfile.set(out.profile);
+      if (activeConcept && (out.masteryEvent || out.conceptMisconceptions.length > 0)) {
+        await this.applyMasteryEvent(
+          activeConcept.id,
+          out.masteryEvent ?? 'reflection_boost',
+          out.conceptMisconceptions,
+        );
+      }
+
+      await this.persistMetadata();
+      const label =
+        trigger === 'stage_change'
+          ? 'Stage reflection updated'
+          : trigger === 'turn_batch'
+            ? 'Turn-batch profile updated'
+            : 'Profile analyzed';
+      this.lastReflectionNotice.set(
+        `${label} (${out.profile.source}${out.mirroredToGlobalMem0 ? ' + Mem0' : ''})`,
+      );
+    } catch (err) {
+      console.warn('[ClassroomSession] Reflection error:', err);
+    } finally {
+      this.isReflecting.set(false);
+    }
   }
 
   private async persistMetadata(): Promise<void> {
@@ -898,6 +1116,10 @@ export class ClassroomSessionService {
     this.speakerCounts.set(p2.speakerCounts);
     this.stageLearnerTurns.set(p2.stageLearnerTurns);
     this.autoNudgeEnabled.set(p2.autoNudgeEnabled);
+    this.learnerProfile.set(readLearnerProfile(bundle.session.metadata));
+    this.turnsSinceReflection = 0;
+    this.lastReflectionNotice.set(null);
+    this.masteryClockMs.set(Date.now());
     this.inactivityNudgeSent.set(false);
     this.lastSilenceResetAt = Date.now();
 

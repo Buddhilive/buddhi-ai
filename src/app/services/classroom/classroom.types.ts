@@ -172,3 +172,45 @@ export interface ClassroomPhase2Metadata {
   readonly stageLearnerTurns: number;
   readonly autoNudgeEnabled: boolean;
 }
+
+// ---- Phase 3: Closed-Loop Memory, Mastery & Adaptive ZPD ----
+
+export type ZpdBand = 'low' | 'mid' | 'high';
+
+export type MasteryTransitionEvent =
+  | 'learner_turn'
+  | 'misconception_resolved'
+  | 'strong_explanation'
+  | 'struggled'
+  | 'reflection_boost';
+
+export interface EffectiveMasterySnapshot {
+  readonly conceptId: string;
+  readonly conceptLabel: string;
+  readonly rawMastery: number;
+  readonly effectiveMastery: number;
+  readonly confidence: number;
+  readonly stability: number;
+  readonly retention: number;
+  readonly daysElapsed: number;
+  readonly isDue: boolean;
+  readonly attempts: number;
+  readonly misconceptions: readonly string[];
+  readonly lastReviewedAt: number | null;
+  readonly nextReviewAt: number | null;
+  readonly zpdBand: ZpdBand;
+  readonly zpdDirective: string;
+}
+
+export interface ClassroomLearnerProfile {
+  readonly strengths: readonly string[];
+  readonly weaknesses: readonly string[];
+  readonly misconceptions: readonly string[];
+  readonly source: 'slm' | 'heuristic';
+  readonly lastAnalyzedAt: number | null;
+  readonly analyzedTurnCount: number;
+}
+
+export interface ClassroomUpsertMasteryInput {
+  readonly rows: readonly LearnerMasteryRecord[];
+}

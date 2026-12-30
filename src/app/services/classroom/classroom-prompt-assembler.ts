@@ -7,10 +7,12 @@ import {
 import type {
   ClassroomAvatarRole,
   ClassroomDialogEntry,
+  ClassroomLearnerProfile,
   ClassroomPedagogicalStage,
   ClassroomSampledChunk,
   ClassroomSlideCard,
   SlideMisconceptionCard,
+  ZpdBand,
 } from './classroom.types';
 
 export const DEFAULT_CLASSROOM_MAX_INPUT_TOKENS = 3500;
@@ -31,6 +33,10 @@ export interface CoalaPromptInput {
   readonly maxInputTokens?: number;
   readonly maxFifoTurns?: number;
   readonly retryFeedback?: string | null;
+  readonly zpdBand?: ZpdBand | null;
+  readonly zpdDirective?: string | null;
+  readonly effectiveMastery?: number | null;
+  readonly learnerProfile?: ClassroomLearnerProfile | null;
 }
 
 export interface CoalaAssembledPrompt {
@@ -69,6 +75,12 @@ export function assembleClassroomPrompt(input: CoalaPromptInput): CoalaAssembled
 
   if (input.suggestedMoves.length > 0) {
     startLines.push(`Preferred moves: ${input.suggestedMoves.join(', ')}.`);
+  }
+
+  if (input.zpdDirective) {
+    const pct =
+      input.effectiveMastery != null ? ` (${Math.round(input.effectiveMastery * 100)}%)` : '';
+    startLines.push(`[ADAPTIVE ZPD${pct}] ${input.zpdDirective}`);
   }
 
   startLines.push('Voice rules:');
@@ -157,6 +169,18 @@ export function assembleClassroomPrompt(input: CoalaPromptInput): CoalaAssembled
   }
 
   const userSections: string[] = [];
+  if (input.learnerProfile) {
+    const memLines: string[] = [];
+    if (input.learnerProfile.strengths.length > 0) {
+      memLines.push(`Strengths: ${input.learnerProfile.strengths.slice(0, 3).join('; ')}`);
+    }
+    if (input.learnerProfile.weaknesses.length > 0) {
+      memLines.push(`Needs focus: ${input.learnerProfile.weaknesses.slice(0, 3).join('; ')}`);
+    }
+    if (memLines.length > 0) {
+      userSections.push(`Learner Memory (D_s/D_w):\n${memLines.join('\n')}`);
+    }
+  }
   if (fifoLines.length > 0) {
     userSections.push(`Recent Classroom Turns:\n${fifoLines.join('\n')}`);
   }

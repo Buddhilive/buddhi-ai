@@ -2,6 +2,7 @@ import type { KnowledgeBaseBackup, RestoreMode } from '../backup.types';
 import type {
   ClassroomCreateSessionInput,
   ClassroomUpdateSessionInput,
+  LearnerMasteryRecord,
   TraceForestNodeRecord,
 } from '../classroom/classroom.types';
 import type {
@@ -397,6 +398,11 @@ export type KbWorkerRequest =
       readonly id: number;
       readonly type: 'classroomAppendTrace';
       readonly payload: { readonly node: Omit<TraceForestNodeRecord, 'hasEmbedding'> };
+    }
+  | {
+      readonly id: number;
+      readonly type: 'classroomUpsertMastery';
+      readonly payload: { readonly rows: readonly LearnerMasteryRecord[] };
     };
 
 export type KbWorkerResponse =

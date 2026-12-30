@@ -91,6 +91,18 @@ export function compute_context_budget(request) {
 
 /**
  * @param {any} request
+ * @returns {any}
+ */
+export function compute_effective_mastery(request) {
+    const ret = wasm.compute_effective_mastery(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @param {any} request
  * @returns {number}
  */
 export function compute_salience(request) {
@@ -130,6 +142,18 @@ export function digest_log(request) {
  */
 export function evaluate_classroom_stage(request) {
     const ret = wasm.evaluate_classroom_stage(request);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @param {any} request
+ * @returns {any}
+ */
+export function evaluate_mastery_transition(request) {
+    const ret = wasm.evaluate_mastery_transition(request);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

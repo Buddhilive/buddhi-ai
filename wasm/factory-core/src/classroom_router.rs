@@ -33,6 +33,8 @@ pub struct NextSpeakerRequest {
     pub silence_ms: Option<u64>,
     #[serde(default)]
     pub inactivity_nudge_sent: bool,
+    #[serde(default)]
+    pub zpd_band: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -195,7 +197,9 @@ pub fn route_next_speaker(req: NextSpeakerRequest) -> NextSpeakerResult {
             }
         }
         ClassroomStage::Explore => {
-            if req.has_active_misconception
+            if req.zpd_band.as_deref() == Some("low") && req.speaker_counts.teacher <= 1 {
+                ("teacher", "zpd_worked_example")
+            } else if req.has_active_misconception
                 && !req.misconception_resolved
                 && req.speaker_counts.peer_misconception == 0
             {
@@ -266,6 +270,7 @@ mod tests {
             misconception_resolved: false,
             silence_ms: None,
             inactivity_nudge_sent: false,
+            zpd_band: None,
         }
     }
 

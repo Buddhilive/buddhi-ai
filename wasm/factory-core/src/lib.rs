@@ -1,6 +1,7 @@
 pub mod capability_gate;
 pub mod cheatsheet;
 pub mod classroom_fsm;
+pub mod classroom_mastery;
 pub mod classroom_router;
 pub mod depth_gate;
 pub mod log_digest;
@@ -270,5 +271,23 @@ pub fn route_next_speaker(request: JsValue) -> Result<JsValue, JsValue> {
     let req: classroom_router::NextSpeakerRequest =
         serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let res = classroom_router::route_next_speaker(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+// ---- Classroom Phase 3 Mastery & ZPD Exports ----
+
+#[wasm_bindgen]
+pub fn compute_effective_mastery(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: classroom_mastery::EffectiveMasteryRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = classroom_mastery::compute_effective_mastery(req);
+    serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn evaluate_mastery_transition(request: JsValue) -> Result<JsValue, JsValue> {
+    let req: classroom_mastery::MasteryTransitionRequest =
+        serde_wasm_bindgen::from_value(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let res = classroom_mastery::evaluate_mastery_transition(req);
     serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
 }

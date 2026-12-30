@@ -1,12 +1,19 @@
 import initFactoryCore, {
   cap_rlm_output,
+  compute_effective_mastery,
   count_tokens,
   evaluate_classroom_stage,
+  evaluate_mastery_transition,
   route_next_speaker,
   truncate_to_tokens,
   validate_rlm_query,
 } from '../../../../public/assets/wasm/factory_core/factory_core.js';
-import type { ClassroomAvatarRole, ClassroomPedagogicalStage } from './classroom.types';
+import type {
+  ClassroomAvatarRole,
+  ClassroomPedagogicalStage,
+  MasteryTransitionEvent,
+  ZpdBand,
+} from './classroom.types';
 
 export interface ClassroomStageEvalRequest {
   readonly currentStage: ClassroomPedagogicalStage;
@@ -42,6 +49,7 @@ export interface ClassroomNextSpeakerRequest {
   readonly misconceptionResolved: boolean;
   readonly silenceMs?: number | null;
   readonly inactivityNudgeSent?: boolean;
+  readonly zpdBand?: ZpdBand | null;
 }
 
 export interface ClassroomNextSpeakerResult {
@@ -261,7 +269,10 @@ export function fallbackRouteNextSpeaker(
       reason = 'intro_peer_icebreaker';
     }
   } else if (req.stage === 'explore') {
-    if (req.hasActiveMisconception && !req.misconceptionResolved && counts.peerMisconception === 0) {
+    if (req.zpdBand === 'low' && counts.teacher <= 1) {
+      chosen = 'teacher';
+      reason = 'zpd_worked_example';
+    } else if (req.hasActiveMisconception && !req.misconceptionResolved && counts.peerMisconception === 0) {
       chosen = 'peer_misconception';
       reason = 'misconception_intro';
     } else {
@@ -338,6 +349,7 @@ export function routeSpeakerDeterministic(
         misconceptionResolved: req.misconceptionResolved,
         silenceMs: req.silenceMs ?? null,
         inactivityNudgeSent: Boolean(req.inactivityNudgeSent),
+        zpdBand: req.zpdBand ?? null,
       }) as ClassroomNextSpeakerResult;
     } catch {
       // Fall through to identical TS fallback
@@ -403,4 +415,204 @@ export function capOutputTokens(text: string, maxTokens: number): string {
     }
   }
   return truncateTextToTokens(text, maxTokens, '…');
+}
+
+// ---- Phase 3: Mastery & Ebbinghaus Decay Bridge ----
+
+const MS_PER_DAY = 86_400_000;
+const MS_PER_HOUR = 3_600_000;
+const RETENTION_REVIEW_THRESHOLD = 0.7;
+
+export interface EffectiveMasteryRequest {
+  readonly rawMastery: number;
+  readonly stabilityDays: number;
+  readonly lastReviewedAt: number | null;
+  readonly nowMs: number;
+}
+
+export interface EffectiveMasteryResult {
+  readonly effectiveMastery: number;
+  readonly retention: number;
+  readonly daysElapsed: number;
+  readonly isDue: boolean;
+  readonly zpdBand: ZpdBand;
+  readonly zpdDirective: string;
+}
+
+export interface MasteryTransitionRequest {
+  readonly currentMastery: number;
+  readonly currentConfidence: number;
+  readonly currentStability: number;
+  readonly currentAttempts: number;
+  readonly difficulty: number;
+  readonly event: MasteryTransitionEvent;
+  readonly nowMs: number;
+}
+
+export interface MasteryTransitionResult {
+  readonly mastery: number;
+  readonly confidence: number;
+  readonly stability: number;
+  readonly attempts: number;
+  readonly lastReviewedAt: number;
+  readonly nextReviewAt: number;
+  readonly delta: number;
+  readonly zpdBand: ZpdBand;
+  readonly zpdDirective: string;
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+export function zpdBandFromMastery(mastery: number): ZpdBand {
+  if (mastery < 0.35) return 'low';
+  if (mastery < 0.7) return 'mid';
+  return 'high';
+}
+
+export function zpdDirectiveForBand(band: ZpdBand): string {
+  switch (band) {
+    case 'low':
+      return 'ZPD LOW (<0.35): Use a concise worked example grounded in the KB and keep prompts gentle and scaffolded.';
+    case 'mid':
+      return 'ZPD MID (0.35-0.70): Use Socratic hints and let Sam test the learner with a plausible misconception.';
+    case 'high':
+      return 'ZPD HIGH (>=0.70): Reduce scaffolding and ask an extension, comparison, or transfer question.';
+  }
+}
+
+export function fallbackComputeEffectiveMastery(
+  req: EffectiveMasteryRequest,
+): EffectiveMasteryResult {
+  const raw = clamp01(req.rawMastery);
+  const stability = Number.isFinite(req.stabilityDays) ? Math.max(0.25, req.stabilityDays) : 1.0;
+
+  let daysElapsed = 0;
+  let retention = 1.0;
+  if (req.lastReviewedAt != null && req.nowMs > req.lastReviewedAt) {
+    daysElapsed = (req.nowMs - req.lastReviewedAt) / MS_PER_DAY;
+    retention = clamp01(Math.exp(-daysElapsed / stability));
+  }
+
+  const effective = clamp01(raw * retention);
+  const isDue =
+    req.lastReviewedAt != null &&
+    raw > 0 &&
+    (retention < RETENTION_REVIEW_THRESHOLD || effective < 0.5);
+  const zpdBand = zpdBandFromMastery(effective);
+
+  return {
+    effectiveMastery: round3(effective),
+    retention: round3(retention),
+    daysElapsed: round3(daysElapsed),
+    isDue,
+    zpdBand,
+    zpdDirective: zpdDirectiveForBand(zpdBand),
+  };
+}
+
+export function fallbackEvaluateMasteryTransition(
+  req: MasteryTransitionRequest,
+): MasteryTransitionResult {
+  const curM = clamp01(req.currentMastery);
+  const curC = clamp01(req.currentConfidence);
+  const curS = Number.isFinite(req.currentStability) ? Math.max(0.5, req.currentStability) : 1.0;
+  const difficulty = clamp01(req.difficulty);
+  const diffScale = 1.2 - 0.4 * difficulty;
+
+  let mDelta = 0.08 * diffScale;
+  let cDelta = 0.06;
+  let nextS = curS + 0.25;
+  let countAttempt = true;
+
+  switch (req.event) {
+    case 'misconception_resolved':
+      mDelta = 0.24 * diffScale;
+      cDelta = 0.2;
+      nextS = Math.max(curS * 1.6, curS + 0.9);
+      break;
+    case 'strong_explanation':
+      mDelta = 0.18 * diffScale;
+      cDelta = 0.15;
+      nextS = Math.max(curS * 1.4, curS + 0.6);
+      break;
+    case 'struggled':
+      mDelta = -0.06;
+      cDelta = -0.08;
+      nextS = Math.max(0.5, curS * 0.85);
+      break;
+    case 'reflection_boost':
+      mDelta = 0.06 * diffScale;
+      cDelta = 0.05;
+      nextS = curS + 0.35;
+      countAttempt = false;
+      break;
+  }
+
+  const nextM = clamp01(curM + mDelta);
+  const nextC = clamp01(curC + cDelta);
+  const clampedS = Math.max(0.5, Math.min(60, nextS));
+  const attempts = countAttempt ? req.currentAttempts + 1 : req.currentAttempts;
+
+  const reviewDays = -clampedS * Math.log(RETENTION_REVIEW_THRESHOLD);
+  const reviewMs = Math.round(Math.max(MS_PER_HOUR, reviewDays * MS_PER_DAY));
+  const nextReviewAt = req.nowMs + reviewMs;
+  const zpdBand = zpdBandFromMastery(nextM);
+
+  return {
+    mastery: round3(nextM),
+    confidence: round3(nextC),
+    stability: round3(clampedS),
+    attempts,
+    lastReviewedAt: req.nowMs,
+    nextReviewAt,
+    delta: round3(nextM - curM),
+    zpdBand,
+    zpdDirective: zpdDirectiveForBand(zpdBand),
+  };
+}
+
+export function computeEffectiveMasteryDeterministic(
+  req: EffectiveMasteryRequest,
+): EffectiveMasteryResult {
+  if (wasmLoaded) {
+    try {
+      return compute_effective_mastery({
+        rawMastery: req.rawMastery,
+        stabilityDays: req.stabilityDays,
+        lastReviewedAt: req.lastReviewedAt,
+        nowMs: req.nowMs,
+      }) as EffectiveMasteryResult;
+    } catch {
+      // Fall through to identical TS fallback
+    }
+  }
+  return fallbackComputeEffectiveMastery(req);
+}
+
+export function evaluateMasteryTransitionDeterministic(
+  req: MasteryTransitionRequest,
+): MasteryTransitionResult {
+  if (wasmLoaded) {
+    try {
+      return evaluate_mastery_transition({
+        currentMastery: req.currentMastery,
+        currentConfidence: req.currentConfidence,
+        currentStability: req.currentStability,
+        currentAttempts: req.currentAttempts,
+        difficulty: req.difficulty,
+        event: req.event,
+        nowMs: req.nowMs,
+      }) as MasteryTransitionResult;
+    } catch {
+      // Fall through to identical TS fallback
+    }
+  }
+  return fallbackEvaluateMasteryTransition(req);
 }

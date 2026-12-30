@@ -18,6 +18,7 @@ import { LkSidebarTrigger } from '../../components/ui/sidebar';
 import { ClassroomSessionService } from '../../services/classroom/classroom-session.service';
 import type { ClassroomPedagogicalStage } from '../../services/classroom/classroom.types';
 import { ClassroomDialogBoxComponent } from './components/classroom-dialog-box.component';
+import { ClassroomMasteryDrawerComponent } from './components/classroom-mastery-drawer.component';
 import { ClassroomSimulationCanvasComponent } from './components/classroom-simulation-canvas.component';
 import { ClassroomWhiteboardComponent } from './components/classroom-whiteboard.component';
 
@@ -49,6 +50,7 @@ const MENTION_CHIPS: readonly {
     LkSidebarTrigger,
     ClassroomSimulationCanvasComponent,
     ClassroomWhiteboardComponent,
+    ClassroomMasteryDrawerComponent,
     ClassroomDialogBoxComponent,
   ],
   host: {
@@ -203,14 +205,69 @@ const MENTION_CHIPS: readonly {
           </div>
         </div>
 
-        <!-- Side Lesson Slide Whiteboard -->
-        <app-classroom-whiteboard
-          class="min-h-0 border-t lg:border-t-0 lg:border-l"
-          [slides]="store.slides()"
-          [activeIndex]="store.activeSlideIndex()"
-          [generatedBy]="store.lessonPlan()?.generatedBy ?? null"
-          (slideChange)="onSlideChange($event)"
-        />
+        <!-- Side Pane: Tabbed Whiteboard | Mastery & Trace -->
+        <aside class="flex min-h-0 flex-col border-t border-border bg-card lg:border-t-0 lg:border-l">
+          <div
+            class="flex shrink-0 items-center border-b border-border bg-muted/20"
+            role="tablist"
+            aria-label="Classroom side panel"
+          >
+            <button
+              type="button"
+              role="tab"
+              [attr.aria-selected]="sideTab() === 'whiteboard'"
+              class="flex-1 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+              [class]="sideTab() === 'whiteboard'
+                ? 'border-primary text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'"
+              (click)="sideTab.set('whiteboard')"
+            >
+              Whiteboard
+            </button>
+            <button
+              type="button"
+              role="tab"
+              [attr.aria-selected]="sideTab() === 'mastery'"
+              class="flex flex-1 items-center justify-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+              [class]="sideTab() === 'mastery'
+                ? 'border-primary text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground'"
+              (click)="sideTab.set('mastery')"
+            >
+              <span>Mastery &amp; Trace</span>
+              @if (store.dueConceptCount() > 0) {
+                <span
+                  lkBadge
+                  variant="outline"
+                  class="border-amber-500/50 px-1 py-0 text-[9px] text-amber-600 dark:text-amber-400"
+                >
+                  {{ store.dueConceptCount() }} due
+                </span>
+              }
+            </button>
+          </div>
+
+          @if (sideTab() === 'whiteboard') {
+            <app-classroom-whiteboard
+              class="min-h-0 flex-1"
+              [slides]="store.slides()"
+              [activeIndex]="store.activeSlideIndex()"
+              [generatedBy]="store.lessonPlan()?.generatedBy ?? null"
+              (slideChange)="onSlideChange($event)"
+            />
+          } @else {
+            <app-classroom-mastery-drawer
+              class="min-h-0 flex-1"
+              [snapshots]="store.effectiveMasterySnapshots()"
+              [activeConceptId]="store.activeSlide()?.conceptId ?? null"
+              [profile]="store.learnerProfile()"
+              [traces]="store.traces()"
+              [isReflecting]="store.isReflecting()"
+              [reflectionNotice]="store.lastReflectionNotice()"
+              (analyzeNow)="onAnalyzeNow()"
+            />
+          }
+        </aside>
       </div>
     }
   `,
@@ -231,6 +288,7 @@ export class ClassroomWorkspacePageComponent implements OnInit, OnDestroy {
   readonly stages = STAGES;
   readonly mentionChips = MENTION_CHIPS;
   readonly draft = signal('');
+  readonly sideTab = signal<'whiteboard' | 'mastery'>('whiteboard');
 
   async ngOnInit(): Promise<void> {
     const id = this.route.snapshot.paramMap.get('id');
@@ -268,6 +326,10 @@ export class ClassroomWorkspacePageComponent implements OnInit, OnDestroy {
 
   onSlideChange(index: number): void {
     void this.store.selectSlide(index);
+  }
+
+  onAnalyzeNow(): void {
+    void this.store.analyzeLearnerProfileNow();
   }
 
   async onSend(): Promise<void> {

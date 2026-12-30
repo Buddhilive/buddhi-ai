@@ -13,6 +13,8 @@ export function clear_tokenizer(): void;
 
 export function compute_context_budget(request: any): any;
 
+export function compute_effective_mastery(request: any): any;
+
 export function compute_salience(request: any): number;
 
 export function count_tokens(text: string): number;
@@ -20,6 +22,8 @@ export function count_tokens(text: string): number;
 export function digest_log(request: any): any;
 
 export function evaluate_classroom_stage(request: any): any;
+
+export function evaluate_mastery_transition(request: any): any;
 
 export function evaluate_skill_candidate(request: any): any;
 
@@ -81,10 +85,12 @@ export interface InitOutput {
     readonly cap_rlm_output: (a: number, b: number, c: number) => [number, number, number];
     readonly clear_tokenizer: () => void;
     readonly compute_context_budget: (a: any) => [number, number, number];
+    readonly compute_effective_mastery: (a: any) => [number, number, number];
     readonly compute_salience: (a: any) => [number, number, number];
     readonly count_tokens: (a: number, b: number) => number;
     readonly digest_log: (a: any) => [number, number, number];
     readonly evaluate_classroom_stage: (a: any) => [number, number, number];
+    readonly evaluate_mastery_transition: (a: any) => [number, number, number];
     readonly evaluate_skill_candidate: (a: any) => [number, number, number];
     readonly extract_salient_fact_heuristic: (a: number, b: number) => [number, number];
     readonly format_core_memory_xml: (a: any) => [number, number, number, number];

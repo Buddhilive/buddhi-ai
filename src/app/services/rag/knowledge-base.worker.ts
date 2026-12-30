@@ -46,6 +46,7 @@ import {
   handleClassroomSampleChunks,
   handleClassroomSearchChunksForDocs,
   handleClassroomUpdateSession,
+  handleClassroomUpsertMastery,
 } from '../classroom/classroom-db-handlers';
 import {
   handleLabDeleteProject,
@@ -776,6 +777,9 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
         break;
       case 'classroomAppendTrace':
         result = await handleClassroomAppendTrace(await ensureDb(), req.payload.node);
+        break;
+      case 'classroomUpsertMastery':
+        result = await handleClassroomUpsertMastery(await ensureDb(), req.payload.rows);
         break;
     }
 
