@@ -24,7 +24,11 @@ import {
   toLiteRtContentParts,
   toLiteRtPrefaceContentParts,
 } from './multimodal.utils';
-import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
+import {
+  ensureLiteRtLmWasmLoaded,
+  resolveLiteRtModelInput,
+  toLiteRtFunctionTools,
+} from './litert-model-input.utils';
 
 export const LITERT_DEFAULT_MAX_NUM_TOKENS = 8192;
 
@@ -334,11 +338,7 @@ async function buildConversationConfig(
       ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
       ...(useConstrainedTools
         ? {
-            tools: req.toolDefinitions!.map((def) => ({
-              name: def.name,
-              description: def.description,
-              parameters: def.parameters as Schema,
-            })),
+            tools: toLiteRtFunctionTools(req.toolDefinitions!),
           }
         : {}),
       extra_context: { enable_thinking: enableThinking },
@@ -511,39 +511,58 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       const hasTools = Array.isArray(req.toolDefinitions) && req.toolDefinitions.length > 0;
       const isConstrainedCall = hasTools && Boolean(req.litertConfig?.constrainedToolCall);
 
-      let acquired: { readonly conversation: Conversation | AutoToolChat; readonly prefixCacheHit: boolean };
-      if (isConstrainedCall) {
-        try {
-          acquired = {
-            conversation: await activeEngine.createConversation(await buildConversationConfig(req)),
-            prefixCacheHit: false,
-          };
-        } catch (err) {
-          postMessage({
-            id,
-            type: 'constrainedUnsupported',
-            reason: err instanceof Error ? err.message : String(err),
-          } satisfies LiteRtWorkerResponse);
-          const fallbackReq: OpenAiChatCompletionRequest = {
-            ...req,
-            toolDefinitions: undefined,
-            litertConfig: { ...req.litertConfig, constrainedToolCall: false },
-          };
-          acquired = await createConfiguredConversation(activeEngine, fallbackReq);
-        }
-      } else {
-        acquired = hasTools
-          ? { conversation: await createAutoToolChat(activeEngine, req, id), prefixCacheHit: false }
-          : await createConfiguredConversation(activeEngine, req);
-      }
-      const { conversation, prefixCacheHit } = acquired;
+      let conversation: Conversation | AutoToolChat | null = null;
+      let prefixCacheHit = false;
+      let usedConstrained = false;
       try {
         const contentParts = await buildContentParts(req);
         const wallStartMs = performance.now();
-        const reply = await conversation.sendMessage({
-          role: 'user',
-          content: contentParts,
-        });
+        let reply: Message;
+
+        if (isConstrainedCall) {
+          try {
+            conversation = await activeEngine.createConversation(await buildConversationConfig(req));
+            reply = await conversation.sendMessage({
+              role: 'user',
+              content: contentParts,
+            });
+            usedConstrained = true;
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              throw err;
+            }
+            await closeConversationSafely(conversation);
+            conversation = null;
+            postMessage({
+              id,
+              type: 'constrainedUnsupported',
+              reason: err instanceof Error ? err.message : String(err),
+            } satisfies LiteRtWorkerResponse);
+            const fallbackReq: OpenAiChatCompletionRequest = {
+              ...req,
+              toolDefinitions: undefined,
+              litertConfig: { ...req.litertConfig, constrainedToolCall: false },
+            };
+            const fb = await createConfiguredConversation(activeEngine, fallbackReq);
+            conversation = fb.conversation;
+            prefixCacheHit = fb.prefixCacheHit;
+            reply = await conversation.sendMessage({
+              role: 'user',
+              content: contentParts,
+            });
+          }
+        } else {
+          const acquired = hasTools
+            ? { conversation: await createAutoToolChat(activeEngine, req, id), prefixCacheHit: false }
+            : await createConfiguredConversation(activeEngine, req);
+          conversation = acquired.conversation;
+          prefixCacheHit = acquired.prefixCacheHit;
+          reply = await conversation.sendMessage({
+            role: 'user',
+            content: contentParts,
+          });
+        }
+
         const wallEndMs = performance.now();
         const reasoning = (req.reasoning?.enabled ?? false) ? extractThoughtContent(reply) : '';
         const telemetry = await collectTurnTelemetry({
@@ -554,7 +573,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
           wallEndMs,
           prefixCacheHit,
         });
-        const responseContent = isConstrainedCall
+        const responseContent = usedConstrained
           ? formatConstrainedToolReply(reply)
           : extractTextContent(reply);
         const response: OpenAiChatCompletionResponse = {
@@ -598,10 +617,20 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       // Constrained tool capture uses a single non-streaming sendMessage so tool_calls are captured cleanly.
       if (isConstrainedCall) {
         let conversation: Conversation | null = null;
+        let prefixCacheHit = false;
         try {
+          const contentParts = await buildContentParts(req);
+          const wallStartMs = performance.now();
+          let reply: Message;
           try {
             conversation = await activeEngine.createConversation(await buildConversationConfig(req));
+            reply = await conversation.sendMessage({ role: 'user', content: contentParts });
           } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              throw err;
+            }
+            await closeConversationSafely(conversation);
+            conversation = null;
             postMessage({
               id,
               type: 'constrainedUnsupported',
@@ -614,10 +643,9 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
             };
             const fb = await createConfiguredConversation(activeEngine, fallbackReq);
             conversation = fb.conversation;
+            prefixCacheHit = fb.prefixCacheHit;
+            reply = await conversation.sendMessage({ role: 'user', content: contentParts });
           }
-          const contentParts = await buildContentParts(req);
-          const wallStartMs = performance.now();
-          const reply = await conversation.sendMessage({ role: 'user', content: contentParts });
           const wallEndMs = performance.now();
           const telemetry = await collectTurnTelemetry({
             conversation,
@@ -625,7 +653,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
             wallStartMs,
             firstTokenMs: null,
             wallEndMs,
-            prefixCacheHit: false,
+            prefixCacheHit,
           });
           const text = formatConstrainedToolReply(reply);
           const completionId = `chatcmpl-litert-${Date.now()}`;

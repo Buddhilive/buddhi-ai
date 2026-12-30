@@ -26,6 +26,157 @@ export function inferVerificationCommand(
   return 'npx tsc --noEmit';
 }
 
+const MISSING_SCRIPT_FALLBACKS: Readonly<Record<string, string>> = {
+  lint: 'npx tsc --noEmit',
+  eslint: 'npx tsc --noEmit',
+  check: 'npx tsc --noEmit',
+  typecheck: 'npx tsc --noEmit',
+  'type-check': 'npx tsc --noEmit',
+  types: 'npx tsc --noEmit',
+  tsc: 'npx tsc --noEmit',
+  verify: 'npx tsc --noEmit',
+  validate: 'npx tsc --noEmit',
+  build: 'npx next build',
+  compile: 'npx next build',
+  test: 'npx vitest run',
+  tests: 'npx vitest run',
+  unit: 'npx vitest run',
+  'test:unit': 'npx vitest run',
+};
+
+const NON_SCRIPT_PM_SUBCOMMANDS = new Set([
+  'install',
+  'i',
+  'add',
+  'remove',
+  'rm',
+  'uninstall',
+  'exec',
+  'dlx',
+  'init',
+  'publish',
+  'login',
+  'logout',
+  'config',
+  'cache',
+  'ls',
+  'list',
+  'outdated',
+  'update',
+  'up',
+  'upgrade',
+  'audit',
+  'why',
+  'info',
+  'view',
+  'pack',
+  'link',
+  'unlink',
+  'prune',
+  'dedupe',
+  'help',
+  'version',
+]);
+
+function extractPackageManagerScriptName(segment: string): string | null {
+  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return null;
+  const pm = tokens[0].toLowerCase();
+  if (pm !== 'npm' && pm !== 'pnpm' && pm !== 'yarn') return null;
+
+  const nonFlags = tokens.slice(1).filter((t) => !t.startsWith('-'));
+  const sub = nonFlags[0];
+  if (!sub) return null;
+  const lowerSub = sub.toLowerCase();
+
+  if (lowerSub === 'run' || lowerSub === 'run-script') {
+    return nonFlags[1] ?? null;
+  }
+  if (lowerSub === 'test') {
+    return 'test';
+  }
+  if ((pm === 'pnpm' || pm === 'yarn') && !NON_SCRIPT_PM_SUBCOMMANDS.has(lowerSub)) {
+    return sub;
+  }
+  return null;
+}
+
+/**
+ * Detects persisted QA failure logs that were caused solely by a missing verification
+ * npm script (e.g. `npm error: Missing script: "lint"`) which is now handled automatically
+ * by `normalizeVerificationCommand` and WebContainer's built-in script fallbacks.
+ */
+export function isMissingVerificationScriptError(text: string | undefined | null): boolean {
+  if (!text) return false;
+  return /missing script:\s*["']?(?:lint|eslint|typecheck|type-check|types|tsc|check|verify|validate|build|compile|test|tests|unit|test:unit)["']?/i.test(
+    text,
+  );
+}
+
+/**
+ * Normalizes a Blueprint or QA verification command against the project's `package.json`
+ * scripts so missing verification aliases (e.g. `npm run lint` on older persisted projects
+ * whose `package.json` lacks a `"lint"` script, or unbundled `npx eslint`) map cleanly to
+ * built-in browser WebContainer verification commands instead of failing QA loops.
+ */
+export function normalizeVerificationCommand(
+  command: string,
+  files: readonly Pick<FactoryFileRecord, 'path' | 'language' | 'content'>[],
+): string {
+  const rawSegments = command
+    .split(/&&|;/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  if (rawSegments.length === 0) {
+    return inferVerificationCommand(files);
+  }
+
+  let availableScripts: Record<string, string> | null = null;
+  const pkgFile = files.find(
+    (f) => f.path.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase() === 'package.json',
+  );
+  if (pkgFile) {
+    try {
+      const parsed = JSON.parse(pkgFile.content) as { scripts?: unknown };
+      if (parsed && typeof parsed.scripts === 'object' && parsed.scripts !== null) {
+        availableScripts = parsed.scripts as Record<string, string>;
+      } else {
+        availableScripts = {};
+      }
+    } catch {
+      availableScripts = null;
+    }
+  }
+
+  const normalized: string[] = [];
+  for (const segment of rawSegments) {
+    let resolved = segment;
+
+    const scriptName = extractPackageManagerScriptName(segment);
+    if (scriptName) {
+      const hasScript =
+        availableScripts !== null &&
+        typeof availableScripts[scriptName] === 'string' &&
+        availableScripts[scriptName].trim().length > 0;
+      if (!hasScript) {
+        const fallback = MISSING_SCRIPT_FALLBACKS[scriptName.toLowerCase()];
+        if (fallback) {
+          resolved = fallback;
+        }
+      }
+    } else if (/^(?:npx\s+(?:(?:-y|--yes|-q|--quiet|--no-install|--no)\s+)*)?eslint(?:\s+.*)?$/i.test(segment)) {
+      resolved = 'npx tsc --noEmit';
+    }
+
+    if (!normalized.includes(resolved)) {
+      normalized.push(resolved);
+    }
+  }
+
+  return normalized.length > 0 ? normalized.join(' && ') : inferVerificationCommand(files);
+}
+
 /**
  * Browser-only verification router powered exclusively by the Rust WASM WebContainer.
  * Zero OpenSandbox / external daemon / Pyodide dependencies.
@@ -136,12 +287,12 @@ export class FactoryComputeRouter {
       syntaxErrorFiles = [];
     }
 
-    const baseCmd = request.command?.trim() || inferVerificationCommand(appFiles);
+    const rawBaseCmd = request.command?.trim() || inferVerificationCommand(appFiles);
     const extraChecks = (request.extraVerifyChecks ?? [])
       .map((c) => c.trim())
-      .filter((c) => c.length > 0 && c !== baseCmd);
-    const fullCommand =
-      extraChecks.length > 0 ? [baseCmd, ...new Set(extraChecks)].join(' && ') : baseCmd;
+      .filter((c) => c.length > 0);
+    const combinedRaw = [rawBaseCmd, ...extraChecks].join(' && ');
+    const fullCommand = normalizeVerificationCommand(combinedRaw, appFiles);
 
     try {
       await this.webcontainer.syncFiles(

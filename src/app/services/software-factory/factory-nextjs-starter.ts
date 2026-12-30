@@ -51,6 +51,7 @@ This version (${FACTORY_NEXTJS_STACK_VERSION}) has breaking changes — APIs, co
           scripts: {
             dev: 'next dev --webpack',
             build: 'next build --webpack',
+            lint: 'next lint',
             typecheck: 'tsc --noEmit',
             test: 'vitest run',
           },

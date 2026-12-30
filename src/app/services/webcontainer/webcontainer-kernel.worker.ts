@@ -1,8 +1,7 @@
 /// <reference lib="webworker" />
 
-import { runBrowserTestRunner } from './browser-test-runner';
-import { runBrowserTypecheck } from './browser-ts-compiler';
-import { createNodeRuntime, posixPath } from './node-stdlib-shims';
+import { posixPath } from './node-stdlib-shims';
+import { executeShellCommand } from './webcontainer-shell';
 import {
   loadWebContainerKernel,
   resetWorkspace,
@@ -35,42 +34,6 @@ async function ensureKernel(): Promise<WebContainerWasmKernelLike> {
 
 function postResp(resp: WebContainerWorkerResponse): void {
   self.postMessage(resp);
-}
-
-function splitShellChain(command: string): string[] {
-  return command
-    .split(/&&|;/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-}
-
-function tokenizeCommand(segment: string): string[] {
-  const tokens: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i];
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current) {
-        tokens.push(current);
-        current = '';
-      }
-    } else {
-      current += ch;
-    }
-  }
-  if (current) tokens.push(current);
-  return tokens;
 }
 
 async function fetchNpmPackageIntoVfs(
@@ -220,169 +183,6 @@ async function runNpmInstall(
   };
 }
 
-async function executeSingleSegment(
-  kernel: WebContainerWasmKernelLike,
-  segment: string,
-  cwd: string,
-  env: Record<string, string>,
-  emit: (stream: 'stdout' | 'stderr', data: string) => void,
-): Promise<number> {
-  const tokens = tokenizeCommand(segment);
-  if (tokens.length === 0) return 0;
-  const [cmd, ...args] = tokens;
-
-  // Shell built-ins
-  if (cmd === 'pwd') {
-    emit('stdout', `${cwd}\n`);
-    return 0;
-  }
-  if (cmd === 'echo') {
-    emit('stdout', `${args.join(' ')}\n`);
-    return 0;
-  }
-  if (cmd === 'ls') {
-    const target = args[0] ? posixPath.resolve(cwd, args[0]) : cwd;
-    try {
-      const entries = kernel.readdir(target);
-      emit('stdout', `${entries.map((e) => e.name).join('\n')}\n`);
-      return 0;
-    } catch (e) {
-      emit('stderr', `${String(e)}\n`);
-      return 1;
-    }
-  }
-  if (cmd === 'cat') {
-    if (!args[0]) return 1;
-    try {
-      const bytes = kernel.readFile(posixPath.resolve(cwd, args[0]));
-      emit('stdout', textDecoder.decode(bytes));
-      return 0;
-    } catch (e) {
-      emit('stderr', `${String(e)}\n`);
-      return 1;
-    }
-  }
-  if (cmd === 'mkdir') {
-    const recursive = args.includes('-p');
-    const dirs = args.filter((a) => !a.startsWith('-'));
-    for (const d of dirs) {
-      kernel.mkdir(posixPath.resolve(cwd, d), recursive);
-    }
-    return 0;
-  }
-
-  // npm commands
-  if (cmd === 'npm' || cmd === 'pnpm') {
-    const sub = args[0];
-    if (sub === 'install' || sub === 'i' || sub === 'add') {
-      const pkgs = args.slice(1).filter((a) => !a.startsWith('-'));
-      const res = await runNpmInstall(kernel, pkgs.length > 0 ? pkgs : undefined, (line) =>
-        emit('stdout', line),
-      );
-      for (const w of res.warnings) emit('stderr', `warn: ${w}\n`);
-      emit(
-        'stdout',
-        `Installed ${res.installedPackages.length} packages (${res.totalFiles} files) in ${res.durationMs}ms.\n`,
-      );
-      return 0;
-    }
-    if (sub === 'run' || sub === 'test') {
-      const scriptName = sub === 'test' ? 'test' : args[1];
-      if (!scriptName || !kernel.exists('/workspace/package.json')) {
-        emit('stderr', `Missing script '${scriptName ?? ''}' or package.json.\n`);
-        return 1;
-      }
-      const pkg = JSON.parse(textDecoder.decode(kernel.readFile('/workspace/package.json'))) as {
-        scripts?: Record<string, string>;
-      };
-      const scriptCmd = pkg.scripts?.[scriptName];
-      if (!scriptCmd) {
-        emit('stderr', `npm error: Missing script: "${scriptName}"\n`);
-        return 1;
-      }
-      for (const part of splitShellChain(scriptCmd)) {
-        const code = await executeSingleSegment(kernel, part, cwd, env, emit);
-        if (code !== 0) return code;
-      }
-      return 0;
-    }
-  }
-
-  // node command
-  if (cmd === 'node') {
-    if (args[0] === '-v' || args[0] === '--version') {
-      emit('stdout', 'v22.0.0\n');
-      return 0;
-    }
-    const runtime = createNodeRuntime({
-      vfs: kernel,
-      cwd,
-      env,
-      argv: args,
-      onStdout: (c) => emit('stdout', c),
-      onStderr: (c) => emit('stderr', c),
-    });
-    if (args[0] === '-e' || args[0] === '--eval') {
-      return runtime.runCode(args.slice(1).join(' '));
-    }
-    if (args[0]) {
-      return runtime.runFile(posixPath.resolve(cwd, args[0]));
-    }
-    emit('stderr', 'Interactive node REPL is not supported in non-interactive exec.\n');
-    return 1;
-  }
-
-  // npx or local node_modules/.bin binary (e.g. tsc, vitest, next)
-  const binName = cmd === 'npx' ? args[0] : cmd;
-  const binArgs = cmd === 'npx' ? args.slice(1) : args;
-
-  // Built-in zero-network Browser TypeScript & Next.js checker
-  if (binName === 'tsc') {
-    const scopePaths = binArgs.filter(
-      (arg) => !arg.startsWith('-') && (arg.endsWith('.ts') || arg.endsWith('.tsx')),
-    );
-    const res = runBrowserTypecheck(
-      kernel,
-      scopePaths.length > 0 ? { scopePaths } : undefined,
-    );
-    if (res.stdout) emit('stdout', res.stdout);
-    if (res.stderr) emit('stderr', res.stderr);
-    return res.exitCode;
-  }
-
-  // Built-in zero-network Browser Vitest runner
-  if (binName === 'vitest') {
-    const res = runBrowserTestRunner(kernel, binArgs, cwd, env);
-    if (res.stdout) emit('stdout', res.stdout);
-    if (res.stderr) emit('stderr', res.stderr);
-    return res.exitCode;
-  }
-
-  // Built-in `next build` / `next lint` static verification fallback
-  if (binName === 'next' && (binArgs[0] === 'build' || binArgs[0] === 'lint')) {
-    const res = runBrowserTypecheck(kernel);
-    if (res.stdout) emit('stdout', `Next.js 16 browser verify: ${res.stdout}`);
-    if (res.stderr) emit('stderr', res.stderr);
-    return res.exitCode;
-  }
-
-  const binPath = `/workspace/node_modules/.bin/${binName}`;
-  if (binName && kernel.exists(binPath)) {
-    const runtime = createNodeRuntime({
-      vfs: kernel,
-      cwd,
-      env,
-      argv: [binPath, ...binArgs],
-      onStdout: (c) => emit('stdout', c),
-      onStderr: (c) => emit('stderr', c),
-    });
-    return runtime.runFile(binPath);
-  }
-
-  emit('stderr', `sh: ${cmd}: command not found (run 'npm install' first if it is a project binary)\n`);
-  return 127;
-}
-
 self.addEventListener('message', async (event: MessageEvent<WebContainerWorkerRequest>) => {
   const req = event.data;
   try {
@@ -438,12 +238,20 @@ self.addEventListener('message', async (event: MessageEvent<WebContainerWorkerRe
 
         const cwd = req.payload.cwd ?? '/workspace';
         const env = { ...(req.payload.env ?? {}) };
-        let exitCode = 0;
-
-        for (const segment of splitShellChain(req.payload.command)) {
-          exitCode = await executeSingleSegment(kernel, segment, cwd, env, emit);
-          if (exitCode !== 0) break;
-        }
+        const exitCode = await executeShellCommand(kernel, req.payload.command, {
+          cwd,
+          env,
+          emit,
+          onNpmInstall: async (pkgs) => {
+            const res = await runNpmInstall(kernel, pkgs, (line) => emit('stdout', line));
+            for (const w of res.warnings) emit('stderr', `warn: ${w}\n`);
+            emit(
+              'stdout',
+              `Installed ${res.installedPackages.length} packages (${res.totalFiles} files) in ${res.durationMs}ms.\n`,
+            );
+            return 0;
+          },
+        });
 
         const result: WebContainerExecResult = {
           exitCode,

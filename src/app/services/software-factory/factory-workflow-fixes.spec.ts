@@ -13,7 +13,12 @@ import { FactoryHarnessService } from './factory-harness.service';
 import { FACTORY_LLM_ADAPTER, FactoryOrchestratorService } from './factory-orchestrator.service';
 import { FactoryPersistenceService } from './factory-persistence.service';
 import { FactoryPmChatService } from './factory-pm-chat.service';
-import { parseBaChatResponse } from './factory-protocol';
+import {
+  deriveTestPathForSourceFile,
+  findInvalidTypeRuntimeAssertions,
+  isTypeOnlySourcePath,
+  parseBaChatResponse,
+} from './factory-protocol';
 import { FACTORY_RUNTIME_VERIFIER } from './factory-runtime-verifier.service';
 import type {
   FactoryFileRecord,
@@ -601,5 +606,45 @@ describe('Software Factory BA / SOLID / QA-Dev Workflow Fixes', () => {
     expect(pmPrompt).toContain('COMPACTED EARLIER PM CONVERSATION:');
     expect(pmPrompt).toContain('T-01 confirmed high priority');
     expect(pmPrompt).not.toContain('BA_SECRET_REQUIREMENT');
+  });
+
+  it('skips runtime TDD test derivation for TypeScript type-only modules while keeping runtime modules', () => {
+    expect(isTypeOnlySourcePath('src/lib/types.ts')).toBe(true);
+    expect(isTypeOnlySourcePath('src/types/menu.ts')).toBe(true);
+    expect(isTypeOnlySourcePath('src/interfaces/menu.ts')).toBe(true);
+    expect(isTypeOnlySourcePath('src/lib/coffee.types.ts')).toBe(true);
+    expect(isTypeOnlySourcePath('src/lib/coffee.interface.ts')).toBe(true);
+    expect(isTypeOnlySourcePath('src/lib/interfaces.ts')).toBe(true);
+    expect(isTypeOnlySourcePath('src/env.d.ts')).toBe(true);
+    expect(isTypeOnlySourcePath('src/lib/menu.ts')).toBe(false);
+    expect(isTypeOnlySourcePath('src/components/Hero.tsx')).toBe(false);
+
+    expect(deriveTestPathForSourceFile('src/lib/types.ts')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/types/menu.ts')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/interfaces/menu.ts')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/lib/coffee.types.ts')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/lib/coffee.interface.ts')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/lib/interfaces.ts')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/env.d.ts')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/app/layout.tsx')).toBeNull();
+    expect(deriveTestPathForSourceFile('src/app/globals.css')).toBeNull();
+
+    expect(deriveTestPathForSourceFile('src/lib/menu.ts')).toBe('src/lib/menu.test.ts');
+    expect(deriveTestPathForSourceFile('src/components/Hero.tsx')).toBe('src/components/Hero.test.tsx');
+  });
+
+  it('detects impossible runtime assertions on erased TypeScript types/interfaces in QA specs', () => {
+    const broken = `
+      const { ContactInfo } = require('./types');
+      expect(typeof ContactInfo).toBe('interface');
+    `;
+    const issues = findInvalidTypeRuntimeAssertions(broken);
+    expect(issues.length).toBe(2);
+
+    const valid = `
+      import { getMenuItems } from './menu';
+      expect(typeof getMenuItems).toBe('function');
+    `;
+    expect(findInvalidTypeRuntimeAssertions(valid)).toEqual([]);
   });
 });

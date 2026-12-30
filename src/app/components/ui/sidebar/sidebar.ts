@@ -135,7 +135,7 @@ export class LkSidebarProvider implements OnInit {
       const win = this.document.defaultView;
       const onKeydown = (event: KeyboardEvent) => {
         if (
-          event.key.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT &&
+          event.key?.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT &&
           (event.metaKey || event.ctrlKey)
         ) {
           event.preventDefault();

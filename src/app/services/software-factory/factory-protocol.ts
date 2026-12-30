@@ -292,7 +292,7 @@ export function parseBlueprintDag(raw: string): ParseResult<FactoryBlueprintDag>
   const verificationCommand =
     typeof obj['verificationCommand'] === 'string' && obj['verificationCommand'].trim().length > 0
       ? obj['verificationCommand'].trim()
-      : 'npm test';
+      : 'npx tsc --noEmit && npx vitest run';
   const decisions = asStringArray(obj['decisions']);
 
   const normalizedFiles = normalizeMixedNextRouterFiles(files);
@@ -1196,6 +1196,7 @@ export function buildArchitecturePackItems(params: {
         'Apply SOLID principles, especially Single-Responsibility Principle (SRP): decompose the app into focused, cohesive files so each file can be implemented cleanly within an 8,000-token context window (<= 5,600 active input tokens).',
         'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last.',
         'DEPENDENCY RULES (STRICT ACYCLIC DAG): "dependencies" MUST list ONLY earlier files in files[] that THIS file directly imports. Leaf files (like src/lib/types.ts or src/lib/data.ts) MUST have "dependencies": []. Never list downstream consumers or self-references in "dependencies".',
+        'VERIFICATION COMMAND: Use ONLY scripts defined in package.json (dev, build, lint, typecheck, test) or direct browser WebContainer commands such as "npx tsc --noEmit && npx vitest run" or "npm run typecheck && npm run test". Do NOT reference undefined npm scripts or unbundled tools like eslint.',
         'If you need full instructions for an indexed Next.js 16 skill before designing, you may emit: {"action":"load_skill","skillIds":["skill:..."]} (max 2 hops).',
         'OUTPUT CONTRACT: Return ONLY valid JSON:',
         '{ "files": [{ "path": string, "language": string, "purpose": string, "dependencies": string[], "exports"?: string[] }], "interfaces": string[], "verificationCommand": string, "decisions": string[] }',
@@ -1247,13 +1248,52 @@ export function isTestFilePath(path: string): boolean {
 }
 
 /**
+ * Detects TypeScript declaration / type-only source modules that have no runtime
+ * exports and therefore cannot be meaningfully tested with Vitest runtime assertions.
+ */
+export function isTypeOnlySourcePath(sourcePath: string): boolean {
+  const normalized = sourcePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  if (normalized.endsWith('.d.ts')) return true;
+  if (/(?:^|\/)(?:type|types|interface|interfaces)\.ts$/.test(normalized)) return true;
+  if (/\.(?:types|interface|interfaces)\.ts$/.test(normalized)) return true;
+  if (/^src\/(?:types|interfaces)\/.+\.ts$/.test(normalized)) return true;
+  return false;
+}
+
+/**
+ * Detects semantically impossible runtime assertions on erased TypeScript types/interfaces
+ * (e.g., `expect(typeof Foo).toBe('interface')` or CommonJS `require('./types')`) that
+ * pass Tree-sitter syntax checks yet can never pass in Vitest.
+ */
+export function findInvalidTypeRuntimeAssertions(testContent: string): string[] {
+  const issues: string[] = [];
+  if (
+    /typeof\s+[^)]+\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*['"](?:interface|type)['"]\s*\)/i.test(
+      testContent,
+    ) ||
+    /typeof\s+\w+\s*===?\s*['"](?:interface|type)['"]/i.test(testContent)
+  ) {
+    issues.push(
+      'Invalid runtime assertion on erased TypeScript type/interface (`typeof ... === "interface"|"type"` can never pass at runtime).',
+    );
+  }
+  if (/\brequire\s*\(\s*['"][^'"]*\/(?:types|interfaces)(?:\.ts)?['"]\s*\)/i.test(testContent)) {
+    issues.push(
+      'Invalid CommonJS `require(...)` of a type-only module in an ESM Vitest test file.',
+    );
+  }
+  return issues;
+}
+
+/**
  * Derives a colocated Vitest/RTL test path for a testable Next.js source file
- * (skipping styles, config, layout, and already-test files).
+ * (skipping styles, config, layout, type-only files, and already-test files).
  */
 export function deriveTestPathForSourceFile(sourcePath: string): string | null {
   if (isTestFilePath(sourcePath)) return null;
   if (!sourcePath.startsWith('src/')) return null;
   if (sourcePath.endsWith('/layout.tsx') || sourcePath.endsWith('/globals.css')) return null;
+  if (isTypeOnlySourcePath(sourcePath)) return null;
   if (/\.tsx$/i.test(sourcePath)) {
     return sourcePath.replace(/\.tsx$/i, '.test.tsx');
   }
@@ -1343,7 +1383,8 @@ export function buildTddSpecPackItems(params: {
       content: [
         'ROLE: QA Engineer (Software Factory Phase 2.8 — TDD Test Specification Authoring).',
         'Write a focused, deterministic failing Vitest + React Testing Library test file BEFORE implementation begins.',
-        'Verify the target module exports, SOLID/SRP contract, and PRD acceptance criteria using pure unit/component assertions (no external network calls or real timers).',
+        'Verify the target module runtime exports, SOLID/SRP contract, and PRD acceptance criteria using pure unit/component assertions (no external network calls or real timers).',
+        'STRICT SYNTAX & TYPESCRIPT RULES: Use valid ESM `import { ... } from "..."` with valid JavaScript identifiers (never spaces in identifiers, never `require(...)`). Never assert runtime `typeof` or `toHaveProperty` on TypeScript `interface` or `type` declarations (types are erased at runtime).',
         `Output ONLY the complete test file inside a single fenced code block (\`\`\`${testLang} ... \`\`\`). Do NOT wrap it in a JSON object or emit prose.`,
       ].join('\n'),
     },

@@ -19,7 +19,10 @@ import {
   formatTasksMarkdown,
   isBuddhiDocPath,
 } from './factory-buddhi-docs';
-import { FactoryComputeRouter } from './factory-compute-router';
+import {
+  FactoryComputeRouter,
+  isMissingVerificationScriptError,
+} from './factory-compute-router';
 import { getFixToolsForMode } from './factory-action-tools';
 import { createFactoryFixMachine, type FixActionOutcome, type FixVerifyResult } from './factory-fix-machine';
 import {
@@ -59,6 +62,7 @@ import {
   FACTORY_MAX_SKILL_LOAD_HOPS,
   FACTORY_MAX_TDD_DEV_RETRIES,
   extractVerifyChecksFromCapabilities,
+  findInvalidTypeRuntimeAssertions,
   formatActiveTaskForPrompt,
   formatAstSignaturesForPrompt,
   formatCapabilitiesForPrompt,
@@ -698,6 +702,9 @@ export class FactoryOrchestratorService {
       if (this.activeAbortController === controller) {
         this.activeAbortController = null;
       }
+      if (this.activePhaseTrace) {
+        this.closeActivePhaseTrace('aborted', 'Pipeline exited with an open phase trace.');
+      }
       this.isTurnActive.set(false);
       this.isRunning.set(false);
       this.currentFilePath.set(null);
@@ -982,6 +989,7 @@ export class FactoryOrchestratorService {
             'product_manager',
             `Blueprint ready (${blueprintDag.files.length} files). Awaiting user approval.`,
           );
+          this.closeActivePhaseTrace('success');
           return project;
         }
       }
@@ -1020,6 +1028,10 @@ export class FactoryOrchestratorService {
             project.id,
             pausedPhase,
             taskOutcome.pausedStage === 'dev_self_check' ? 'engineer' : 'qa_engineer',
+            taskOutcome.pauseReason ?? 'Task paused for user review.',
+          );
+          this.closeActivePhaseTrace(
+            'error',
             taskOutcome.pauseReason ?? 'Task paused for user review.',
           );
           return project;
@@ -1061,6 +1073,10 @@ export class FactoryOrchestratorService {
             project.id,
             'verification',
             'qa_engineer',
+            qaOutcome.pauseReason ?? 'Verification paused for user review.',
+          );
+          this.closeActivePhaseTrace(
+            'error',
             qaOutcome.pauseReason ?? 'Verification paused for user review.',
           );
           return project;
@@ -1136,6 +1152,9 @@ export class FactoryOrchestratorService {
       }
       if (this.activeAbortController === controller) {
         this.activeAbortController = null;
+      }
+      if (this.activePhaseTrace) {
+        this.closeActivePhaseTrace('aborted', 'Pipeline exited with an open phase trace.');
       }
       this.isTurnActive.set(false);
       this.isRunning.set(false);
@@ -1425,6 +1444,29 @@ export class FactoryOrchestratorService {
     const prefixCacheKey = enablePrefixCache ? `factory:${project.id}:coding` : undefined;
     const pendingLessons: string[] = [];
 
+    // Prune any stale malformed QA test files persisted from earlier runs/checkpoints
+    // so they cannot poison Dev Self-Check or full QA verification on resume.
+    if (typeof this.persistence.deleteFile === 'function') {
+      const existingAtEntry = await this.persistence.listFiles(project.id);
+      for (const f of existingAtEntry) {
+        if (
+          isTestFilePath(f.path) &&
+          (f.astStatus === 'syntax_error' || findInvalidTypeRuntimeAssertions(f.content).length > 0)
+        ) {
+          await this.persistence.deleteFile(project.id, f.path).catch(() => undefined);
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'tdd_specs',
+            'qa_engineer',
+            `Pruned stale malformed test spec ${f.path} before task-by-task execution.`,
+            f.path,
+            { astStatus: f.astStatus, prunedOnResume: true },
+          );
+        }
+      }
+    }
+
     for (let i = startIndex; i < targetFiles.length; i++) {
       if (signal.aborted) {
         throw new DOMException('Aborted during task-by-task execution.', 'AbortError');
@@ -1456,46 +1498,81 @@ export class FactoryOrchestratorService {
         }
         const allFiles = await this.persistence.listFiles(project.id);
         const appFiles = allFiles.filter((f) => !isBuddhiDocPath(f.path));
-        const pointerTarget = extractFilePointerCandidate(
-          state.lastFailurePointers ?? [],
-          appFiles,
-        );
-        const fallbackTarget = appFiles.find((f) => f.path === targetFile.path) ?? appFiles[appFiles.length - 1];
-        const fixTarget = pointerTarget ?? fallbackTarget;
+        const existingTarget = appFiles.find((f) => f.path === targetFile.path);
+        const isStaleMissingScriptFailure =
+          !state.lastDeveloperNote?.trim() &&
+          Boolean(existingTarget) &&
+          existingTarget?.astStatus !== 'syntax_error' &&
+          (isMissingVerificationScriptError(state.lastQaStderr) ||
+            isMissingVerificationScriptError(state.lastQaDigest?.digest));
 
-        if (fixTarget) {
-          const fixRes = await this.runDeveloperFixTurn({
-            project,
-            blueprint,
-            targetFile: fixTarget,
-            allFiles: appFiles,
-            failureComment:
-              state.lastFailureSummary ||
-              'Previous check failed — inspect and fix root cause.',
-            digest: state.lastQaDigest,
-            fallbackStderr: state.lastQaStderr || state.lastFailureSummary || '',
-            developerNote: state.lastDeveloperNote,
-            stageLabel: 'Task Fix',
-            maxAttempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES,
-            attempt: 1,
-            rlmEnabled,
-            signal,
-          });
-          if (fixRes.lesson) pendingLessons.push(fixRes.lesson);
-          await this.llm.flushConversation(signal);
+        if (isStaleMissingScriptFailure) {
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'coding',
+            'engineer',
+            `Skipped redundant Developer patch on ${targetFile.path} because the prior QA failure was a missing verification script now handled automatically; re-running verification directly.`,
+            targetFile.path,
+            { skippedStaleMissingScriptFix: true },
+          );
+          pendingDevFix = false;
+          state = {
+            ...state,
+            activeTaskIndex: i,
+            activeTaskId: linkedTask?.id,
+            nextFileIndex: i,
+            pendingDeveloperFix: false,
+            devFixAttempts: 0,
+            qaAttempts: 0,
+            lastFailureSummary: undefined,
+            lastFailurePointers: undefined,
+            lastQaDigest: undefined,
+            lastQaStderr: undefined,
+          };
+          await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
+        } else {
+          const pointerTarget = extractFilePointerCandidate(
+            state.lastFailurePointers ?? [],
+            appFiles,
+          );
+          const fallbackTarget = existingTarget ?? appFiles[appFiles.length - 1];
+          const fixTarget = pointerTarget ?? fallbackTarget;
+
+          if (fixTarget) {
+            const fixRes = await this.runDeveloperFixTurn({
+              project,
+              blueprint,
+              targetFile: fixTarget,
+              allFiles: appFiles,
+              failureComment:
+                state.lastFailureSummary ||
+                'Previous check failed — inspect and fix root cause.',
+              digest: state.lastQaDigest,
+              fallbackStderr: state.lastQaStderr || state.lastFailureSummary || '',
+              developerNote: state.lastDeveloperNote,
+              stageLabel: 'Task Fix',
+              maxAttempts: FACTORY_MAX_DEV_SELF_FIX_RETRIES,
+              attempt: 1,
+              rlmEnabled,
+              signal,
+            });
+            if (fixRes.lesson) pendingLessons.push(fixRes.lesson);
+            await this.llm.flushConversation(signal);
+          }
+
+          pendingDevFix = false;
+          state = {
+            ...state,
+            activeTaskIndex: i,
+            activeTaskId: linkedTask?.id,
+            nextFileIndex: i,
+            pendingDeveloperFix: false,
+            devFixAttempts: 0,
+            qaAttempts: 0,
+          };
+          await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
         }
-
-        pendingDevFix = false;
-        state = {
-          ...state,
-          activeTaskIndex: i,
-          activeTaskId: linkedTask?.id,
-          nextFileIndex: i,
-          pendingDeveloperFix: false,
-          devFixAttempts: 0,
-          qaAttempts: 0,
-        };
-        await this.saveCheckpoint(project.id, 'coding', targetFile.path, state);
       }
 
       // Skip test files as standalone implementation targets if already authored in TDD
@@ -1531,6 +1608,7 @@ export class FactoryOrchestratorService {
         ? preFiles.find(
             (f) =>
               isTestFilePath(f.path) &&
+              f.astStatus !== 'syntax_error' &&
               (f.path === derivedTestPath ||
                 (derivedTestPath !== null && f.path.endsWith(derivedTestPath))),
           )
@@ -2395,7 +2473,7 @@ export class FactoryOrchestratorService {
     if (!parsed.ok || parsed.value.kind !== 'code') {
       return undefined;
     }
-    const normalizedTestContent = normalizeTestRelativeImports(
+    let normalizedTestContent = normalizeTestRelativeImports(
       parsed.value.content,
       testPath,
       blueprint.files.map((f) => f.path),
@@ -2408,14 +2486,82 @@ export class FactoryOrchestratorService {
       'pending',
       false,
     );
-    const astRes = await this.harness.indexFileAst(project.id, testRecord);
-    const hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+    let astRes = await this.harness.indexFileAst(project.id, testRecord);
+    let hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+    let semanticIssues = findInvalidTypeRuntimeAssertions(normalizedTestContent);
+
+    if (hasSyntaxError || semanticIssues.length > 0) {
+      const fileSyntaxErrors = [
+        ...(astRes.syntaxErrors ?? []).filter((e) => e.filePath === testPath),
+        ...semanticIssues.map((msg) => ({
+          filePath: testPath,
+          line: 1,
+          column: 1,
+          kind: 'ERROR' as const,
+          message: msg,
+          snippet: msg,
+        })),
+      ];
+      const repairRaw = await this.runPackedTurn({
+        project,
+        phase: 'tdd_specs',
+        role: 'qa_engineer',
+        items: buildSyntaxRepairPackItems({
+          targetFile: {
+            path: testPath,
+            language: testLang,
+            purpose: `TDD test spec for ${sourceNode.path}`,
+            dependencies: [sourceNode.path],
+          },
+          brokenContent: normalizedTestContent,
+          syntaxErrors: fileSyntaxErrors,
+        }),
+        rlmDepth: 0,
+        signal,
+      });
+      const repairedParsed = parseCodingResponse(repairRaw, false, false);
+      if (repairedParsed.ok && repairedParsed.value.kind === 'code') {
+        normalizedTestContent = normalizeTestRelativeImports(
+          repairedParsed.value.content,
+          testPath,
+          blueprint.files.map((f) => f.path),
+        );
+        testRecord = await this.saveFactoryFile(
+          project.id,
+          testPath,
+          testLang,
+          normalizedTestContent,
+          'pending',
+          false,
+        );
+        astRes = await this.harness.indexFileAst(project.id, testRecord);
+        hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+        semanticIssues = findInvalidTypeRuntimeAssertions(normalizedTestContent);
+      }
+    }
+
+    if (hasSyntaxError || semanticIssues.length > 0) {
+      if (typeof this.persistence.deleteFile === 'function') {
+        await this.persistence.deleteFile(project.id, testPath).catch(() => undefined);
+      }
+      this.emitEvent(
+        'guardrail_nudge',
+        project.id,
+        'tdd_specs',
+        'qa_engineer',
+        `Discarded malformed QA TDD spec ${testPath} (${hasSyntaxError ? 'AST syntax_error' : semanticIssues[0]} after repair) so it does not block Dev Self-Check.`,
+        testPath,
+        { astStatus: hasSyntaxError ? 'syntax_error' : 'semantic_error', discarded: true },
+      );
+      return undefined;
+    }
+
     testRecord = await this.saveFactoryFile(
       project.id,
       testPath,
       testLang,
       normalizedTestContent,
-      hasSyntaxError ? 'syntax_error' : 'valid',
+      'valid',
       false,
     );
     this.emitEvent(
@@ -2908,11 +3054,13 @@ export class FactoryOrchestratorService {
     let rlmSliceText: string | undefined;
     let nudgeMessage: string | undefined;
     const MAX_INNER_FIX_STEPS = 4;
-    const useConstrained =
-      typeof this.liteRt?.supportsConstrainedTools === 'function' &&
-      this.liteRt.supportsConstrainedTools();
 
     for (let step = 0; step < MAX_INNER_FIX_STEPS; step++) {
+      // Re-evaluate each step so if step 0 triggers `constrainedUnsupported`,
+      // subsequent retries immediately switch to explicit JSON action SOP instructions.
+      const useConstrained =
+        typeof this.liteRt?.supportsConstrainedTools === 'function' &&
+        this.liteRt.supportsConstrainedTools();
       const fixTools = getFixToolsForMode(fixMode ?? 'patch', {
         allowRlm: rlmEnabled && rlmDepth === 0,
         allowLoadSkill: skillLoads < 1,
@@ -3260,7 +3408,7 @@ export class FactoryOrchestratorService {
 
       const parsed = parseCodingResponse(raw, false, false);
       if (parsed.ok && parsed.value.kind === 'code') {
-        const normalizedTestContent = normalizeTestRelativeImports(
+        let normalizedTestContent = normalizeTestRelativeImports(
           parsed.value.content,
           testPath,
           blueprint.files.map((f) => f.path),
@@ -3273,14 +3421,87 @@ export class FactoryOrchestratorService {
           'pending',
           false,
         );
-        const astRes = await this.harness.indexFileAst(project.id, testRecord);
-        const hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+        let astRes = await this.harness.indexFileAst(project.id, testRecord);
+        let hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+        let semanticIssues = findInvalidTypeRuntimeAssertions(normalizedTestContent);
+
+        if (hasSyntaxError || semanticIssues.length > 0) {
+          const fileSyntaxErrors = [
+            ...(astRes.syntaxErrors ?? []).filter((e) => e.filePath === testPath),
+            ...semanticIssues.map((msg) => ({
+              filePath: testPath,
+              line: 1,
+              column: 1,
+              kind: 'ERROR' as const,
+              message: msg,
+              snippet: msg,
+            })),
+          ];
+          const repairRaw = await this.runPackedTurn({
+            project,
+            phase: 'tdd_specs',
+            role: 'qa_engineer',
+            items: buildSyntaxRepairPackItems({
+              targetFile: {
+                path: testPath,
+                language: testLang,
+                purpose: `TDD test spec for ${sourceNode.path}`,
+                dependencies: [sourceNode.path],
+              },
+              brokenContent: normalizedTestContent,
+              syntaxErrors: fileSyntaxErrors,
+            }),
+            rlmDepth: 0,
+            signal,
+          });
+          const repairedParsed = parseCodingResponse(repairRaw, false, false);
+          if (repairedParsed.ok && repairedParsed.value.kind === 'code') {
+            normalizedTestContent = normalizeTestRelativeImports(
+              repairedParsed.value.content,
+              testPath,
+              blueprint.files.map((f) => f.path),
+            );
+            testRecord = await this.saveFactoryFile(
+              project.id,
+              testPath,
+              testLang,
+              normalizedTestContent,
+              'pending',
+              false,
+            );
+            astRes = await this.harness.indexFileAst(project.id, testRecord);
+            hasSyntaxError = astRes.syntaxErrorFiles.includes(testPath);
+            semanticIssues = findInvalidTypeRuntimeAssertions(normalizedTestContent);
+          }
+        }
+
+        if (hasSyntaxError || semanticIssues.length > 0) {
+          if (typeof this.persistence.deleteFile === 'function') {
+            await this.persistence.deleteFile(project.id, testPath).catch(() => undefined);
+          }
+          this.emitEvent(
+            'guardrail_nudge',
+            project.id,
+            'tdd_specs',
+            'qa_engineer',
+            `Discarded malformed QA TDD spec ${testPath} (${hasSyntaxError ? 'AST syntax_error' : semanticIssues[0]} after repair).`,
+            testPath,
+            {
+              index: i,
+              total: tddTargets.length,
+              astStatus: hasSyntaxError ? 'syntax_error' : 'semantic_error',
+              discarded: true,
+            },
+          );
+          continue;
+        }
+
         testRecord = await this.saveFactoryFile(
           project.id,
           testPath,
           testLang,
           normalizedTestContent,
-          hasSyntaxError ? 'syntax_error' : 'valid',
+          'valid',
           false,
         );
 

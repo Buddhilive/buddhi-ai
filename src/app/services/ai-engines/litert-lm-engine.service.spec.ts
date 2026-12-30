@@ -8,6 +8,7 @@ import {
   type LiteRtWorkerLike,
 } from './litert-lm-engine.service';
 import type { LiteRtWorkerRequest, LiteRtWorkerResponse } from './litert-lm.worker';
+import { toLiteRtFunctionTools } from './litert-model-input.utils';
 import { toLiteRtContentParts } from './multimodal.utils';
 
 class MockLiteRtWorker implements LiteRtWorkerLike {
@@ -308,5 +309,165 @@ describe('LiteRtLmEngineService', () => {
 
     await service.flushConversation();
     expect(mockWorker.postedMessages.some((m) => m.type === 'flushConversation')).toBe(true);
+  });
+
+  it('wraps tool definitions in canonical LiteRT FunctionTool format for Gemma 4 Jinja templates', () => {
+    const formatted = toLiteRtFunctionTools([
+      {
+        name: 'patch_file',
+        description: 'Patch a file',
+        parameters: {
+          type: 'object',
+          required: ['path'],
+          properties: { path: { type: 'string' } },
+        },
+      },
+    ]);
+
+    expect(formatted).toEqual([
+      {
+        type: 'function',
+        function: {
+          name: 'patch_file',
+          description: 'Patch a file',
+          parameters: {
+            type: 'object',
+            required: ['path'],
+            properties: { path: { type: 'string' } },
+          },
+        },
+      },
+    ]);
+  });
+
+  it('falls back to unconstrained completion and disables supportsConstrainedTools when main-thread sendMessage throws a template error', async () => {
+    const service = setupWithWorker(null);
+    const createdConfigs: unknown[] = [];
+    let callCount = 0;
+
+    const fakeEngine = {
+      createConversation: vi.fn(async (config: unknown) => {
+        createdConfigs.push(config);
+        const isFirstCall = callCount === 0;
+        callCount++;
+        return {
+          sendMessage: vi.fn(async () => {
+            if (isFirstCall) {
+              throw new Error('Failed to apply template: undefined value (in template:60)');
+            }
+            return {
+              role: 'assistant',
+              content: '{"action":"write_file","path":"src/lib/menu.ts","content":"export const x = 1;"}',
+            };
+          }),
+          delete: vi.fn(async () => undefined),
+        };
+      }),
+      delete: vi.fn(async () => undefined),
+    };
+
+    // Inject fake main-thread engine directly to test runMainThreadCompletion fallback path.
+    (service as unknown as { mainThreadEngine: unknown }).mainThreadEngine = fakeEngine;
+    service.status.set('ready');
+    service.activeModelId.set('litert-gemma-4-e2b-it');
+    expect(service.supportsConstrainedTools()).toBe(true);
+
+    const response = await service.chat.completion({
+      model: 'litert-gemma-4-e2b-it',
+      rawMode: true,
+      messages: [{ role: 'user', content: 'Fix src/lib/menu.ts' }],
+      toolDefinitions: [
+        {
+          name: 'write_file',
+          description: 'Write file',
+          parameters: { type: 'object', properties: { path: { type: 'string' } } },
+        },
+      ],
+      litertConfig: { constrainedToolCall: true },
+    });
+
+    expect(fakeEngine.createConversation).toHaveBeenCalledTimes(2);
+    // First attempt used canonical FunctionTool wrapper with constrained decoding enabled
+    expect((createdConfigs[0] as { enableConstrainedDecoding?: boolean; preface?: { tools?: unknown[] } }).enableConstrainedDecoding).toBe(true);
+    expect((createdConfigs[0] as { preface?: { tools?: { type?: string; function?: { name?: string } }[] } }).preface?.tools?.[0]?.type).toBe('function');
+    expect((createdConfigs[0] as { preface?: { tools?: { type?: string; function?: { name?: string } }[] } }).preface?.tools?.[0]?.function?.name).toBe('write_file');
+    // Second attempt fell back to unconstrained decoding without preface.tools
+    expect((createdConfigs[1] as { enableConstrainedDecoding?: boolean; preface?: { tools?: unknown[] } }).enableConstrainedDecoding).toBe(false);
+    expect((createdConfigs[1] as { preface?: { tools?: unknown[] } }).preface?.tools).toBeUndefined();
+    expect(service.supportsConstrainedTools()).toBe(false);
+    expect(response.choices[0].message.content).toContain('"action":"write_file"');
+  });
+
+  it('defaults missing tool description/parameters and emits onChunk + ContentPart[] text on main-thread constrained stream fallback', async () => {
+    const formatted = toLiteRtFunctionTools([
+      {
+        name: 'noop',
+        description: undefined as unknown as string,
+        parameters: undefined as unknown as Record<string, unknown>,
+      },
+    ]);
+    expect(formatted).toEqual([
+      {
+        type: 'function',
+        function: {
+          name: 'noop',
+          description: '',
+          parameters: { type: 'object', properties: {} },
+        },
+      },
+    ]);
+
+    const service = setupWithWorker(null);
+    let callCount = 0;
+    const fakeEngine = {
+      createConversation: vi.fn(async () => {
+        const isFirstCall = callCount === 0;
+        callCount++;
+        return {
+          sendMessage: vi.fn(async () => {
+            if (isFirstCall) {
+              throw new Error('Failed to apply template: undefined value (in template:60)');
+            }
+            return {
+              role: 'assistant',
+              content: [{ type: 'text', text: '{"action":"patch_file","path":"src/app/page.tsx"}' }],
+            };
+          }),
+          delete: vi.fn(async () => undefined),
+        };
+      }),
+      delete: vi.fn(async () => undefined),
+    };
+
+    (service as unknown as { mainThreadEngine: unknown }).mainThreadEngine = fakeEngine;
+    service.status.set('ready');
+    service.activeModelId.set('litert-gemma-4-e2b-it');
+
+    const chunks: string[] = [];
+    const response = await service.chat.completionStream(
+      {
+        model: 'litert-gemma-4-e2b-it',
+        rawMode: true,
+        messages: [{ role: 'user', content: 'Fix src/app/page.tsx' }],
+        toolDefinitions: [
+          {
+            name: 'patch_file',
+            description: 'Patch file',
+            parameters: { type: 'object', properties: { path: { type: 'string' } } },
+          },
+        ],
+        litertConfig: { constrainedToolCall: true },
+      },
+      {
+        onChunk: (chunk) => {
+          if (chunk.delta.content) chunks.push(chunk.delta.content);
+        },
+      },
+    );
+
+    expect(response.choices[0].message.content).toBe(
+      '{"action":"patch_file","path":"src/app/page.tsx"}',
+    );
+    expect(chunks).toEqual(['{"action":"patch_file","path":"src/app/page.tsx"}']);
   });
 });

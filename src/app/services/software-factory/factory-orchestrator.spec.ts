@@ -17,6 +17,7 @@ import {
   type FactoryLlmAdapter,
 } from './factory-orchestrator.service';
 import { FactoryPersistenceService } from './factory-persistence.service';
+import { FactoryTraceStoreService } from './factory-trace-store.service';
 import {
   describeBlueprintDagCycleEdges,
   FACTORY_MAX_ACTIVE_INPUT_TOKENS,
@@ -135,6 +136,9 @@ function createInMemoryPersistence(store: InMemoryStore): Partial<FactoryPersist
       store.files.set(`${file.projectId}:${file.path}`, file);
       return file;
     }),
+    deleteFile: vi.fn(async (projectId: string, path: string) =>
+      store.files.delete(`${projectId}:${path}`),
+    ),
     listFiles: vi.fn(async (projectId: string) =>
       Array.from(store.files.values())
         .filter((f) => f.projectId === projectId)
@@ -492,7 +496,7 @@ describe('FactoryOrchestratorService state machine', () => {
   function setupOrchestrator(params: {
     project: FactoryProject;
     responses: readonly (string | (() => Promise<string>))[];
-    verifyFn: () => Promise<FactoryVerificationResult>;
+    verifyFn: (req?: { readonly command?: string }) => Promise<FactoryVerificationResult>;
   }) {
     const store: InMemoryStore = {
       projects: new Map([[params.project.id, params.project]]),
@@ -988,6 +992,481 @@ describe('FactoryOrchestratorService state machine', () => {
     expect(revised.status).toBe('waiting_plan');
     expect(orchestrator.blueprint()?.files.length).toBe(1);
     expect(orchestrator.blueprint()?.decisions).toContain('Added multiply per user feedback');
+  });
+
+  it('skips TDD authoring for type-only files (src/lib/types.ts) and delivers cleanly', async () => {
+    const project = makeProject({ id: 'proj-coffee-types', title: 'Simply Coffee' });
+    const typesBlueprint = JSON.stringify({
+      files: [
+        {
+          path: 'src/lib/types.ts',
+          language: 'typescript',
+          purpose: 'MenuItem and ContactInfo interfaces',
+          dependencies: [],
+        },
+      ],
+      interfaces: ['MenuItem', 'ContactInfo'],
+      verificationCommand: 'npx tsc --noEmit',
+      decisions: ['Keep shared interfaces in src/lib/types.ts'],
+    });
+
+    const { orchestrator, store } = setupOrchestrator({
+      project,
+      responses: [
+        PRD_JSON,
+        typesBlueprint,
+        // Notice: NO QA TDD spec response is consumed for src/lib/types.ts!
+        '```typescript\nexport interface MenuItem { id: string; name: string; price: number; }\nexport interface ContactInfo { name: string; email: string; }\n```',
+        '```markdown\n# Simply Coffee\nMinimalistic coffee shop website.\n```',
+      ],
+      verifyFn: async () => ({
+        tier: 'webcontainer',
+        status: 'verified',
+        verified: true,
+        exitCode: 0,
+        stdout: 'OK',
+        stderr: '',
+        durationMs: 12,
+        syntaxErrorFiles: [],
+      }),
+    });
+
+    const completed = await orchestrator.startProject(project.id, {
+      autoApprovePlanGate: true,
+      tddEnabled: true,
+    });
+
+    expect(completed.status).toBe('completed');
+    expect(store.files.has(`${project.id}:src/lib/types.ts`)).toBe(true);
+    expect(store.files.has(`${project.id}:src/lib/types.test.ts`)).toBe(false);
+  });
+
+  it('discards malformed QA TDD spec after failed syntax repair so it does not block Dev Self-Check', async () => {
+    const project = makeProject({ id: 'proj-bad-tdd', title: 'Simply Coffee' });
+    const menuBlueprint = JSON.stringify({
+      files: [
+        {
+          path: 'src/lib/menu.ts',
+          language: 'typescript',
+          purpose: 'Export coffee menu items',
+          dependencies: [],
+        },
+      ],
+      interfaces: ['MENU_ITEMS'],
+      verificationCommand: 'npx tsc --noEmit',
+      decisions: ['Pure data module'],
+    });
+
+    const { orchestrator, store, harness, events } = setupOrchestrator({
+      project,
+      responses: [
+        PRD_JSON,
+        menuBlueprint,
+        // QA TDD spec turn -> syntactically invalid
+        '```typescript\nimport { Menu Item } from "./menu";\n```',
+        // QA syntax repair turn -> still syntactically invalid
+        '```typescript\nimport { Menu Item } from "./menu";\n```',
+        // Engineer coding turn -> valid src/lib/menu.ts
+        '```typescript\nexport const MENU_ITEMS = [{ id: "1", name: "Espresso", price: 3.5 }];\n```',
+        // Documentation turn
+        '```markdown\n# Simply Coffee\nDone.\n```',
+      ],
+      verifyFn: async () => ({
+        tier: 'webcontainer',
+        status: 'verified',
+        verified: true,
+        exitCode: 0,
+        stdout: 'OK',
+        stderr: '',
+        durationMs: 12,
+        syntaxErrorFiles: [],
+      }),
+    });
+
+    // Make AST indexer flag `Menu Item` space-in-identifier as a syntax error
+    (harness.indexFileAst as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_projectId: string, file: Pick<FactoryFileRecord, 'path' | 'content'>) => {
+        const broken = file.content.includes('Menu Item');
+        return {
+          projectId: project.id,
+          filesIndexed: 1,
+          symbolCount: broken ? 0 : 1,
+          edgeCount: 0,
+          syntaxErrorFiles: broken ? [file.path] : [],
+          syntaxErrors: broken
+            ? [{ filePath: file.path, line: 1, column: 10, snippet: 'import { Menu Item }' }]
+            : [],
+          durationMs: 2,
+        };
+      },
+    );
+
+    const completed = await orchestrator.startProject(project.id, {
+      autoApprovePlanGate: true,
+      tddEnabled: true,
+    });
+
+    expect(completed.status).toBe('completed');
+    // Broken TDD spec was deleted from persistence and never blocked Dev Self-Check
+    expect(store.files.has(`${project.id}:src/lib/menu.test.ts`)).toBe(false);
+    expect(store.files.has(`${project.id}:src/lib/menu.ts`)).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.kind === 'guardrail_nudge' &&
+          e.message.includes('Discarded malformed QA TDD spec src/lib/menu.test.ts'),
+      ),
+    ).toBe(true);
+  });
+
+  it('closes active phase trace when pipeline pauses at waiting_plan or dev_self_check', async () => {
+    const project = makeProject({ id: 'proj-trace-close', title: 'Trace Pause Test' });
+    const singleFileBlueprint = JSON.stringify({
+      files: [
+        {
+          path: 'src/lib/types.ts',
+          language: 'typescript',
+          purpose: 'Shared types',
+          dependencies: [],
+        },
+      ],
+      interfaces: ['Item'],
+      verificationCommand: 'npx tsc --noEmit',
+      decisions: ['Single file'],
+    });
+
+    const { orchestrator } = setupOrchestrator({
+      project,
+      responses: [
+        PRD_JSON,
+        singleFileBlueprint,
+        // Engineer coding turn
+        '```typescript\nexport interface Item { id: string; }\n```',
+        // Dev fix turns (all return unparseable / non-mutating output so fix loop pauses)
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+        'not valid json',
+      ],
+      verifyFn: async () => ({
+        tier: 'webcontainer',
+        status: 'failed',
+        verified: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: 'TS2304: Cannot find name Foo',
+        durationMs: 10,
+        syntaxErrorFiles: [],
+      }),
+    });
+
+    const traceStore = TestBed.inject(FactoryTraceStoreService);
+
+    // 1. Pausing at waiting_plan closes the plan_gate trace
+    const waiting = await orchestrator.startProject(project.id, {
+      autoApprovePlanGate: false,
+      tddEnabled: false,
+    });
+    expect(waiting.status).toBe('waiting_plan');
+    const tracesAfterPlan = traceStore.tracesForProject(project.id);
+    expect(tracesAfterPlan.length).toBeGreaterThan(0);
+    expect(tracesAfterPlan.every((t) => t.status !== 'running')).toBe(true);
+
+    // 2. Approving plan and failing dev_self_check closes the Coding · Engineer trace
+    const paused = await orchestrator.approvePlan(project.id, undefined, {
+      tddEnabled: false,
+    });
+    expect(paused.status).toBe('paused');
+    const tracesAfterPause = traceStore.tracesForProject(project.id);
+    const codingTraces = tracesAfterPause.filter((t) => t.phase === 'coding');
+    expect(codingTraces.length).toBeGreaterThan(0);
+    expect(codingTraces.every((t) => t.status !== 'running')).toBe(true);
+    expect(codingTraces.every((t) => typeof t.durationMs === 'number')).toBe(true);
+  });
+
+  it('discards syntactically valid QA TDD specs with impossible runtime type assertions and prunes stale broken test files on resume', async () => {
+    const project = makeProject({ id: 'proj-semantic-tdd' });
+    const singleFileBlueprint = JSON.stringify({
+      files: [
+        {
+          path: 'src/lib/menu.ts',
+          language: 'typescript',
+          purpose: 'Menu helpers',
+          dependencies: [],
+        },
+      ],
+      interfaces: ['getMenu'],
+      verificationCommand: 'npx tsc --noEmit',
+      decisions: ['Single file'],
+    });
+
+    const verifiedFileLists: string[][] = [];
+    let storeRef: { files: Map<string, { path: string; content: string }> } | null = null;
+    const { orchestrator, store } = setupOrchestrator({
+      project,
+      responses: [
+        PRD_JSON,
+        singleFileBlueprint,
+        // QA TDD spec: syntactically valid JS, but asserts typeof on TypeScript interface!
+        '```typescript\nconst { ContactInfo } = require("./types");\nexpect(typeof ContactInfo).toBe("interface");\n```',
+        // QA repair turn: still returns impossible runtime type assertion -> must be discarded
+        '```typescript\nconst { ContactInfo } = require("./types");\nexpect(typeof ContactInfo).toBe("interface");\n```',
+        // Engineer coding turn
+        '```typescript\nexport function getMenu() { return ["Espresso"]; }\n```',
+        // Documentation
+        '# Simply Coffee\n',
+      ],
+      verifyFn: async () => {
+        verifiedFileLists.push(
+          Array.from(storeRef?.files.values() ?? []).map((f) => f.path),
+        );
+        return {
+          tier: 'webcontainer',
+          status: 'verified',
+          verified: true,
+          exitCode: 0,
+          stdout: 'ok',
+          stderr: '',
+          durationMs: 10,
+          syntaxErrorFiles: [],
+        };
+      },
+    });
+    storeRef = store;
+
+    // Seed a stale syntax_error test file left over from an earlier paused run
+    store.files.set('proj-semantic-tdd:src/lib/types.test.ts', {
+      id: 'file:proj-semantic-tdd:src/lib/types.test.ts',
+      projectId: project.id,
+      path: 'src/lib/types.test.ts',
+      language: 'typescript',
+      content: 'import { Menu Item } from "./types";',
+      astStatus: 'syntax_error',
+      verified: false,
+      updatedAt: Date.now(),
+    });
+
+    await orchestrator.startProject(project.id, { autoApprovePlanGate: false });
+    const done = await orchestrator.approvePlan(project.id);
+
+    expect(done.status).toBe('completed');
+    // Stale broken types.test.ts was pruned on pipeline entry
+    expect(store.files.has('proj-semantic-tdd:src/lib/types.test.ts')).toBe(false);
+    // Semantically impossible menu.test.ts was discarded after repair failed
+    expect(store.files.has('proj-semantic-tdd:src/lib/menu.test.ts')).toBe(false);
+    // Neither broken test file ever reached verification
+    expect(verifiedFileLists.every((paths) => !paths.includes('src/lib/types.test.ts'))).toBe(true);
+    expect(verifiedFileLists.every((paths) => !paths.includes('src/lib/menu.test.ts'))).toBe(true);
+  });
+
+  it('re-evaluates supportsConstrainedTools() on inner fix-loop retries so step 1+ gets explicit JSON SOP instructions', async () => {
+    const project = makeProject({ id: 'proj-constrained-recheck' });
+    const singleFileBlueprint = JSON.stringify({
+      files: [
+        {
+          path: 'src/lib/menu.ts',
+          language: 'typescript',
+          purpose: 'Menu helpers',
+          dependencies: [],
+        },
+      ],
+      interfaces: ['getMenu'],
+      verificationCommand: 'npx tsc --noEmit',
+      decisions: ['Single file'],
+    });
+
+    const promptsSeen: string[] = [];
+    let constrainedSupported = true;
+    let verifyCount = 0;
+    let storeRef2: { files: Map<string, { path: string; content: string }> } | null = null;
+
+    const { orchestrator, store } = setupOrchestrator({
+      project,
+      responses: [
+        PRD_JSON,
+        singleFileBlueprint,
+        // Engineer coding turn (buggy)
+        '```typescript\nexport function getMenu() { return []; }\n```',
+        // Fix step 0: constrained mode fails & flips supportsConstrainedTools() -> false, returns unparseable prose
+        'I will fix the menu file.',
+        // Fix step 1: now unconstrained -> receives JSON SOP and returns valid patch
+        '{"action":"write_file","path":"src/lib/menu.ts","language":"typescript","content":"export function getMenu() { return [\\"Latte\\"]; }"}',
+        // Docs
+        '# Simply Coffee\n',
+      ],
+      verifyFn: async () => {
+        verifyCount++;
+        const menu = Array.from(storeRef2?.files.values() ?? []).find(
+          (f) => f.path === 'src/lib/menu.ts',
+        );
+        const fixed = Boolean(menu?.content.includes('Latte'));
+        return {
+          tier: 'webcontainer',
+          status: fixed ? 'verified' : 'failed',
+          verified: fixed,
+          exitCode: fixed ? 0 : 1,
+          stdout: fixed ? 'ok' : '',
+          stderr: fixed ? '' : 'Expected Latte',
+          durationMs: 10,
+          syntaxErrorFiles: [],
+        };
+      },
+    });
+    storeRef2 = store;
+
+    // Override liteRt & capture packed prompts for fix turns
+    const fakeLiteRt = {
+      supportsConstrainedTools: () => constrainedSupported,
+    };
+    (orchestrator as unknown as { liteRt: unknown }).liteRt = fakeLiteRt;
+    const origRunPacked = (
+      orchestrator as unknown as {
+        runPackedTurn: (p: { items: { id: string; content: string }[]; tools?: unknown[] }) => Promise<string>;
+      }
+    ).runPackedTurn.bind(orchestrator);
+    (
+      orchestrator as unknown as {
+        runPackedTurn: (p: { items: { id: string; content: string }[]; tools?: unknown[] }) => Promise<string>;
+      }
+    ).runPackedTurn = async (p) => {
+      const sop = p.items.find((it) => it.id === 'sop:dev_qa_fix');
+      if (sop) {
+        promptsSeen.push(sop.content);
+        if (promptsSeen.length === 1) {
+          // Simulate worker emitting constrainedUnsupported during step 0
+          constrainedSupported = false;
+        }
+      }
+      return origRunPacked(p);
+    };
+
+    await orchestrator.startProject(project.id, { autoApprovePlanGate: false, tddEnabled: false });
+    const done = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
+
+    expect(done.status).toBe('completed');
+    expect(verifyCount).toBeGreaterThanOrEqual(2);
+    expect(promptsSeen.length).toBe(2);
+    // Step 0 used constrained SOP; Step 1 switched to explicit JSON action SOP!
+    expect(promptsSeen[0]).toContain('Call the most appropriate tool');
+    expect(promptsSeen[1]).toContain('Return ONLY valid JSON choosing one action:');
+  });
+
+  it('skips redundant Engineer patch on resume when a blocked task failed solely due to Missing script: "lint"', async () => {
+    const project = makeProject({ id: 'proj-resume-missing-lint' });
+    const singleFileBlueprint = JSON.stringify({
+      files: [
+        {
+          path: 'src/lib/types.ts',
+          language: 'typescript',
+          purpose: 'Shared domain types',
+          dependencies: [],
+        },
+      ],
+      interfaces: ['MenuItem'],
+      verificationCommand: 'npm run build && npm run lint',
+      decisions: ['Single type module'],
+    });
+
+    let simulateMissingLint = true;
+    let isResuming = false;
+    const rolesAfterResume: string[] = [];
+    const taskRecords = new Map<string, { id: string; projectId: string; status: string; linkedFilePaths: readonly string[]; displayKey: string; title: string }>();
+
+    const { orchestrator } = setupOrchestrator({
+      project,
+      responses: [
+        PRD_JSON,
+        singleFileBlueprint,
+        // Initial Engineer coding turn for src/lib/types.ts
+        '```typescript\nexport interface MenuItem { id: string; name: string; }\n```',
+        // QA cycle 1 & 2 Engineer fix turns (and curator turns) while missing-lint bug is active
+        ...Array.from({ length: 25 }, () => async () =>
+          isResuming
+            ? '# Simply Coffee\n'
+            : '{"action":"write_file","path":"src/lib/types.ts","language":"typescript","content":"export interface MenuItem { id: string; name: string; }"}',
+        ),
+      ],
+      verifyFn: async (req) => {
+        const isQa = Boolean(req?.command?.includes('npm run lint'));
+        if (isQa && simulateMissingLint) {
+          return {
+            tier: 'webcontainer',
+            status: 'failed',
+            verified: false,
+            exitCode: 1,
+            stdout: 'Next.js 16 browser verify: Browser TypeScript & Next.js check passed (6 files, 0 errors).\n',
+            stderr: 'npm error: Missing script: "lint"\n',
+            durationMs: 10,
+            syntaxErrorFiles: [],
+          };
+        }
+        return {
+          tier: 'webcontainer',
+          status: 'verified',
+          verified: true,
+          exitCode: 0,
+          stdout: 'Browser TypeScript & Next.js check passed (6 files, 0 errors).\n',
+          stderr: '',
+          durationMs: 10,
+          syntaxErrorFiles: [],
+        };
+      },
+    });
+
+    const origRunPacked = (
+      orchestrator as unknown as {
+        runPackedTurn: (p: { role: string }) => Promise<string>;
+      }
+    ).runPackedTurn.bind(orchestrator);
+    (
+      orchestrator as unknown as {
+        runPackedTurn: (p: { role: string }) => Promise<string>;
+      }
+    ).runPackedTurn = async (p) => {
+      if (isResuming) rolesAfterResume.push(p.role);
+      return origRunPacked(p);
+    };
+
+    // Attach in-memory task persistence matching PGlite so T-01 transitions to `blocked` on pause
+    const persistence = (
+      orchestrator as unknown as {
+        persistence: Record<string, unknown>;
+      }
+    ).persistence;
+    persistence['listTasks'] = vi.fn(async (pid: string) =>
+      Array.from(taskRecords.values()).filter((t) => t.projectId === pid),
+    );
+    persistence['upsertTasks'] = vi.fn(async (tasks: { id: string; projectId: string; status: string; linkedFilePaths: readonly string[]; displayKey: string; title: string }[]) => {
+      for (const t of tasks) taskRecords.set(t.id, { ...t });
+      return tasks;
+    });
+    persistence['updateTaskStatus'] = vi.fn(async (params: { id: string; status: string }) => {
+      const existing = taskRecords.get(params.id);
+      if (!existing) return null;
+      const updated = { ...existing, status: params.status };
+      taskRecords.set(params.id, updated);
+      return updated;
+    });
+
+    await orchestrator.startProject(project.id, { autoApprovePlanGate: false, tddEnabled: false });
+    const paused = await orchestrator.approvePlan(project.id, undefined, { tddEnabled: false });
+    expect(paused.status).toBe('paused');
+    expect(Array.from(taskRecords.values()).some((t) => t.status === 'blocked')).toBe(true);
+
+    // Now the missing-lint fix is active; resume should NOT invoke Engineer fix on src/lib/types.ts
+    simulateMissingLint = false;
+    isResuming = true;
+    const resumed = await orchestrator.resumeProject(project.id, { tddEnabled: false });
+    expect(resumed.status).toBe('completed');
+    expect(rolesAfterResume).not.toContain('engineer');
   });
 });
 

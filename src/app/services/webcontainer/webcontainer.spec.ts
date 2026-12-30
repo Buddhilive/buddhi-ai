@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { runBrowserTestRunner } from './browser-test-runner';
 import { runBrowserTypecheck } from './browser-ts-compiler';
 import { createNodeRuntime } from './node-stdlib-shims';
+import { executeShellCommand } from './webcontainer-shell';
 import {
   InMemoryFallbackKernel,
   resetWorkspace,
@@ -559,5 +560,85 @@ export const note2 = 'Error occurred importing number from number';
         (d) => d.file === 'src/lib/corrupt-envelope.ts' && d.code === 'FACTORY_JSON_ENVELOPE',
       ),
     ).toBe(true);
+  });
+
+  it('executes npm/pnpm/yarn verification scripts with built-in lint/eslint fallbacks and npx flags', async () => {
+    const kernel = new InMemoryFallbackKernel();
+    const legacyPkg = JSON.stringify({
+      name: 'simply-coffee',
+      scripts: {
+        dev: 'next dev --webpack',
+        build: 'next build --webpack',
+        typecheck: 'tsc --noEmit',
+        test: 'vitest run',
+      },
+    });
+    syncWorkspaceFiles(kernel, [
+      { path: 'package.json', content: legacyPkg },
+      { path: 'src/lib/types.ts', content: 'export interface MenuItem { id: string; name: string; }\n' },
+    ]);
+
+    const runCmd = async (cmd: string) => {
+      let stdout = '';
+      let stderr = '';
+      const exitCode = await executeShellCommand(kernel, cmd, {
+        cwd: '/workspace',
+        env: {},
+        emit: (stream, data) => {
+          if (stream === 'stdout') stdout += data;
+          else stderr += data;
+        },
+      });
+      return { exitCode, stdout, stderr };
+    };
+
+    // Legacy package.json missing "lint": npm/pnpm/yarn all succeed via browser lint fallback
+    const legacyNpm = await runCmd('npm run build && npm run lint');
+    expect(legacyNpm.exitCode).toBe(0);
+    expect(legacyNpm.stderr).toBe('');
+    expect(legacyNpm.stdout).toContain('Next.js 16 browser lint fallback');
+
+    const shorthandPnpm = await runCmd('pnpm build && pnpm lint');
+    expect(shorthandPnpm.exitCode).toBe(0);
+    expect(shorthandPnpm.stderr).toBe('');
+
+    const yarnCmd = await runCmd('yarn run build && yarn lint');
+    expect(yarnCmd.exitCode).toBe(0);
+    expect(yarnCmd.stderr).toBe('');
+
+    const flaggedNpm = await runCmd('npm run --silent lint && npm run-script typecheck');
+    expect(flaggedNpm.exitCode).toBe(0);
+    expect(flaggedNpm.stderr).toBe('');
+
+    const npxFlagged = await runCmd('npx -y eslint . && npx --yes tsc --noEmit');
+    expect(npxFlagged.exitCode).toBe(0);
+    expect(npxFlagged.stderr).toBe('');
+
+    // Unknown custom script still fails cleanly with Missing script error
+    const unknownScript = await runCmd('npm run deploy-prod');
+    expect(unknownScript.exitCode).toBe(1);
+    expect(unknownScript.stderr).toContain('Missing script: "deploy-prod"');
+
+    // Starter package.json with `"lint": "next lint"` also passes cleanly
+    syncWorkspaceFiles(kernel, [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          name: 'simply-coffee',
+          scripts: {
+            dev: 'next dev --webpack',
+            build: 'next build --webpack',
+            lint: 'next lint',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        }),
+      },
+      { path: 'src/lib/types.ts', content: 'export interface MenuItem { id: string; name: string; }\n' },
+    ]);
+    const starterNpm = await runCmd('npm run build && npm run lint');
+    expect(starterNpm.exitCode).toBe(0);
+    expect(starterNpm.stderr).toBe('');
+    expect(starterNpm.stdout).toContain('Next.js 16 browser verify');
   });
 });

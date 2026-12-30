@@ -1,12 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { describe, expect, it, vi } from 'vitest';
 import {
   exportCapabilityToSkillMarkdown,
   importCapabilityFromSkillMarkdown,
 } from './factory-capability-graph.service';
-import { inferVerificationCommand } from './factory-compute-router';
+import {
+  FactoryComputeRouter,
+  inferVerificationCommand,
+  isMissingVerificationScriptError,
+  normalizeVerificationCommand,
+} from './factory-compute-router';
+import { FactoryHarnessService } from './factory-harness.service';
 import { buildNextJsStarterFiles } from './factory-nextjs-starter';
 import { buildDeveloperQaFixPackItems, parseBlueprintDag } from './factory-protocol';
+import { FactoryRuntimeVerifierService } from './factory-runtime-verifier.service';
 import type { FactoryCapabilityNodeRecord } from './factory.types';
+import { WebContainerService } from '../webcontainer/webcontainer.service';
 
 describe('FactoryComputeRouter & Next.js 16 Starter helpers', () => {
   it('infers Next.js TypeScript and Vitest verification commands', () => {
@@ -32,6 +41,176 @@ describe('FactoryComputeRouter & Next.js 16 Starter helpers', () => {
     expect(pkg.dependencies['next']).toMatch(/^16\./);
     expect(pkg.dependencies['@next/swc-wasm-nodejs']).toMatch(/^16\./);
     expect(pkg.scripts['dev']).toContain('--webpack');
+    expect(pkg.scripts['lint']).toBe('next lint');
+    expect(pkg.scripts['build']).toContain('--webpack');
+    expect(pkg.scripts['typecheck']).toBe('tsc --noEmit');
+    expect(pkg.scripts['test']).toBe('vitest run');
+  });
+
+  it('normalizes missing package.json verification scripts like npm run lint for persisted projects', () => {
+    const legacyPkg = {
+      path: 'package.json',
+      language: 'json',
+      content: JSON.stringify({
+        name: 'simply-coffee',
+        scripts: {
+          dev: 'next dev --webpack',
+          build: 'next build --webpack',
+          typecheck: 'tsc --noEmit',
+          test: 'vitest run',
+        },
+      }),
+    };
+
+    // Persisted project missing "lint" script: maps `npm run lint` -> `npx tsc --noEmit`
+    expect(normalizeVerificationCommand('npm run build && npm run lint', [legacyPkg])).toBe(
+      'npm run build && npx tsc --noEmit',
+    );
+    // Deduplicates redundant `npx tsc --noEmit` from extraVerifyChecks
+    expect(
+      normalizeVerificationCommand('npm run build && npm run lint && npx tsc --noEmit', [legacyPkg]),
+    ).toBe('npm run build && npx tsc --noEmit');
+    // Handles unbundled eslint invocations and missing type-check alias
+    expect(
+      normalizeVerificationCommand('npm run type-check && npx eslint .', [legacyPkg]),
+    ).toBe('npx tsc --noEmit');
+    // Preserves unknown custom scripts so genuine errors are not swallowed
+    expect(normalizeVerificationCommand('npm run deploy-prod', [legacyPkg])).toBe(
+      'npm run deploy-prod',
+    );
+    // Preserves scoped tsc command untouched
+    expect(
+      normalizeVerificationCommand('npx tsc --noEmit src/lib/types.ts', [legacyPkg]),
+    ).toBe('npx tsc --noEmit src/lib/types.ts');
+    // Falls back to inferred command when blank
+    expect(normalizeVerificationCommand('   ', [legacyPkg])).toBe('npx tsc --noEmit');
+
+    // New starter project that defines "lint": preserves `npm run lint` as-is
+    const starterFiles = buildNextJsStarterFiles('Simply Coffee');
+    expect(normalizeVerificationCommand('npm run build && npm run lint', starterFiles)).toBe(
+      'npm run build && npm run lint',
+    );
+
+    // Gracefully handles malformed package.json
+    const brokenPkg = { path: 'package.json', language: 'json', content: '{invalid json' };
+    expect(normalizeVerificationCommand('npm run build && npm run lint', [brokenPkg])).toBe(
+      'npx next build && npx tsc --noEmit',
+    );
+
+    // Handles semicolon-chained commands, pnpm/yarn shorthand scripts, npm flags, and npx -y eslint
+    expect(normalizeVerificationCommand('npm run build; npm run lint', [legacyPkg])).toBe(
+      'npm run build && npx tsc --noEmit',
+    );
+    expect(normalizeVerificationCommand('pnpm build && pnpm lint', [legacyPkg])).toBe(
+      'pnpm build && npx tsc --noEmit',
+    );
+    expect(normalizeVerificationCommand('yarn build && yarn lint', [legacyPkg])).toBe(
+      'yarn build && npx tsc --noEmit',
+    );
+    expect(normalizeVerificationCommand('npm run --silent lint && npm run-script check', [legacyPkg])).toBe(
+      'npx tsc --noEmit',
+    );
+    expect(normalizeVerificationCommand('npx -y eslint . && npx --yes eslint src', [legacyPkg])).toBe(
+      'npx tsc --noEmit',
+    );
+    expect(isMissingVerificationScriptError('npm error: Missing script: "lint"\n')).toBe(true);
+    expect(isMissingVerificationScriptError('npm error: Missing script: "deploy-prod"\n')).toBe(false);
+    expect(isMissingVerificationScriptError('TS2307: Cannot find module')).toBe(false);
+  });
+
+  it('executes normalized verification command in verifyProject when persisted package.json lacks lint', async () => {
+    const executeCommand = vi.fn(async () => ({
+      exitCode: 0,
+      stdout: 'Browser TypeScript & Next.js check passed (6 files, 0 errors).\n',
+      stderr: '',
+      timedOut: false,
+      durationMs: 12,
+    }));
+    const syncFiles = vi.fn(async () => undefined);
+
+    TestBed.configureTestingModule({
+      providers: [
+        FactoryComputeRouter,
+        { provide: WebContainerService, useValue: { syncFiles, executeCommand } },
+        {
+          provide: FactoryHarnessService,
+          useValue: {
+            indexProjectAst: vi.fn(async () => ({
+              projectId: 'p-legacy',
+              filesIndexed: 2,
+              symbolCount: 1,
+              edgeCount: 0,
+              syntaxErrorFiles: [],
+              durationMs: 3,
+            })),
+            digestLog: vi.fn(async () => undefined),
+          },
+        },
+        {
+          provide: FactoryRuntimeVerifierService,
+          useValue: {
+            verifyAppRuntime: vi.fn(async () => ({
+              ok: true,
+              entryPath: 'src/app/page.tsx',
+              errors: [],
+              consoleErrors: [],
+              durationMs: 5,
+            })),
+          },
+        },
+      ],
+    });
+
+    const router = TestBed.inject(FactoryComputeRouter);
+    const res = await router.verifyProject({
+      projectId: 'p-legacy',
+      files: [
+        {
+          path: 'package.json',
+          language: 'json',
+          content: JSON.stringify({
+            name: 'simply-coffee',
+            scripts: {
+              dev: 'next dev --webpack',
+              build: 'next build --webpack',
+              typecheck: 'tsc --noEmit',
+              test: 'vitest run',
+            },
+          }),
+        },
+        {
+          path: 'src/lib/types.ts',
+          language: 'typescript',
+          content: 'export interface MenuItem { id: string; name: string; }',
+        },
+      ],
+      command: 'npm run build && npm run lint',
+      extraVerifyChecks: ['npx tsc --noEmit'],
+      computeMode: 'auto',
+    });
+
+    expect(res.verified).toBe(true);
+    expect(res.exitCode).toBe(0);
+    expect(executeCommand).toHaveBeenCalledWith(
+      'p-legacy',
+      'npm run build && npx tsc --noEmit',
+      expect.any(Object),
+    );
+  });
+
+  it('defaults missing verificationCommand in parseBlueprintDag to tsc + vitest', () => {
+    const parsed = parseBlueprintDag(
+      JSON.stringify({
+        files: [
+          { path: 'src/lib/types.ts', language: 'typescript', purpose: 'Types', dependencies: [] },
+        ],
+        interfaces: [],
+        decisions: [],
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.value.verificationCommand).toBe('npx tsc --noEmit && npx vitest run');
   });
 
   it('round-trips capability nodes via SKILL.md export and import', () => {

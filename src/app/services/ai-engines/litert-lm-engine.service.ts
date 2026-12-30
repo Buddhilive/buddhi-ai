@@ -29,7 +29,12 @@ import {
   toLiteRtContentParts,
   toLiteRtPrefaceContentParts,
 } from './multimodal.utils';
-import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
+import {
+  ensureLiteRtLmWasmLoaded,
+  extractLiteRtMessageText,
+  resolveLiteRtModelInput,
+  toLiteRtFunctionTools,
+} from './litert-model-input.utils';
 
 export interface LiteRtWorkerLike {
   postMessage(message: LiteRtWorkerRequest): void;
@@ -532,11 +537,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
         ...(isConstrainedCall
           ? {
-              tools: request.toolDefinitions!.map((def) => ({
-                name: def.name,
-                description: def.description,
-                parameters: def.parameters as Schema,
-              })),
+              tools: toLiteRtFunctionTools(request.toolDefinitions!),
             }
           : {}),
         extra_context: { enable_thinking: enableThinking },
@@ -546,20 +547,23 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
     const prefixCacheKey = request.litertConfig?.prefixCacheKey?.trim();
     let prefixCacheHit = false;
-    const conversation = isConstrainedCall
+    const unconstrainedFallbackConfig = {
+      ...baseConfig,
+      enableConstrainedDecoding: false,
+      preface: {
+        ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
+        extra_context: { enable_thinking: enableThinking },
+      },
+    };
+    let usedConstrainedConversation = isConstrainedCall;
+    let conversation = isConstrainedCall
       ? await (async () => {
           try {
             return await this.mainThreadEngine!.createConversation(baseConfig);
           } catch {
+            usedConstrainedConversation = false;
             this.supportsConstrainedTools.set(false);
-            return this.mainThreadEngine!.createConversation({
-              ...baseConfig,
-              enableConstrainedDecoding: false,
-              preface: {
-                ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
-                extra_context: { enable_thinking: enableThinking },
-              },
-            });
+            return this.mainThreadEngine!.createConversation(unconstrainedFallbackConfig);
           }
         })()
       : hasTools
@@ -715,10 +719,25 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       }
 
       const wallStartMs = performance.now();
-      const reply = await conversation.sendMessage({
-        role: 'user',
-        content: contentParts,
-      });
+      let reply: Awaited<ReturnType<typeof conversation.sendMessage>>;
+      try {
+        reply = await conversation.sendMessage({
+          role: 'user',
+          content: contentParts,
+        });
+      } catch (err) {
+        if (!usedConstrainedConversation || this.isAbortError(err)) {
+          throw err;
+        }
+        await conversation.delete().catch(() => {});
+        usedConstrainedConversation = false;
+        this.supportsConstrainedTools.set(false);
+        conversation = await this.mainThreadEngine!.createConversation(unconstrainedFallbackConfig);
+        reply = await conversation.sendMessage({
+          role: 'user',
+          content: contentParts,
+        });
+      }
       const wallEndMs = performance.now();
       const reasoning =
         enableThinking && typeof reply.channels?.['thought'] === 'string'
@@ -741,7 +760,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       );
       const firstToolCall = reply.tool_calls?.[0];
       const responseText =
-        isConstrainedCall && firstToolCall?.function?.name
+        usedConstrainedConversation && firstToolCall?.function?.name
           ? JSON.stringify({
               action: firstToolCall.function.name,
               ...(firstToolCall.function.arguments &&
@@ -749,9 +768,17 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
                 ? firstToolCall.function.arguments
                 : {}),
             })
-          : typeof reply.content === 'string'
-            ? reply.content
-            : '';
+          : extractLiteRtMessageText(reply.content);
+      if (options?.onChunk && (responseText || reasoning)) {
+        options.onChunk({
+          id: completionId,
+          model: request.model,
+          delta: {
+            ...(reasoning ? { reasoning } : {}),
+            ...(responseText ? { content: responseText } : {}),
+          },
+        });
+      }
       return {
         id: completionId,
         object: 'chat.completion',

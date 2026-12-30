@@ -1,4 +1,44 @@
-import type { ModelInput } from '@litert-lm/core';
+import type { FunctionTool, ModelInput, Schema } from '@litert-lm/core';
+import type { EngineToolDefinition } from './ai-engine.types';
+
+/**
+ * Formats tool definitions into LiteRT-LM's canonical `FunctionTool` wrapper
+ * (`{ type: 'function', function: { name, description, parameters } }`).
+ * Gemma 4's Jinja chat template accesses `tool.function.*`; unwrapped
+ * `FunctionDeclaration` objects trigger `Failed to apply template: undefined value`.
+ */
+export function toLiteRtFunctionTools(
+  toolDefinitions: readonly EngineToolDefinition[],
+): FunctionTool[] {
+  return toolDefinitions.map((def) => ({
+    type: 'function',
+    function: {
+      name: def.name,
+      description: def.description ?? '',
+      parameters: (def.parameters ?? { type: 'object', properties: {} }) as Schema,
+    },
+  }));
+}
+
+/**
+ * Extracts plain text from a LiteRT-LM message content payload whether the runtime
+ * returns a string or an array of content parts (`[{ type: 'text', text: '...' }]`).
+ */
+export function extractLiteRtMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && 'text' in part) {
+          return String((part as { text: unknown }).text ?? '');
+        }
+        return '';
+      })
+      .join('');
+  }
+  return '';
+}
 
 export interface LiteRtModelSource {
   readonly modelId: string;

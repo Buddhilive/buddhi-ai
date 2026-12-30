@@ -138,6 +138,7 @@ export const FACTORY_AGENT_PROFILES: Readonly<Record<FactoryRole, FactoryAgentPr
           'Apply SOLID principles, especially Single-Responsibility Principle (SRP): decompose the app into focused, cohesive files so each file can be implemented cleanly within an 8,000-token context window (<= 5,600 active input tokens).',
           'Order files[] topologically: leaf types/utils first, focused components/hooks/routes next, entrypoints and tests last.',
           'DEPENDENCY RULES (STRICT ACYCLIC DAG): "dependencies" MUST list ONLY earlier files in files[] that THIS file directly imports. Leaf files (like src/lib/types.ts or src/lib/data.ts) MUST have "dependencies": []. Never list downstream consumers or self-references in "dependencies".',
+          'VERIFICATION COMMAND: Use ONLY scripts defined in package.json (dev, build, lint, typecheck, test) or direct browser WebContainer commands such as "npx tsc --noEmit && npx vitest run" or "npm run typecheck && npm run test". Do NOT reference undefined npm scripts or unbundled tools like eslint.',
           'If you need full instructions for an indexed Next.js 16 skill before designing, you may emit: {"action":"load_skill","skillIds":["skill:..."]} (max 2 hops).',
           'OUTPUT CONTRACT: Return ONLY valid JSON:',
           '{ "files": [{ "path": string, "language": string, "purpose": string, "dependencies": string[], "exports"?: string[] }], "interfaces": string[], "verificationCommand": string, "decisions": string[] }',
