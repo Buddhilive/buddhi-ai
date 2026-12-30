@@ -19,6 +19,7 @@ function makePreview(): ParsedBackupPreview {
       knowledgeBase: true,
       memory: false,
       lab: false,
+      classroom: false,
       settings: true,
       usage: false,
     },

@@ -143,6 +143,42 @@ const mockWasmKernel: FactoryWasmKernel = {
     error_line_count: 0,
     truncated: false,
   }),
+  formatCoreMemoryXml: () => '',
+  applyCoreMemoryMutation: () => ({ ok: true, content: '' }),
+  computeContextBudget: () => {
+    throw new Error('not used');
+  },
+  resolveMemGptMode: () => {
+    throw new Error('not used');
+  },
+  parseMemGptToolCalls: () => ({ calls: [], visibleText: '' }),
+  formatToolResultsObservation: () => '',
+  extractSalientFactHeuristic: () => null,
+  safeParseJsonObject: () => null,
+  normalizeEntityName: (name: string) => name.trim().toLowerCase(),
+  normalizeRelation: (relation: string) => relation.trim().toLowerCase(),
+  parseMem0Pass1: () => ({ facts: [], triplets: [] }),
+  normalizeMem0Pass1: () => ({ facts: [], triplets: [] }),
+  parseMem0Pass2: () => ({ factOps: [], relationOps: [] }),
+  normalizeMem0Pass2: () => ({ factOps: [], relationOps: [] }),
+  reconcileMem0Deterministic: () => ({ factOps: [], relationOps: [] }),
+  computeSalience: () => 0,
+  sanitizeAndCapCheatsheet: () => {
+    throw new Error('not used');
+  },
+  buildCuratorInput: () => {
+    throw new Error('not used');
+  },
+  normalizeErrorSignature: (raw: string) => raw,
+  selectMementoCases: () => {
+    throw new Error('not used');
+  },
+  evaluateSkillCandidate: () => {
+    throw new Error('not used');
+  },
+  renderPromotedSkillMd: () => {
+    throw new Error('not used');
+  },
 };
 
 describe('SandboxBridgeService pure helpers', () => {
