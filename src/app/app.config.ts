@@ -1,6 +1,5 @@
 import {
   ApplicationConfig,
-  EnvironmentInjector,
   inject,
   isDevMode,
   provideAppInitializer,
@@ -24,15 +23,6 @@ export const appConfig: ApplicationConfig = {
     }),
     provideAppInitializer(() => {
       inject(PwaUpdateService).init();
-    }),
-    provideAppInitializer(() => {
-      if (!isDevMode()) return;
-      const injector = inject(EnvironmentInjector);
-      return import('./services/software-factory/factory-eval-bridge.service').then(
-        ({ FactoryEvalBridgeService }) => {
-          injector.get(FactoryEvalBridgeService).initialize();
-        },
-      );
     }),
   ],
 };

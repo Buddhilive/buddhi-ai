@@ -4,7 +4,6 @@ import {
   LucideArrowRight,
   LucideBot,
   LucideFactory,
-  LucideFlaskConical,
   LucidePlus,
   LucideSearch,
   LucideTrash2,
@@ -103,10 +102,6 @@ const PAGE_SIZE = 9;
             <a lkButton variant="outline" routerLink="/app/factory/agents" class="gap-2">
               <lk-icon [icon]="AgentsIcon" size="sm" />
               <span>Agents</span>
-            </a>
-            <a lkButton variant="outline" routerLink="/app/factory/benchmark" class="gap-2">
-              <lk-icon [icon]="BenchmarkIcon" size="sm" />
-              <span>Benchmarks</span>
             </a>
             <a lkButton routerLink="/app/factory/new" class="gap-2">
               <lk-icon [icon]="PlusIcon" size="sm" />
@@ -301,7 +296,6 @@ export class FactoryProjectsPageComponent implements OnInit {
 
   protected readonly FactoryIcon = LucideFactory;
   protected readonly AgentsIcon = LucideBot;
-  protected readonly BenchmarkIcon = LucideFlaskConical;
   protected readonly PlusIcon = LucidePlus;
   protected readonly SearchIcon = LucideSearch;
   protected readonly TrashIcon = LucideTrash2;

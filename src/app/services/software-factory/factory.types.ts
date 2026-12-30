@@ -466,13 +466,13 @@ export interface FactoryOrchestratorEvent {
 }
 
 export interface FactoryOrchestratorRunOptions {
-  /** Optional override to enable prefixCacheKey across sibling Phase 3 file turns (for Phase 6 ablation). */
+  /** Optional override to enable prefixCacheKey across sibling Phase 3 file turns. */
   readonly enablePrefixCache?: boolean;
   /** Optional AbortSignal to cancel an active run cleanly. */
   readonly signal?: AbortSignal;
-  /** Automatically approve Phase 2.5 plan_gate without waiting for human interaction (Phase 6 benchmarks). */
+  /** Automatically approve Phase 2.5 plan_gate for unattended factory runs. */
   readonly autoApprovePlanGate?: boolean;
-  /** Toggle guarded Depth-1 RLM inspection (true for FULL, false for V3 ablation arm). Defaults to true. */
+  /** Toggle guarded Depth-1 RLM inspection. Defaults to true. */
   readonly rlmEnabled?: boolean;
   /** Legacy toggle for QA-in-the-loop TDD spec generation (disabled by TDD_PHASE_ENABLED = false). */
   readonly tddEnabled?: boolean;
@@ -1379,36 +1379,6 @@ export type FactoryWorkerRequest =
     }
   | {
       readonly id: number;
-      readonly type: 'factoryUpsertBenchmarkRun';
-      readonly payload: { readonly run: FactoryBenchmarkRunRecord };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'factoryListBenchmarkRuns';
-      readonly payload?: { readonly limit?: number };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'factoryGetBenchmarkRun';
-      readonly payload: { readonly id: string };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'factoryDeleteBenchmarkRun';
-      readonly payload: { readonly id: string };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'factoryUpsertBenchmarkResult';
-      readonly payload: { readonly result: FactoryBenchmarkResultRecord };
-    }
-  | {
-      readonly id: number;
-      readonly type: 'factoryListBenchmarkResults';
-      readonly payload: { readonly runId: string };
-    }
-  | {
-      readonly id: number;
       readonly type: 'factoryUpsertTask';
       readonly payload: { readonly task: FactoryTaskRecord };
     }
@@ -1600,127 +1570,6 @@ export interface FactorySkillEvalRecord {
   readonly rejectionReasons: readonly string[];
   readonly tokenCost: number;
   readonly evaluatedAt: number;
-}
-
-export type FactoryAblationArm = 'B1' | 'B2' | 'V3' | 'FULL';
-
-export type FactoryBenchmarkTier = 'tier_a' | 'tier_b';
-
-export type FactoryBenchmarkRuntime = 'node' | 'python';
-
-export type FactoryBenchmarkRunStatus = 'idle' | 'running' | 'paused' | 'completed' | 'error';
-
-export interface FactoryBenchmarkOracleFile {
-  readonly path: string;
-  readonly language: string;
-  readonly content: string;
-}
-
-export interface FactoryBenchmarkTask {
-  readonly id: string;
-  readonly title: string;
-  readonly tier: FactoryBenchmarkTier;
-  readonly runtime: FactoryBenchmarkRuntime;
-  readonly preset: FactoryPreset;
-  readonly expectedFileCountRange: readonly [number, number];
-  readonly brief: string;
-  readonly requiredExports: readonly string[];
-  readonly oracleFiles: readonly FactoryBenchmarkOracleFile[];
-  readonly oracleCommand: string;
-}
-
-export interface FactoryBenchmarkRunConfig {
-  readonly modelId: string;
-  readonly arms: readonly FactoryAblationArm[];
-  readonly taskIds: readonly string[];
-  readonly computeMode: FactoryComputeMode;
-  readonly enablePrefixCache: boolean;
-  readonly recycleEveryNTasks: number;
-  readonly turnTimeoutMs: number;
-}
-
-export interface FactoryBenchmarkRunRecord {
-  readonly id: string;
-  readonly title: string;
-  readonly status: FactoryBenchmarkRunStatus;
-  readonly config: FactoryBenchmarkRunConfig;
-  readonly completedCells: number;
-  readonly totalCells: number;
-  readonly lastError?: string;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
-
-export interface FactoryBenchmarkResultRecord {
-  readonly id: string;
-  readonly runId: string;
-  readonly taskId: string;
-  readonly arm: FactoryAblationArm;
-  readonly modelId: string;
-  readonly projectId: string;
-  readonly computeTier: FactoryComputeTier;
-  readonly firstPassExitCode: number | null;
-  readonly firstPassVerified: boolean;
-  readonly finalExitCode: number | null;
-  readonly finalVerified: boolean;
-  readonly qaAttempts: number;
-  readonly crossFileFixAttempted: boolean;
-  readonly crossFileFixSucceeded: boolean;
-  readonly turnCount: number;
-  readonly totalInputTokens: number;
-  readonly totalOutputTokens: number;
-  readonly maxInputTokens: number;
-  readonly tokenBudgetViolations: number;
-  readonly rlmCalls: number;
-  readonly maxRlmDepth: number;
-  readonly webgpuRecoveries: number;
-  readonly unrecoveredWebgpuCrashes: number;
-  readonly durationMs: number;
-  readonly prefillMs: number;
-  readonly decodeMs: number;
-  readonly filesGenerated: number;
-  readonly oracleStdout?: string;
-  readonly oracleStderr?: string;
-  readonly error?: string;
-  readonly completedAt: number;
-}
-
-export interface FactoryBenchmarkArmSummary {
-  readonly arm: FactoryAblationArm;
-  readonly totalTasks: number;
-  readonly firstPassCount: number;
-  readonly firstPassRate: number;
-  readonly finalPassCount: number;
-  readonly finalPassRate: number;
-  readonly crossFileFixAttempts: number;
-  readonly crossFileFixSuccesses: number;
-  readonly crossFileFixRate: number;
-  readonly avgDurationMs: number;
-  readonly maxInputTokens: number;
-  readonly tokenBudgetViolations: number;
-  readonly totalRlmCalls: number;
-  readonly maxRlmDepth: number;
-  readonly webgpuRecoveries: number;
-  readonly unrecoveredWebgpuCrashes: number;
-}
-
-export interface FactoryBenchmarkAcceptanceSummary {
-  readonly v3OrFullPass1RatioVsB1: number | null;
-  readonly meetsPass1RatioGate: boolean;
-  readonly fullVsV3CrossFileFixDelta: number | null;
-  readonly fullVsV3LatencyOverheadRatio: number | null;
-  readonly meetsRlmLatencyGate: boolean;
-  readonly meetsTokenBudgetGate: boolean;
-  readonly meetsZeroCrashGate: boolean;
-  readonly allGatesPassed: boolean;
-}
-
-export interface FactoryBenchmarkReport {
-  readonly generatedAt: number;
-  readonly run: FactoryBenchmarkRunRecord;
-  readonly armSummaries: readonly FactoryBenchmarkArmSummary[];
-  readonly acceptance: FactoryBenchmarkAcceptanceSummary;
-  readonly results: readonly FactoryBenchmarkResultRecord[];
 }
 
 export type FactoryWorkerResponse =

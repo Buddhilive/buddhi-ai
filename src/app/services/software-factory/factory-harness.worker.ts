@@ -32,7 +32,6 @@ import {
   handleFactoryAppendMessage,
   handleFactoryAttachCapabilityToAgent,
   handleFactoryDeleteAgentCapabilityEdge,
-  handleFactoryDeleteBenchmarkRun,
   handleFactoryDeleteCapabilityEdge,
   handleFactoryDeleteCapabilityNode,
   handleFactoryDeleteDocs,
@@ -41,14 +40,11 @@ import {
   handleFactoryDeleteTask,
   handleFactoryDetachCapabilityFromAgent,
   handleFactoryExecuteRlmQuery,
-  handleFactoryGetBenchmarkRun,
   handleFactoryGetLatestCheckpoint,
   handleFactoryGetProject,
   handleFactoryHydrateCapabilities,
   handleFactoryListAgentCapabilities,
   handleFactoryListArtifacts,
-  handleFactoryListBenchmarkResults,
-  handleFactoryListBenchmarkRuns,
   handleFactoryListCapabilities,
   handleFactoryListCheckpoints,
   handleFactoryListDocs,
@@ -70,8 +66,6 @@ import {
   handleFactoryUpdateTaskStatus,
   handleFactoryUpsertAgentCapabilityEdge,
   handleFactoryUpsertArtifact,
-  handleFactoryUpsertBenchmarkResult,
-  handleFactoryUpsertBenchmarkRun,
   handleFactoryUpsertCapabilityEdge,
   handleFactoryUpsertCapabilityEmbeddings,
   handleFactoryUpsertCapabilityNode,
@@ -261,18 +255,6 @@ async function dispatch(req: FactoryWorkerRequest): Promise<unknown> {
         req.payload.ids,
         req.payload.usedAt,
       );
-    case 'factoryUpsertBenchmarkRun':
-      return handleFactoryUpsertBenchmarkRun(db, req.payload.run);
-    case 'factoryListBenchmarkRuns':
-      return handleFactoryListBenchmarkRuns(db, req.payload?.limit);
-    case 'factoryGetBenchmarkRun':
-      return handleFactoryGetBenchmarkRun(db, req.payload.id);
-    case 'factoryDeleteBenchmarkRun':
-      return handleFactoryDeleteBenchmarkRun(db, req.payload.id);
-    case 'factoryUpsertBenchmarkResult':
-      return handleFactoryUpsertBenchmarkResult(db, req.payload.result);
-    case 'factoryListBenchmarkResults':
-      return handleFactoryListBenchmarkResults(db, req.payload.runId);
     case 'factoryUpsertTask':
       return handleFactoryUpsertTask(db, req.payload.task);
     case 'factoryUpsertTasks':

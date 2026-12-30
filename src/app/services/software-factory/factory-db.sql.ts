@@ -211,35 +211,8 @@ CREATE INDEX IF NOT EXISTS idx_factory_docs_project_url
 CREATE INDEX IF NOT EXISTS idx_factory_docs_fts
   ON factory_docs USING gin (fts);
 
--- 7. Phase 6: 4-Arm Ablation Benchmark Runs & Checkpointed Results
-CREATE TABLE IF NOT EXISTS factory_benchmark_runs (
-  id              TEXT PRIMARY KEY,
-  title           TEXT NOT NULL,
-  status          TEXT NOT NULL DEFAULT 'idle',
-  config_json     JSONB NOT NULL,
-  completed_cells INTEGER NOT NULL DEFAULT 0,
-  total_cells     INTEGER NOT NULL DEFAULT 0,
-  last_error      TEXT,
-  created_at      BIGINT NOT NULL,
-  updated_at      BIGINT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_factory_benchmark_runs_updated
-  ON factory_benchmark_runs (updated_at DESC, id ASC);
-
-CREATE TABLE IF NOT EXISTS factory_benchmark_results (
-  id              TEXT PRIMARY KEY,
-  run_id          TEXT NOT NULL REFERENCES factory_benchmark_runs(id) ON DELETE CASCADE,
-  task_id         TEXT NOT NULL,
-  arm             TEXT NOT NULL,
-  model_id        TEXT NOT NULL,
-  result_json     JSONB NOT NULL,
-  completed_at    BIGINT NOT NULL,
-  UNIQUE (run_id, task_id, arm)
-);
-
-CREATE INDEX IF NOT EXISTS idx_factory_benchmark_results_run
-  ON factory_benchmark_results (run_id, completed_at ASC);
+DROP TABLE IF EXISTS factory_benchmark_results;
+DROP TABLE IF EXISTS factory_benchmark_runs;
 
 -- 8. Customer <-> Agent Chat Messages (isolated BA & PM channels)
 CREATE TABLE IF NOT EXISTS factory_messages (
