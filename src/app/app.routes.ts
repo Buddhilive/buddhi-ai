@@ -113,7 +113,6 @@ export const routes: Routes = [
       },
       {
         path: 'factory/capabilities',
-        canMatch: [softwareFactoryEnabledGuard],
         redirectTo: 'factory/agents',
         pathMatch: 'full',
       },
