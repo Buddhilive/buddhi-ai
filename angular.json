@@ -29,6 +29,11 @@
                 "output": "litert-lm/wasm"
               },
               {
+                "glob": "ort-wasm-*.{wasm,mjs}",
+                "input": "node_modules/onnxruntime-web/dist",
+                "output": "onnxruntime-web/wasm"
+              },
+              {
                 "glob": "{pglite.data,pglite.wasm,initdb.wasm}",
                 "input": "node_modules/@electric-sql/pglite/dist",
                 "output": "."

@@ -88,4 +88,27 @@ describe('ChatSidebarComponent', () => {
     expect(links.usage.getAttribute('aria-current')).toBe('page');
     expect(links.usage.classList.contains('bg-accent')).toBe(true);
   });
+
+  it('hides Classroom and Software Factory and orders Images, Gallery, Customizations', () => {
+    const fixture = TestBed.createComponent(ChatSidebarComponent);
+    fixture.componentRef.setInput('threads', makeThreads(1));
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="sidebar-classroom-item"]')).toBeNull();
+    expect(el.querySelector('[data-testid="sidebar-factory-item"]')).toBeNull();
+    expect(el.querySelector('a[href="/app/classroom"]')).toBeNull();
+    expect(el.querySelector('a[href="/app/factory"]')).toBeNull();
+
+    const navLinks = Array.from(el.querySelectorAll('lk-sidebar-content a[href]')).map((a) =>
+      a.getAttribute('href'),
+    );
+    const imagesIdx = navLinks.indexOf('/app/images');
+    const galleryIdx = navLinks.indexOf('/app/gallery');
+    const customizationsIdx = navLinks.indexOf('/app/customizations');
+
+    expect(imagesIdx).toBeGreaterThan(-1);
+    expect(galleryIdx).toBe(imagesIdx + 1);
+    expect(customizationsIdx).toBe(galleryIdx + 1);
+  });
 });

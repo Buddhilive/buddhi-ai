@@ -1,8 +1,6 @@
 import { Routes } from '@angular/router';
 import { ChatShellComponent } from './features/chat/chat-shell.component';
 import { ChatWorkspaceComponent } from './features/chat/chat-workspace.component';
-import { factoryActiveRunGuard } from './features/software-factory/factory-active-run.guard';
-import { softwareFactoryEnabledGuard } from './features/software-factory/software-factory-enabled.guard';
 
 export const routes: Routes = [
   {
@@ -51,69 +49,53 @@ export const routes: Routes = [
           ),
       },
       {
-        path: 'classroom',
-        title: 'Classroom | BuddhiAI',
+        path: 'images',
+        title: 'Images | BuddhiAI',
         loadComponent: () =>
-          import('./features/classroom/classroom-sessions-page.component').then(
-            (m) => m.ClassroomSessionsPageComponent,
-          ),
+          import('./features/images/images-page.component').then((m) => m.ImagesPageComponent),
+      },
+      {
+        path: 'gallery',
+        title: 'Gallery | BuddhiAI',
+        loadComponent: () =>
+          import('./features/gallery/gallery-page.component').then((m) => m.GalleryPageComponent),
+      },
+      {
+        path: 'classroom',
+        redirectTo: 'chat',
+        pathMatch: 'full',
       },
       {
         path: 'classroom/new',
-        title: 'New Classroom Lesson | BuddhiAI',
-        loadComponent: () =>
-          import('./features/classroom/classroom-new-session-page.component').then(
-            (m) => m.ClassroomNewSessionPageComponent,
-          ),
+        redirectTo: 'chat',
+        pathMatch: 'full',
       },
       {
         path: 'classroom/:id',
-        title: 'Classroom Workspace | BuddhiAI',
-        loadComponent: () =>
-          import('./features/classroom/classroom-workspace-page.component').then(
-            (m) => m.ClassroomWorkspacePageComponent,
-          ),
+        redirectTo: 'chat',
       },
       {
         path: 'factory',
-        canMatch: [softwareFactoryEnabledGuard],
-        title: 'Software Factory | BuddhiAI',
-        loadComponent: () =>
-          import('./features/software-factory/factory-projects-page.component').then(
-            (m) => m.FactoryProjectsPageComponent,
-          ),
+        redirectTo: 'chat',
+        pathMatch: 'full',
       },
       {
         path: 'factory/new',
-        canMatch: [softwareFactoryEnabledGuard],
-        title: 'New Factory Project | BuddhiAI',
-        loadComponent: () =>
-          import('./features/software-factory/factory-new-project-page.component').then(
-            (m) => m.FactoryNewProjectPageComponent,
-          ),
+        redirectTo: 'chat',
+        pathMatch: 'full',
       },
       {
         path: 'factory/project/:id',
-        canMatch: [softwareFactoryEnabledGuard],
-        title: 'Software Factory Workspace | BuddhiAI',
-        canDeactivate: [factoryActiveRunGuard],
-        loadComponent: () =>
-          import('./features/software-factory/factory-workspace-page.component').then(
-            (m) => m.FactoryWorkspacePageComponent,
-          ),
+        redirectTo: 'chat',
       },
       {
         path: 'factory/agents',
-        canMatch: [softwareFactoryEnabledGuard],
-        title: 'Factory Agents | BuddhiAI',
-        loadComponent: () =>
-          import('./features/software-factory/agents/factory-agents-page.component').then(
-            (m) => m.FactoryAgentsPageComponent,
-          ),
+        redirectTo: 'chat',
+        pathMatch: 'full',
       },
       {
         path: 'factory/capabilities',
-        redirectTo: 'factory/agents',
+        redirectTo: 'chat',
         pathMatch: 'full',
       },
       {

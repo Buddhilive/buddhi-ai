@@ -1,6 +1,5 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, computed, input, output } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
-import { SettingsService } from '../../../../services/settings.service';
 import {
   LucideArchive,
   LucideBarChart3,
@@ -10,9 +9,9 @@ import {
   LucideCpu,
   LucideDatabase,
   LucideDownload,
-  LucideFactory,
-  LucideGraduationCap,
   LucideHistory,
+  LucideImage,
+  LucideLayoutGrid,
   LucideMessageCircle,
   LucideMessageSquare,
   LucideMoreHorizontal,
@@ -188,38 +187,36 @@ import type { ChatThread } from '../../chat.models';
                 <span>Knowledge Base</span>
               </a>
             </li>
-            <li lkSidebarMenuItem data-testid="sidebar-classroom-item">
+            <li lkSidebarMenuItem data-testid="sidebar-images-item">
               <a
                 lkSidebarMenuButton
-                routerLink="/app/classroom"
+                routerLink="/app/images"
                 routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                #classroomLink="routerLinkActive"
-                [isActive]="classroomLink.isActive"
-                [attr.aria-current]="classroomLink.isActive ? 'page' : null"
-                tooltip="Classroom"
+                #imagesLink="routerLinkActive"
+                [isActive]="imagesLink.isActive"
+                [attr.aria-current]="imagesLink.isActive ? 'page' : null"
+                tooltip="Images"
                 (click)="navigateHome.emit()"
               >
-                <lk-icon [icon]="GraduationCapIcon" class="size-4" />
-                <span>Classroom</span>
+                <lk-icon [icon]="ImageIcon" class="size-4" />
+                <span>Images</span>
               </a>
             </li>
-            @if (settings.experimentalSoftwareFactory()) {
-              <li lkSidebarMenuItem data-testid="sidebar-factory-item">
-                <a
-                  lkSidebarMenuButton
-                  routerLink="/app/factory"
-                  routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                  #factoryLink="routerLinkActive"
-                  [isActive]="factoryLink.isActive"
-                  [attr.aria-current]="factoryLink.isActive ? 'page' : null"
-                  tooltip="Software Factory"
-                  (click)="navigateHome.emit()"
-                >
-                  <lk-icon [icon]="FactoryIcon" class="size-4" />
-                  <span>Software Factory</span>
-                </a>
-              </li>
-            }
+            <li lkSidebarMenuItem data-testid="sidebar-gallery-item">
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/gallery"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #galleryLink="routerLinkActive"
+                [isActive]="galleryLink.isActive"
+                [attr.aria-current]="galleryLink.isActive ? 'page' : null"
+                tooltip="Gallery"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="LayoutGridIcon" class="size-4" />
+                <span>Gallery</span>
+              </a>
+            </li>
             <li lkSidebarMenuItem>
               <a
                 lkSidebarMenuButton
@@ -432,8 +429,6 @@ import type { ChatThread } from '../../chat.models';
   `,
 })
 export class ChatSidebarComponent {
-  protected readonly settings = inject(SettingsService);
-
   readonly threads = input.required<readonly ChatThread[]>();
   readonly totalThreadCount = input<number>(0);
   readonly activeThreadId = input<string | null>(null);
@@ -457,9 +452,9 @@ export class ChatSidebarComponent {
   protected readonly ChevronsIcon = LucideChevronsUpDown;
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;
-  protected readonly FactoryIcon = LucideFactory;
-  protected readonly GraduationCapIcon = LucideGraduationCap;
   protected readonly HistoryIcon = LucideHistory;
+  protected readonly ImageIcon = LucideImage;
+  protected readonly LayoutGridIcon = LucideLayoutGrid;
   protected readonly PencilIcon = LucidePencil;
   protected readonly PlusIcon = LucidePlus;
   protected readonly PlusCircleIcon = LucidePlusCircle;
