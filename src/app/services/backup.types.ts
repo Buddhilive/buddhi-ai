@@ -65,6 +65,7 @@ export interface ThemeBackupPreferences {
 
 export interface SettingsBackup {
   readonly experimentalGemma4BuiltIn?: boolean;
+  readonly experimentalSoftwareFactory?: boolean;
   readonly kbSimilarityThreshold?: number;
   readonly persona?: AgentPersona;
   readonly humanizer?: HumanizerConfig;

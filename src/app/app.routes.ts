@@ -2,6 +2,7 @@ import { Routes } from '@angular/router';
 import { ChatShellComponent } from './features/chat/chat-shell.component';
 import { ChatWorkspaceComponent } from './features/chat/chat-workspace.component';
 import { factoryActiveRunGuard } from './features/software-factory/factory-active-run.guard';
+import { softwareFactoryEnabledGuard } from './features/software-factory/software-factory-enabled.guard';
 
 export const routes: Routes = [
   {
@@ -51,6 +52,7 @@ export const routes: Routes = [
       },
       {
         path: 'factory',
+        canMatch: [softwareFactoryEnabledGuard],
         title: 'Software Factory | BuddhiAI',
         loadComponent: () =>
           import('./features/software-factory/factory-projects-page.component').then(
@@ -59,6 +61,7 @@ export const routes: Routes = [
       },
       {
         path: 'factory/new',
+        canMatch: [softwareFactoryEnabledGuard],
         title: 'New Factory Project | BuddhiAI',
         loadComponent: () =>
           import('./features/software-factory/factory-new-project-page.component').then(
@@ -67,6 +70,7 @@ export const routes: Routes = [
       },
       {
         path: 'factory/project/:id',
+        canMatch: [softwareFactoryEnabledGuard],
         title: 'Software Factory Workspace | BuddhiAI',
         canDeactivate: [factoryActiveRunGuard],
         loadComponent: () =>
@@ -76,6 +80,7 @@ export const routes: Routes = [
       },
       {
         path: 'factory/agents',
+        canMatch: [softwareFactoryEnabledGuard],
         title: 'Factory Agents | BuddhiAI',
         loadComponent: () =>
           import('./features/software-factory/agents/factory-agents-page.component').then(
@@ -84,6 +89,7 @@ export const routes: Routes = [
       },
       {
         path: 'factory/capabilities',
+        canMatch: [softwareFactoryEnabledGuard],
         redirectTo: 'factory/agents',
         pathMatch: 'full',
       },

@@ -36,6 +36,7 @@ import {
 } from './rag-chunker.utils';
 import { MEMORY_SCHEMA_SQL } from '../memory/memory-db.sql';
 import { LAB_SCHEMA_SQL } from '../lab/lab-db.sql';
+import { CLASSROOM_SCHEMA_SQL } from '../classroom/classroom-db.sql';
 import {
   handleLabDeleteProject,
   handleLabExportAll,
@@ -89,6 +90,7 @@ async function ensureDb(): Promise<PGlite> {
       await db.exec(KB_SCHEMA_SQL);
       await db.exec(MEMORY_SCHEMA_SQL);
       await db.exec(LAB_SCHEMA_SQL);
+      await db.exec(CLASSROOM_SCHEMA_SQL);
       return db;
     })();
   }

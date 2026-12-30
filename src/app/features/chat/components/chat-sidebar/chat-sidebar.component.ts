@@ -1,5 +1,6 @@
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
+import { SettingsService } from '../../../../services/settings.service';
 import {
   LucideArchive,
   LucideBarChart3,
@@ -186,21 +187,23 @@ import type { ChatThread } from '../../chat.models';
                 <span>Knowledge Base</span>
               </a>
             </li>
-            <li lkSidebarMenuItem>
-              <a
-                lkSidebarMenuButton
-                routerLink="/app/factory"
-                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                #factoryLink="routerLinkActive"
-                [isActive]="factoryLink.isActive"
-                [attr.aria-current]="factoryLink.isActive ? 'page' : null"
-                tooltip="Software Factory"
-                (click)="navigateHome.emit()"
-              >
-                <lk-icon [icon]="FactoryIcon" class="size-4" />
-                <span>Software Factory</span>
-              </a>
-            </li>
+            @if (settings.experimentalSoftwareFactory()) {
+              <li lkSidebarMenuItem data-testid="sidebar-factory-item">
+                <a
+                  lkSidebarMenuButton
+                  routerLink="/app/factory"
+                  routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                  #factoryLink="routerLinkActive"
+                  [isActive]="factoryLink.isActive"
+                  [attr.aria-current]="factoryLink.isActive ? 'page' : null"
+                  tooltip="Software Factory"
+                  (click)="navigateHome.emit()"
+                >
+                  <lk-icon [icon]="FactoryIcon" class="size-4" />
+                  <span>Software Factory</span>
+                </a>
+              </li>
+            }
             <li lkSidebarMenuItem>
               <a
                 lkSidebarMenuButton
@@ -413,6 +416,8 @@ import type { ChatThread } from '../../chat.models';
   `,
 })
 export class ChatSidebarComponent {
+  protected readonly settings = inject(SettingsService);
+
   readonly threads = input.required<readonly ChatThread[]>();
   readonly totalThreadCount = input<number>(0);
   readonly activeThreadId = input<string | null>(null);

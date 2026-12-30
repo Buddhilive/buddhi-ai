@@ -680,6 +680,66 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
             </div>
           </div>
         </section>
+
+        <section aria-labelledby="legacy-experimental-heading">
+          <div lkCard data-testid="legacy-experimental-card">
+            <div lkCardHeader>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <lk-icon [icon]="FlaskIcon" class="size-4 text-primary" />
+                  <h2 id="legacy-experimental-heading" lkCardTitle class="text-base">
+                    Legacy &amp; Experimental
+                  </h2>
+                </div>
+                <span
+                  lkBadge
+                  [variant]="settings.experimentalSoftwareFactory() ? 'default' : 'secondary'"
+                  data-testid="software-factory-flag-badge"
+                >
+                  {{ settings.experimentalSoftwareFactory() ? 'Enabled' : 'Disabled' }}
+                </span>
+              </div>
+              <p lkCardDescription>
+                Toggle deprioritized or experimental workspaces. Changes apply immediately and are
+                saved locally in IndexedDB.
+              </p>
+            </div>
+
+            <div lkCardContent>
+              <div class="flex flex-wrap items-center justify-between gap-4">
+                <div class="space-y-1">
+                  <p class="text-sm font-medium">Software Factory (Legacy)</p>
+                  <p class="text-xs text-muted-foreground">
+                    Show the Software Factory link in the sidebar and allow access to
+                    <code>/app/factory</code> routes.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  data-testid="toggle-software-factory-btn"
+                  [attr.aria-checked]="settings.experimentalSoftwareFactory()"
+                  aria-label="Enable legacy Software Factory"
+                  [disabled]="settings.isSaving()"
+                  class="inline-flex h-7 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors"
+                  [class.bg-primary]="settings.experimentalSoftwareFactory()"
+                  [class.text-primary-foreground]="settings.experimentalSoftwareFactory()"
+                  [class.border-primary]="settings.experimentalSoftwareFactory()"
+                  [class.bg-muted]="!settings.experimentalSoftwareFactory()"
+                  [class.text-foreground]="!settings.experimentalSoftwareFactory()"
+                  (click)="toggleSoftwareFactory()"
+                >
+                  <span
+                    class="size-2 rounded-full transition-colors"
+                    [class.bg-primary-foreground]="settings.experimentalSoftwareFactory()"
+                    [class.bg-foreground]="!settings.experimentalSoftwareFactory()"
+                  ></span>
+                  <span>{{ settings.experimentalSoftwareFactory() ? 'On' : 'Off' }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   `,
@@ -992,5 +1052,13 @@ export class SettingsPageComponent {
         err instanceof Error ? err.message : 'Failed to clear Sandbox API key.',
       );
     }
+  }
+
+  protected async toggleSoftwareFactory(): Promise<void> {
+    const next = !this.settings.experimentalSoftwareFactory();
+    await this.settings.setExperimentalSoftwareFactory(next);
+    this.statusAnnouncement.set(
+      next ? 'Legacy Software Factory enabled.' : 'Legacy Software Factory disabled.',
+    );
   }
 }

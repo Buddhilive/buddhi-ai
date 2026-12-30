@@ -376,6 +376,10 @@ function validateSettings(raw: unknown): SettingsBackup {
     result['experimentalGemma4BuiltIn'] = raw['experimentalGemma4BuiltIn'];
   }
 
+  if (typeof raw['experimentalSoftwareFactory'] === 'boolean') {
+    result['experimentalSoftwareFactory'] = raw['experimentalSoftwareFactory'];
+  }
+
   if (isPlainRecord(raw['persona'])) {
     const p = raw['persona'];
     const persona: AgentPersona = {

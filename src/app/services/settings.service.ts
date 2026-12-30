@@ -22,6 +22,7 @@ const LOCAL_COMPUTE_BRIDGE_URL_KEY = 'local_compute_bridge_url';
 const SANDBOX_API_KEY_KEY = 'sandbox_api_key';
 const KB_SIMILARITY_THRESHOLD_KEY = 'kb_similarity_threshold';
 const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
+const EXPERIMENTAL_SOFTWARE_FACTORY_KEY = 'experimental_software_factory';
 
 export const DEFAULT_KB_SIMILARITY_THRESHOLD = 0.45;
 export const DEFAULT_SANDBOX_BRIDGE_URL = 'http://localhost:8080';
@@ -86,6 +87,7 @@ export class SettingsService {
   readonly hasSandboxApiKey = computed(() => this.sandboxApiKey().trim().length > 0);
   readonly kbSimilarityThreshold = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   readonly experimentalGemma4BuiltIn = signal<boolean>(false);
+  readonly experimentalSoftwareFactory = signal<boolean>(false);
   readonly persona = signal<AgentPersona>(DEFAULT_AGENT_PERSONA);
   readonly humanizer = signal<HumanizerConfig>(DEFAULT_HUMANIZER_CONFIG);
   readonly engineOverrides = signal<EngineOverridesConfig>(DEFAULT_ENGINE_OVERRIDES);
@@ -115,6 +117,7 @@ export class SettingsService {
         sandboxApiKeyValue,
         kbThresholdValue,
         gemma4Value,
+        softwareFactoryValue,
         personaValue,
         humanizerValue,
         overridesValue,
@@ -128,6 +131,7 @@ export class SettingsService {
         this.readFromStore<string>(SANDBOX_API_KEY_KEY),
         this.readFromStore<number>(KB_SIMILARITY_THRESHOLD_KEY),
         this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
+        this.readFromStore<boolean>(EXPERIMENTAL_SOFTWARE_FACTORY_KEY),
         this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
         this.readFromStore<Partial<HumanizerConfig>>(HUMANIZER_CONFIG_KEY),
         this.readFromStore<Partial<EngineOverridesConfig>>(ENGINE_OVERRIDES_KEY),
@@ -141,6 +145,7 @@ export class SettingsService {
       this.sandboxApiKey.set(typeof sandboxApiKeyValue === 'string' ? sandboxApiKeyValue : '');
       this.kbSimilarityThreshold.set(this.normalizeKbThreshold(kbThresholdValue));
       this.experimentalGemma4BuiltIn.set(gemma4Value === true);
+      this.experimentalSoftwareFactory.set(softwareFactoryValue === true);
       this.persona.set(this.mergePersona(personaValue));
       this.humanizer.set(this.mergeHumanizer(humanizerValue));
       this.engineOverrides.set(this.mergeEngineOverrides(overridesValue));
@@ -356,6 +361,27 @@ export class SettingsService {
     }
   }
 
+  async setExperimentalSoftwareFactory(enabled: boolean): Promise<void> {
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        await this.writeToStore(EXPERIMENTAL_SOFTWARE_FACTORY_KEY, enabled);
+      }
+      this.experimentalSoftwareFactory.set(enabled);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to save Experimental Software Factory setting to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
   async savePersona(next: AgentPersona): Promise<void> {
     const normalized = this.mergePersona(next);
     await this.persistSetting(PERSONA_CONFIG_KEY, normalized, 'Failed to save agent persona.');
@@ -438,6 +464,7 @@ export class SettingsService {
     }
     return {
       experimentalGemma4BuiltIn: this.experimentalGemma4BuiltIn(),
+      experimentalSoftwareFactory: this.experimentalSoftwareFactory(),
       kbSimilarityThreshold: this.kbSimilarityThreshold(),
       persona: this.persona(),
       humanizer: this.humanizer(),
@@ -460,6 +487,13 @@ export class SettingsService {
         : mode === 'replace'
           ? false
           : this.experimentalGemma4BuiltIn();
+
+    const nextSoftwareFactory =
+      backup?.experimentalSoftwareFactory !== undefined
+        ? backup.experimentalSoftwareFactory === true
+        : mode === 'replace'
+          ? false
+          : this.experimentalSoftwareFactory();
 
     const nextKbThreshold =
       backup?.kbSimilarityThreshold !== undefined
@@ -503,6 +537,7 @@ export class SettingsService {
       if (this.isBrowser && this.hasIndexedDb()) {
         await this.writeEntriesToStore([
           [EXPERIMENTAL_GEMMA4_KEY, nextExperimental],
+          [EXPERIMENTAL_SOFTWARE_FACTORY_KEY, nextSoftwareFactory],
           [KB_SIMILARITY_THRESHOLD_KEY, nextKbThreshold],
           [PERSONA_CONFIG_KEY, nextPersona],
           [HUMANIZER_CONFIG_KEY, nextHumanizer],
@@ -512,6 +547,7 @@ export class SettingsService {
       }
 
       this.experimentalGemma4BuiltIn.set(nextExperimental);
+      this.experimentalSoftwareFactory.set(nextSoftwareFactory);
       this.kbSimilarityThreshold.set(nextKbThreshold);
       this.persona.set(nextPersona);
       this.humanizer.set(nextHumanizer);
