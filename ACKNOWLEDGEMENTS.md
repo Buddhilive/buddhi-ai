@@ -91,7 +91,7 @@ BuddhiAI's in-chat **Research** mode (`src/app/services/research/`) is inspired 
 
 ## NanoDiffuser — On-Device Text-to-Image Generation
 
-BuddhiAI's planned local image generation workspace (`/app/images`) uses the **NanoDiffuser** WebGPU ONNX package derived from **SDXS-512-DreamShaper**:
+BuddhiAI's local image generation workspace (`/app/images`) uses the **NanoDiffuser** WebGPU ONNX package derived from **SDXS-512-DreamShaper**:
 
 - **Model Package:** [`utkucoban/NanoDiffuser`](https://huggingface.co/utkucoban/NanoDiffuser)
 - **Base Model:** [`IDKiro/sdxs-512-dreamshaper`](https://huggingface.co/IDKiro/sdxs-512-dreamshaper) (1-step diffusion, 512×512)

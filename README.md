@@ -20,6 +20,7 @@
 - **In-Browser Hybrid RAG:** Structure-aware document ingestion (`edgeparse-wasm`) stored in `PGlite` + `pgvector` with source-traced inline citations.
 - **Long-Term Memory (`MemGPT` / `Mem0`):** Selectable memory modes (`Off | MemGPT | Mem0 | Hybrid`) providing tiered Core/Recall/Archival memory and a bi-temporal knowledge graph inside the local database.
 - **On-Device AI Engines:** Runs locally via Chrome Built-in AI (`Gemini Nano`) and `@litert-lm/core` (WebAssembly & WebGPU), with optional local Hugging Face mirror support.
+- **NanoDiffuser Local Image Generation:** Generates private 512×512 text-to-image outputs with `utkucoban/NanoDiffuser` on WebGPU, with synchronized ONNX model management and a persistent browser-local Gallery.
 - **Observability & Portability:** Full execution trace panel for chat, memory, RAG, and research pipeline spans, plus local Backup & Restore.
 
 ## Tech Stack

@@ -5,6 +5,24 @@ All notable changes to `buddhi-ai` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-31
+
+### Added
+
+- **NanoDiffuser local text-to-image generation:** Added the `utkucoban/NanoDiffuser` SDXS-512 ONNX model to a dedicated ONNX model catalog, WebGPU compatibility checks, model download/cache management, and a worker-based 1-step generation engine.
+- **Images and Gallery workspaces:** Added `/app/images` for private 512×512 text-to-image generation and `/app/gallery` for persistent browser-local generated-image history, reuse, download, and deletion.
+- **ONNX Model Manager:** Added an ONNX tab to Model Manager with synchronized NanoDiffuser download, progress, error, availability, and delete states shared with the Images workspace.
+
+### Changed
+
+- Added Images and Gallery links to the primary sidebar and synchronized model state across Model Manager and Images.
+
+### Fixed
+
+- Fixed NanoDiffuser WebGPU execution-provider initialization.
+- Fixed Angular route configuration errors introduced during workspace routing changes.
+- Fixed Software Factory workflow loops, blocked-task reload/resume behavior, TDD flow, preview, and agent task failures.
+
 ## [3.1.0] - 2026-12-28
 
 ### Added
