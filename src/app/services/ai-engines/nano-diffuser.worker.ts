@@ -113,6 +113,100 @@ function float16BitsToFloat32(bits: number): number {
   return sign * Math.pow(2, exponent - 15) * (1 + fraction / 1024);
 }
 
+const f32ToF16Buffer = new ArrayBuffer(4);
+const f32View = new Float32Array(f32ToF16Buffer);
+const u32View = new Uint32Array(f32ToF16Buffer);
+
+function float32ToFloat16Bits(value: number): number {
+  f32View[0] = value;
+  const x = u32View[0];
+
+  const sign = (x >>> 16) & 0x8000;
+  let exponent = ((x >>> 23) & 0xff) - 127 + 15;
+  let mantissa = x & 0x007fffff;
+
+  if (exponent <= 0) {
+    if (exponent < -10) {
+      return sign;
+    }
+    mantissa |= 0x00800000;
+    const shift = 14 - exponent;
+    let halfMantissa = mantissa >>> shift;
+    const remainder = mantissa & ((1 << shift) - 1);
+    const half = 1 << (shift - 1);
+    if (remainder > half || (remainder === half && (halfMantissa & 1) !== 0)) {
+      halfMantissa += 1;
+    }
+    return sign | halfMantissa;
+  }
+
+  if (exponent >= 31) {
+    if (((x >>> 23) & 0xff) === 0xff && mantissa !== 0) {
+      return sign | 0x7e00;
+    }
+    return sign | 0x7c00;
+  }
+
+  let halfMantissa = mantissa >>> 13;
+  const remainder = mantissa & 0x1fff;
+  if (remainder > 0x1000 || (remainder === 0x1000 && (halfMantissa & 1) !== 0)) {
+    halfMantissa += 1;
+    if (halfMantissa === 0x0400) {
+      halfMantissa = 0;
+      exponent += 1;
+      if (exponent >= 31) {
+        return sign | 0x7c00;
+      }
+    }
+  }
+
+  return sign | (exponent << 10) | halfMantissa;
+}
+
+function float32ArrayToFloat16Bits(src: Float32Array): Uint16Array {
+  const out = new Uint16Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    out[i] = float32ToFloat16Bits(src[i]);
+  }
+  return out;
+}
+
+function getInputType(
+  session: OrtWebGpu.InferenceSession,
+  inputName: string,
+): OrtWebGpu.Tensor.Type | undefined {
+  const index = session.inputNames.indexOf(inputName);
+  if (index < 0) return undefined;
+  const meta = session.inputMetadata[index];
+  return meta && meta.isTensor ? meta.type : undefined;
+}
+
+function createFloatTensor(
+  ort: OrtModule,
+  data: Float32Array,
+  dims: readonly number[],
+  expectedType?: OrtWebGpu.Tensor.Type,
+): OrtWebGpu.Tensor {
+  if (expectedType === 'float16') {
+    return new ort.Tensor('float16', float32ArrayToFloat16Bits(data), dims);
+  }
+  return new ort.Tensor('float32', data, dims);
+}
+
+function ensureTensorDtype(
+  ort: OrtModule,
+  tensor: OrtWebGpu.Tensor,
+  expectedType?: OrtWebGpu.Tensor.Type,
+): OrtWebGpu.Tensor {
+  if (!expectedType || tensor.type === expectedType) {
+    return tensor;
+  }
+  if (expectedType === 'float16' || expectedType === 'float32') {
+    return createFloatTensor(ort, tensorToFloat32Array(tensor), tensor.dims, expectedType);
+  }
+  return tensor;
+}
+
 function decodeChwToRgba(
   decoded: Float32Array,
   width: number,
@@ -183,8 +277,12 @@ async function handleInit(id: number, payload: NanoDiffuserWorkerInitPayload): P
     payload.manifest.maxPromptTokens,
   );
 
-  const [textEncoder, unet, decoder] = await Promise.all([
-    ort.InferenceSession.create(new Uint8Array(payload.textEncoder), {
+  // WebGPU EP only allows one InferenceSession.create() call in flight at a time.
+  let textEncoder: OrtWebGpu.InferenceSession | null = null;
+  let unet: OrtWebGpu.InferenceSession | null = null;
+  let decoder: OrtWebGpu.InferenceSession | null = null;
+  try {
+    textEncoder = await ort.InferenceSession.create(new Uint8Array(payload.textEncoder), {
       executionProviders: ['webgpu'],
       externalData: [
         {
@@ -192,8 +290,8 @@ async function handleInit(id: number, payload: NanoDiffuserWorkerInitPayload): P
           data: new Uint8Array(payload.textEncoderData),
         },
       ],
-    }),
-    ort.InferenceSession.create(new Uint8Array(payload.unet), {
+    });
+    unet = await ort.InferenceSession.create(new Uint8Array(payload.unet), {
       executionProviders: ['webgpu'],
       externalData: [
         {
@@ -201,8 +299,8 @@ async function handleInit(id: number, payload: NanoDiffuserWorkerInitPayload): P
           data: new Uint8Array(payload.unetData),
         },
       ],
-    }),
-    ort.InferenceSession.create(new Uint8Array(payload.decoder), {
+    });
+    decoder = await ort.InferenceSession.create(new Uint8Array(payload.decoder), {
       executionProviders: ['webgpu'],
       externalData: [
         {
@@ -210,25 +308,42 @@ async function handleInit(id: number, payload: NanoDiffuserWorkerInitPayload): P
           data: new Uint8Array(payload.decoderData),
         },
       ],
-    }),
-  ]);
+    });
 
-  pipeline = {
-    ort,
-    modelId: payload.modelId,
-    manifest: payload.manifest,
-    tokenizer,
-    textEncoder,
-    unet,
-    decoder,
-  };
+    pipeline = {
+      ort,
+      modelId: payload.modelId,
+      manifest: payload.manifest,
+      tokenizer,
+      textEncoder,
+      unet,
+      decoder,
+    };
+  } catch (err) {
+    await Promise.allSettled([
+      textEncoder?.release(),
+      unet?.release(),
+      decoder?.release(),
+    ]);
+    throw err;
+  }
 
   post({ id, type: 'result', payload: { ok: true } });
 }
 
-function buildTimestepTensor(ort: OrtModule, timestep: number): OrtWebGpu.Tensor {
+function buildTimestepTensor(
+  ort: OrtModule,
+  timestep: number,
+  expectedType?: OrtWebGpu.Tensor.Type,
+): OrtWebGpu.Tensor {
   // SDXS UNet accepts scalar or 1D timestep tensor depending on export.
-  return new ort.Tensor('float32', Float32Array.from([timestep]), [1]);
+  if (expectedType === 'int64') {
+    return new ort.Tensor('int64', BigInt64Array.from([BigInt(Math.round(timestep))]), [1]);
+  }
+  if (expectedType === 'int32') {
+    return new ort.Tensor('int32', Int32Array.from([Math.round(timestep)]), [1]);
+  }
+  return createFloatTensor(ort, Float32Array.from([timestep]), [1], expectedType);
 }
 
 async function handleGenerate(
@@ -273,9 +388,22 @@ async function handleGenerate(
     unet.inputNames[2];
 
   const unetFeeds: Record<string, OrtWebGpu.Tensor> = {
-    [sampleInputName]: new ort.Tensor('float32', scaledInput, [...latentShape]),
-    [timestepInputName]: buildTimestepTensor(ort, scheduler.timestep),
-    [encoderHiddenStatesName]: promptEmbeds,
+    [sampleInputName]: createFloatTensor(
+      ort,
+      scaledInput,
+      [...latentShape],
+      getInputType(unet, sampleInputName),
+    ),
+    [timestepInputName]: buildTimestepTensor(
+      ort,
+      scheduler.timestep,
+      getInputType(unet, timestepInputName),
+    ),
+    [encoderHiddenStatesName]: ensureTensorDtype(
+      ort,
+      promptEmbeds,
+      getInputType(unet, encoderHiddenStatesName),
+    ),
   };
 
   const unetOutputs = await unet.run(unetFeeds);
@@ -295,7 +423,12 @@ async function handleGenerate(
   emitStage(id, 'decoding');
   const decoderInputName = decoder.inputNames[0] ?? 'latent_sample';
   const decoderOutputs = await decoder.run({
-    [decoderInputName]: new ort.Tensor('float32', denoisedLatents, [...latentShape]),
+    [decoderInputName]: createFloatTensor(
+      ort,
+      denoisedLatents,
+      [...latentShape],
+      getInputType(decoder, decoderInputName),
+    ),
   });
   const decoderOutputTensor = decoderOutputs[decoder.outputNames[0]];
   if (!decoderOutputTensor) {
