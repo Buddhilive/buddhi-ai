@@ -1,0 +1,224 @@
+import { Component, computed, inject, signal } from '@angular/core';
+import { Router, RouterLink } from '@angular/router';
+import { LucideAlertTriangle, LucideArrowLeft, LucideFactory, LucidePlay } from '@lucide/angular';
+import { nanoid } from 'nanoid';
+import { LkButton } from '../../components/ui/button';
+import {
+  LkCard,
+  LkCardContent,
+  LkCardDescription,
+  LkCardFooter,
+  LkCardHeader,
+  LkCardTitle,
+} from '../../components/ui/card';
+import { LkIcon } from '../../components/ui/icon/icon';
+import { LkInput } from '../../components/ui/input';
+import { LkLabel } from '../../components/ui/label';
+import { createStarterFileRecords } from '../../services/software-factory/factory-nextjs-starter';
+import { FactoryPersistenceService } from '../../services/software-factory/factory-persistence.service';
+import {
+  FACTORY_DEFAULT_MODEL_ID,
+  type FactoryComputeMode,
+  type FactoryPreset,
+  type FactoryProject,
+} from '../../services/software-factory/factory.types';
+import { LkToastService } from '../../services/toast.service';
+import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.component';
+
+const FACTORY_E2B_MODEL_ID = 'litert-gemma-4-e2b-it';
+
+@Component({
+  selector: 'app-factory-new-project-page',
+  imports: [
+    RouterLink,
+    ChatHeaderComponent,
+    LkButton,
+    LkCard,
+    LkCardHeader,
+    LkCardTitle,
+    LkCardDescription,
+    LkCardContent,
+    LkCardFooter,
+    LkIcon,
+    LkInput,
+    LkLabel,
+  ],
+  host: {
+    class: 'flex h-full min-h-0 flex-col bg-background text-foreground',
+  },
+  template: `
+    <app-chat-header threadTitle="New Factory Project" />
+
+    <div class="flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-8">
+      <div class="mx-auto flex w-full max-w-2xl flex-col gap-6">
+        <div class="flex items-center gap-3">
+          <a lkButton routerLink="/app/factory" variant="ghost" size="sm" class="gap-1.5">
+            <lk-icon [icon]="ArrowLeftIcon" class="size-4" />
+            <span>Back to Factory</span>
+          </a>
+        </div>
+
+        <form lkCard (submit)="onSubmit($event)">
+          <div lkCardHeader>
+            <div class="flex items-center gap-2">
+              <lk-icon [icon]="FactoryIcon" class="size-5 text-primary" />
+              <h1 lkCardTitle class="text-xl">Create Software Factory Project</h1>
+            </div>
+            <p lkCardDescription>
+              Initializes a Next.js 16 + Vitest/RTL starter in an isolated PGlite database
+              (<code>idb://buddhi-factory</code>) with a strict 8,000-token context window
+              (<code>≤ 5,600</code> active input). Start describing what to build directly in chat.
+            </p>
+          </div>
+
+          <div lkCardContent class="space-y-4">
+            <div class="space-y-1.5">
+              <label lkLabel for="factory-title-input">Project Title</label>
+              <input
+                id="factory-title-input"
+                lkInput
+                type="text"
+                placeholder="e.g., Kanban Task Board"
+                [value]="title()"
+                (input)="title.set($any($event.target).value)"
+                required
+              />
+            </div>
+
+            <div class="space-y-1.5">
+              <label lkLabel for="factory-model-select">Target Local Model (LiteRT-LM WebGPU)</label>
+              <select
+                id="factory-model-select"
+                class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                [value]="modelId()"
+                (change)="modelId.set($any($event.target).value)"
+              >
+                <option
+                  value="litert-gemma-4-e4b-it"
+                  [selected]="modelId() === defaultModelId"
+                >
+                  Gemma 4 E4B Instruct (Recommended — Quick &amp; Standard)
+                </option>
+                <option
+                  value="litert-gemma-4-e2b-it"
+                  [selected]="modelId() === e2bModelId"
+                >
+                  Gemma 4 E2B Instruct (Lighter 2B — Quick / helper tasks)
+                </option>
+              </select>
+
+              @if (isE2bSelected()) {
+                <div
+                  role="note"
+                  class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                >
+                  <lk-icon [icon]="AlertIcon" size="xs" class="mt-0.5 shrink-0" />
+                  <span>
+                    Gemma 4 E2B is recommended only for <strong>Quick (3–6 file)</strong> builds or
+                    low-VRAM devices. Use <strong>Gemma 4 E4B</strong> for multi-file Standard DAGs
+                    and Depth-1 RLM inspection.
+                  </span>
+                </div>
+              }
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div class="space-y-1.5">
+                <label lkLabel for="factory-preset-select">Scope Preset</label>
+                <select
+                  id="factory-preset-select"
+                  class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  [value]="preset()"
+                  (change)="preset.set($any($event.target).value)"
+                >
+                  <option value="quick">Quick (3–6 files)</option>
+                  <option value="standard">Standard (8–15 files)</option>
+                </select>
+              </div>
+
+              <div class="space-y-1.5">
+                <span lkLabel>Runtime Stack</span>
+                <div class="flex h-9 items-center rounded-md border border-input bg-muted/40 px-3 text-xs font-medium text-muted-foreground">
+                  Next.js 16.x App Router · Browser Rust WASM WebContainer
+                </div>
+              </div>
+            </div>
+
+            @if (error(); as err) {
+              <p role="alert" class="text-sm text-destructive">{{ err }}</p>
+            }
+          </div>
+
+          <div lkCardFooter class="flex flex-wrap items-center justify-end gap-2">
+            <a lkButton routerLink="/app/factory" variant="ghost">Cancel</a>
+            <button lkButton type="submit" class="gap-1.5" [disabled]="isSaving()">
+              <lk-icon [icon]="PlayIcon" size="xs" />
+              <span>{{ isSaving() ? 'Initializing…' : 'Create Project' }}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `,
+})
+export class FactoryNewProjectPageComponent {
+  private readonly persistence = inject(FactoryPersistenceService);
+  private readonly router = inject(Router);
+  private readonly toast = inject(LkToastService);
+
+  protected readonly AlertIcon = LucideAlertTriangle;
+  protected readonly FactoryIcon = LucideFactory;
+  protected readonly ArrowLeftIcon = LucideArrowLeft;
+  protected readonly PlayIcon = LucidePlay;
+  protected readonly defaultModelId = FACTORY_DEFAULT_MODEL_ID;
+  protected readonly e2bModelId = FACTORY_E2B_MODEL_ID;
+
+  protected readonly title = signal('');
+  protected readonly modelId = signal<string>(FACTORY_DEFAULT_MODEL_ID);
+  protected readonly preset = signal<FactoryPreset>('quick');
+  protected readonly computeMode = signal<FactoryComputeMode>('auto');
+  protected readonly isSaving = signal(false);
+  protected readonly error = signal<string | null>(null);
+
+  protected readonly isE2bSelected = computed(() => this.modelId() === FACTORY_E2B_MODEL_ID);
+
+  protected async onSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    const cleanTitle = this.title().trim();
+    if (!cleanTitle) {
+      this.error.set('Please enter a project title.');
+      return;
+    }
+
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    const now = Date.now();
+    const project: FactoryProject = {
+      id: nanoid(12),
+      title: cleanTitle,
+      brief: '',
+      preset: this.preset(),
+      modelId: this.modelId(),
+      computeMode: this.computeMode(),
+      status: 'idle',
+      currentPhase: 'idle',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    try {
+      await this.persistence.upsertProject(project);
+      const starterFiles = createStarterFileRecords(project.id, project.title, now);
+      for (const file of starterFiles) {
+        await this.persistence.upsertFile(file);
+      }
+      this.toast.success(`Initialized "${project.title}" with Next.js 16 + Vitest/RTL starter.`);
+      await this.router.navigate(['/app/factory/project', project.id]);
+    } catch (err) {
+      this.error.set(err instanceof Error ? err.message : 'Failed to create project.');
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+}

@@ -28,6 +28,7 @@
           "/favicon/**",
           "/splash/**",
           "/litert-lm/wasm/**",
+          "/onnxruntime-web/wasm/**",
           "/pglite.data",
           "/pglite.wasm",
           "/initdb.wasm",
@@ -41,6 +42,7 @@
     "/**",
     "!/**/*.*",
     "!/**/*__*",
-    "!/**/*__*/**"
+    "!/**/*__*/**",
+    "!/sandbox-preview/**"
   ]
 }

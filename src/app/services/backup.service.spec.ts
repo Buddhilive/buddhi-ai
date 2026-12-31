@@ -198,6 +198,25 @@ describe('BackupService & validation', () => {
     ).toThrow(BackupValidationError);
   });
 
+  it('accepts legacy Lab and Classroom backup keys but drops them', () => {
+    const preview = parseAndValidateBackupText(
+      JSON.stringify({
+        version: 1,
+        exportedAt: '2026-01-01T00:00:00.000Z',
+        lab: { projects: [{ id: 'legacy-lab' }] },
+        classroom: { sessions: [{ id: 'legacy-classroom' }] },
+        chats: [],
+      }),
+    );
+
+    expect(preview.archive).not.toHaveProperty('lab');
+    expect(preview.archive).not.toHaveProperty('classroom');
+    expect(preview.availableCategories).not.toHaveProperty('lab');
+    expect(preview.availableCategories).not.toHaveProperty('classroom');
+    expect(preview.counts).not.toHaveProperty('labProjects');
+    expect(preview.counts).not.toHaveProperty('classroomSessions');
+  });
+
   it('strips prototype pollution keys and unsafe URLs during parsing', () => {
     const raw = `{"version":1,"exportedAt":"2026-01-01T00:00:00.000Z","chats":[{"id":"c1","title":"T","modelId":"m","createdAt":1,"updatedAt":2,"messages":[{"id":"m1","role":"user","attachments":[{"id":"a1","name":"f","mimeType":"text/plain","size":1,"url":"javascript:alert(1)"}],"branches":[{"id":"b1","content":"hi","isStreaming":true,"sources":[{"title":"s","href":"blob:http://localhost/123"}]}]}]}],"settings":{"hf_token":"injected","experimentalGemma4BuiltIn":true}}`;
     const preview = parseAndValidateBackupText(raw);

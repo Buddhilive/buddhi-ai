@@ -29,6 +29,11 @@
                 "output": "litert-lm/wasm"
               },
               {
+                "glob": "ort-wasm-*.{wasm,mjs}",
+                "input": "node_modules/onnxruntime-web/dist",
+                "output": "onnxruntime-web/wasm"
+              },
+              {
                 "glob": "{pglite.data,pglite.wasm,initdb.wasm}",
                 "input": "node_modules/@electric-sql/pglite/dist",
                 "output": "."
@@ -37,6 +42,16 @@
                 "glob": "vector.tar.gz",
                 "input": "node_modules/@electric-sql/pglite-pgvector/dist",
                 "output": "."
+              },
+              {
+                "glob": "web-tree-sitter.wasm",
+                "input": "node_modules/web-tree-sitter",
+                "output": "assets/grammars"
+              },
+              {
+                "glob": "tree-sitter-{typescript,tsx,javascript,python,css}.wasm",
+                "input": "node_modules/@vscode/tree-sitter-wasm/wasm",
+                "output": "assets/grammars"
               }
             ],
             "styles": ["src/styles.css"],
@@ -69,6 +84,12 @@
         },
         "serve": {
           "builder": "@angular/build:dev-server",
+          "options": {
+            "headers": {
+              "Cross-Origin-Opener-Policy": "same-origin",
+              "Cross-Origin-Embedder-Policy": "credentialless"
+            }
+          },
           "configurations": {
             "production": {
               "buildTarget": "buddhi-ai:build:production"

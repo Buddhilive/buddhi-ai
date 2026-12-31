@@ -1,2 +1,2 @@
 /** Generated from package.json by scripts/sync-version.mjs. */
-export const APP_VERSION = '3.0.2';
+export const APP_VERSION = '3.2.0';

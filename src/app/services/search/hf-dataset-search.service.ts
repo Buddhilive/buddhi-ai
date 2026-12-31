@@ -1,5 +1,4 @@
 import { inject, Injectable } from '@angular/core';
-import type { LabDatasetCandidate } from '../lab/lab.types';
 import { SettingsService } from '../settings.service';
 
 interface RawHfDataset {
@@ -13,8 +12,19 @@ interface RawHfDataset {
 
 export interface HfDatasetSearchResult {
   readonly query: string;
-  readonly datasets: readonly LabDatasetCandidate[];
+  readonly datasets: readonly HfDatasetCandidate[];
   readonly error?: string;
+}
+
+export interface HfDatasetCandidate {
+  readonly id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly description: string;
+  readonly downloads: number;
+  readonly likes: number;
+  readonly tags: readonly string[];
+  readonly url: string;
 }
 
 /**
@@ -72,7 +82,7 @@ export class HfDatasetSearchService {
       const raw = (await res.json()) as unknown;
       const items = Array.isArray(raw) ? (raw as RawHfDataset[]) : [];
 
-      const datasets: LabDatasetCandidate[] = items
+      const datasets: HfDatasetCandidate[] = items
         .filter((d) => typeof d?.id === 'string' && d.id.trim().length > 0)
         .map((d) => {
           const id = d.id!.trim();
@@ -80,6 +90,7 @@ export class HfDatasetSearchService {
           const desc = (d.description ?? '').replace(/\s+/g, ' ').trim();
           return {
             id,
+            title: id,
             author,
             description: desc ? desc.slice(0, 260) : 'Hugging Face Hub dataset',
             downloads: typeof d.downloads === 'number' && Number.isFinite(d.downloads) ? d.downloads : 0,
@@ -103,7 +114,7 @@ export class HfDatasetSearchService {
   }
 }
 
-export function formatDatasetsContextBlock(datasets: readonly LabDatasetCandidate[]): string {
+export function formatDatasetsContextBlock(datasets: readonly HfDatasetCandidate[]): string {
   if (datasets.length === 0) return '';
   return datasets
     .map(

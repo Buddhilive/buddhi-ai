@@ -17,12 +17,14 @@ const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
 const HF_MIRROR_URL_KEY = 'hf_mirror_url';
 const OPENALEX_API_KEY_KEY = 'openalex_api_key';
-const PYODIDE_MIRROR_URL_KEY = 'pyodide_mirror_url';
 const LOCAL_COMPUTE_BRIDGE_URL_KEY = 'local_compute_bridge_url';
+const SANDBOX_API_KEY_KEY = 'sandbox_api_key';
 const KB_SIMILARITY_THRESHOLD_KEY = 'kb_similarity_threshold';
 const EXPERIMENTAL_GEMMA4_KEY = 'experimental_gemma4_builtin';
+const EXPERIMENTAL_SOFTWARE_FACTORY_KEY = 'experimental_software_factory';
 
 export const DEFAULT_KB_SIMILARITY_THRESHOLD = 0.45;
+export const DEFAULT_SANDBOX_BRIDGE_URL = 'http://localhost:8080';
 const PERSONA_CONFIG_KEY = 'persona_config';
 const HUMANIZER_CONFIG_KEY = 'humanizer_config';
 const ENGINE_OVERRIDES_KEY = 'engine_overrides';
@@ -78,10 +80,12 @@ export class SettingsService {
   readonly hasHfMirrorUrl = computed(() => this.hfMirrorUrl().trim().length > 0);
   readonly openAlexApiKey = signal<string>('');
   readonly hasOpenAlexApiKey = computed(() => this.openAlexApiKey().trim().length > 0);
-  readonly pyodideMirrorUrl = signal<string>('');
   readonly localComputeBridgeUrl = signal<string>('');
+  readonly sandboxApiKey = signal<string>('');
+  readonly hasSandboxApiKey = computed(() => this.sandboxApiKey().trim().length > 0);
   readonly kbSimilarityThreshold = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   readonly experimentalGemma4BuiltIn = signal<boolean>(false);
+  readonly experimentalSoftwareFactory = signal<boolean>(false);
   readonly persona = signal<AgentPersona>(DEFAULT_AGENT_PERSONA);
   readonly humanizer = signal<HumanizerConfig>(DEFAULT_HUMANIZER_CONFIG);
   readonly engineOverrides = signal<EngineOverridesConfig>(DEFAULT_ENGINE_OVERRIDES);
@@ -106,10 +110,11 @@ export class SettingsService {
         tokenValue,
         mirrorUrlValue,
         openAlexKeyValue,
-        pyodideMirrorValue,
         localBridgeValue,
+        sandboxApiKeyValue,
         kbThresholdValue,
         gemma4Value,
+        softwareFactoryValue,
         personaValue,
         humanizerValue,
         overridesValue,
@@ -118,10 +123,11 @@ export class SettingsService {
         this.readFromStore<string>(HF_TOKEN_KEY),
         this.readFromStore<string>(HF_MIRROR_URL_KEY),
         this.readFromStore<string>(OPENALEX_API_KEY_KEY),
-        this.readFromStore<string>(PYODIDE_MIRROR_URL_KEY),
         this.readFromStore<string>(LOCAL_COMPUTE_BRIDGE_URL_KEY),
+        this.readFromStore<string>(SANDBOX_API_KEY_KEY),
         this.readFromStore<number>(KB_SIMILARITY_THRESHOLD_KEY),
         this.readFromStore<boolean>(EXPERIMENTAL_GEMMA4_KEY),
+        this.readFromStore<boolean>(EXPERIMENTAL_SOFTWARE_FACTORY_KEY),
         this.readFromStore<Partial<AgentPersona>>(PERSONA_CONFIG_KEY),
         this.readFromStore<Partial<HumanizerConfig>>(HUMANIZER_CONFIG_KEY),
         this.readFromStore<Partial<EngineOverridesConfig>>(ENGINE_OVERRIDES_KEY),
@@ -130,10 +136,11 @@ export class SettingsService {
       this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
       this.hfMirrorUrl.set(typeof mirrorUrlValue === 'string' ? mirrorUrlValue : '');
       this.openAlexApiKey.set(typeof openAlexKeyValue === 'string' ? openAlexKeyValue : '');
-      this.pyodideMirrorUrl.set(typeof pyodideMirrorValue === 'string' ? pyodideMirrorValue : '');
       this.localComputeBridgeUrl.set(typeof localBridgeValue === 'string' ? localBridgeValue : '');
+      this.sandboxApiKey.set(typeof sandboxApiKeyValue === 'string' ? sandboxApiKeyValue : '');
       this.kbSimilarityThreshold.set(this.normalizeKbThreshold(kbThresholdValue));
       this.experimentalGemma4BuiltIn.set(gemma4Value === true);
+      this.experimentalSoftwareFactory.set(softwareFactoryValue === true);
       this.persona.set(this.mergePersona(personaValue));
       this.humanizer.set(this.mergeHumanizer(humanizerValue));
       this.engineOverrides.set(this.mergeEngineOverrides(overridesValue));
@@ -230,24 +237,6 @@ export class SettingsService {
     await this.saveOpenAlexApiKey('');
   }
 
-  async savePyodideMirrorUrl(url: string): Promise<void> {
-    const normalized = normalizeHfMirrorUrl(url);
-    this.isSaving.set(true);
-    this.error.set(null);
-    try {
-      if (this.isBrowser && this.hasIndexedDb()) {
-        if (normalized.length > 0) {
-          await this.writeToStore(PYODIDE_MIRROR_URL_KEY, normalized);
-        } else {
-          await this.deleteFromStore(PYODIDE_MIRROR_URL_KEY);
-        }
-      }
-      this.pyodideMirrorUrl.set(normalized);
-    } finally {
-      this.isSaving.set(false);
-    }
-  }
-
   async saveLocalComputeBridgeUrl(url: string): Promise<void> {
     const trimmed = url.trim();
     let normalized = '';
@@ -256,7 +245,7 @@ export class SettingsService {
       try {
         parsed = new URL(trimmed);
       } catch {
-        throw new Error('Enter a valid loopback URL (for example, http://127.0.0.1:8765).');
+        throw new Error('Enter a valid loopback URL (for example, http://localhost:8080).');
       }
       if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
         throw new Error('Local Compute Bridge URL must point to 127.0.0.1 or localhost.');
@@ -281,6 +270,34 @@ export class SettingsService {
     } finally {
       this.isSaving.set(false);
     }
+  }
+
+  async saveSandboxApiKey(key: string): Promise<void> {
+    const normalized = key.trim();
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        if (normalized.length > 0) {
+          await this.writeToStore(SANDBOX_API_KEY_KEY, normalized);
+        } else {
+          await this.deleteFromStore(SANDBOX_API_KEY_KEY);
+        }
+      }
+      this.sandboxApiKey.set(normalized);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to save Sandbox API key to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async clearSandboxApiKey(): Promise<void> {
+    await this.saveSandboxApiKey('');
   }
 
   async saveKbSimilarityThreshold(threshold: number): Promise<void> {
@@ -314,6 +331,27 @@ export class SettingsService {
         err instanceof Error
           ? err.message
           : 'Failed to save Experimental Gemma 4 setting to IndexedDB.';
+      this.error.set(message);
+      throw err;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  async setExperimentalSoftwareFactory(enabled: boolean): Promise<void> {
+    this.isSaving.set(true);
+    this.error.set(null);
+
+    try {
+      if (this.isBrowser && this.hasIndexedDb()) {
+        await this.writeToStore(EXPERIMENTAL_SOFTWARE_FACTORY_KEY, enabled);
+      }
+      this.experimentalSoftwareFactory.set(enabled);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to save Experimental Software Factory setting to IndexedDB.';
       this.error.set(message);
       throw err;
     } finally {
@@ -403,6 +441,7 @@ export class SettingsService {
     }
     return {
       experimentalGemma4BuiltIn: this.experimentalGemma4BuiltIn(),
+      experimentalSoftwareFactory: this.experimentalSoftwareFactory(),
       kbSimilarityThreshold: this.kbSimilarityThreshold(),
       persona: this.persona(),
       humanizer: this.humanizer(),
@@ -425,6 +464,13 @@ export class SettingsService {
         : mode === 'replace'
           ? false
           : this.experimentalGemma4BuiltIn();
+
+    const nextSoftwareFactory =
+      backup?.experimentalSoftwareFactory !== undefined
+        ? backup.experimentalSoftwareFactory === true
+        : mode === 'replace'
+          ? false
+          : this.experimentalSoftwareFactory();
 
     const nextKbThreshold =
       backup?.kbSimilarityThreshold !== undefined
@@ -468,6 +514,7 @@ export class SettingsService {
       if (this.isBrowser && this.hasIndexedDb()) {
         await this.writeEntriesToStore([
           [EXPERIMENTAL_GEMMA4_KEY, nextExperimental],
+          [EXPERIMENTAL_SOFTWARE_FACTORY_KEY, nextSoftwareFactory],
           [KB_SIMILARITY_THRESHOLD_KEY, nextKbThreshold],
           [PERSONA_CONFIG_KEY, nextPersona],
           [HUMANIZER_CONFIG_KEY, nextHumanizer],
@@ -477,6 +524,7 @@ export class SettingsService {
       }
 
       this.experimentalGemma4BuiltIn.set(nextExperimental);
+      this.experimentalSoftwareFactory.set(nextSoftwareFactory);
       this.kbSimilarityThreshold.set(nextKbThreshold);
       this.persona.set(nextPersona);
       this.humanizer.set(nextHumanizer);
@@ -635,7 +683,9 @@ export class SettingsService {
         const tx = db.transaction(SETTINGS_STORE_NAME, 'readwrite');
         const store = tx.objectStore(SETTINGS_STORE_NAME);
         for (const [key, value] of entries) {
-          if (key === HF_TOKEN_KEY || key === OPENALEX_API_KEY_KEY) continue;
+          if (key === HF_TOKEN_KEY || key === OPENALEX_API_KEY_KEY || key === SANDBOX_API_KEY_KEY) {
+            continue;
+          }
           store.put(value, key);
         }
         tx.oncomplete = () => resolve();

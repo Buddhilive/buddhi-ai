@@ -3,6 +3,7 @@ import type { ChatMessage } from '../../features/chat/chat.models';
 import { BuiltInAiEngineService } from '../ai-engines/built-in-ai-engine.service';
 import { LiteRtLmEngineService } from '../ai-engines/litert-lm-engine.service';
 import type { EngineTool, ModelInferenceEngine } from '../ai-engines/ai-engine.types';
+import { ensureFactoryWasm } from '../software-factory/factory-wasm-bridge';
 import { SettingsService } from '../settings.service';
 import {
   buildMem0Pass1SystemPrompt,
@@ -107,6 +108,7 @@ export class Mem0ConsolidatorService {
     let engineUsed: 'built-in-ai' | 'active' | 'none' = 'none';
 
     try {
+      await ensureFactoryWasm();
       const target = this.selectEngine(input.activeModelId, config.mem0PreferBuiltInAi);
       if (!target) {
         return this.emptyResult(input.threadId, started, 'none', 'No local LLM engine is ready for consolidation.');

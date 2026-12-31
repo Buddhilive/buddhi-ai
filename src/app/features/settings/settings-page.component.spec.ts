@@ -117,4 +117,15 @@ describe('SettingsPageComponent', () => {
       'Default (huggingface.co)',
     );
   });
+
+  it('hides the legacy Software Factory toggle card', async () => {
+    const fixture = TestBed.createComponent(SettingsPageComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="legacy-experimental-card"]')).toBeNull();
+    expect(el.querySelector('[data-testid="toggle-software-factory-btn"]')).toBeNull();
+    expect(el.querySelector('[data-testid="sandbox-bridge-card"]')).toBeTruthy();
+  });
 });

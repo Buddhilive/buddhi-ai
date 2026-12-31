@@ -49,18 +49,16 @@ export const routes: Routes = [
           ),
       },
       {
-        path: 'lab',
-        redirectTo: 'chat',
-        pathMatch: 'full',
+        path: 'images',
+        title: 'Images | BuddhiAI',
+        loadComponent: () =>
+          import('./features/images/images-page.component').then((m) => m.ImagesPageComponent),
       },
       {
-        path: 'lab/new',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'lab/project/:id',
-        redirectTo: 'chat',
+        path: 'gallery',
+        title: 'Gallery | BuddhiAI',
+        loadComponent: () =>
+          import('./features/gallery/gallery-page.component').then((m) => m.GalleryPageComponent),
       },
       {
         path: 'memory',

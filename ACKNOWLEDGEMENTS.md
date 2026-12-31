@@ -88,3 +88,12 @@ BuddhiAI's in-chat **Research** mode (`src/app/services/research/`) is inspired 
 - **Auto & Guided Plan-Based Synthesis:** Supports both **Auto** mode (streaming end-to-end) and **Guided** mode, which pauses after generating a thematic outline to render an interactive checkpoint card (`ResearchCheckpointCardComponent`) where users can toggle candidate papers, edit the outline, or steer via chat before synthesis.
 - **Grounded Output, Follow-ups & Export:** Runs synthesis and follow-up turns in `rawMode` with no persona preamble, binds inline citations to BuddhiAI's `LkSources` links, persists the retrieved paper pool in PGlite (`chats.research_state`) for context-aware follow-ups with supplementary `search_openalex` tool calls, and provides one-click **Copy BibTeX** and **Export Markdown** actions (`litllm-bibtex.utils.ts`).
 - **Observability:** Traces each pipeline stage (`research_keywords`, `search`, `research_rerank`, `research_plan`, `generation`) as spans in BuddhiAI's Trace panel.
+
+## NanoDiffuser — On-Device Text-to-Image Generation
+
+BuddhiAI's local image generation workspace (`/app/images`) uses the **NanoDiffuser** WebGPU ONNX package derived from **SDXS-512-DreamShaper**:
+
+- **Model Package:** [`utkucoban/NanoDiffuser`](https://huggingface.co/utkucoban/NanoDiffuser)
+- **Base Model:** [`IDKiro/sdxs-512-dreamshaper`](https://huggingface.co/IDKiro/sdxs-512-dreamshaper) (1-step diffusion, 512×512)
+- **Runtime:** [ONNX Runtime Web](https://onnxruntime.ai/docs/tutorials/web/) (`onnxruntime-web/webgpu`)
+- **License:** **CreativeML Open RAIL++-M** (`openrail++`) — responsible-use restrictions apply to generated content and downstream redistribution. Users must comply with the license terms when generating or sharing outputs.

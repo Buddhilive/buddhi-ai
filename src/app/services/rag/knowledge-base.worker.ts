@@ -35,19 +35,6 @@ import {
   stripNullBytes,
 } from './rag-chunker.utils';
 import { MEMORY_SCHEMA_SQL } from '../memory/memory-db.sql';
-import { LAB_SCHEMA_SQL } from '../lab/lab-db.sql';
-import {
-  handleLabDeleteProject,
-  handleLabExportAll,
-  handleLabGetLatestCheckpoint,
-  handleLabGetProject,
-  handleLabListArtifacts,
-  handleLabListProjects,
-  handleLabRestoreAll,
-  handleLabSaveCheckpoint,
-  handleLabUpsertArtifact,
-  handleLabUpsertProject,
-} from '../lab/lab-worker-handlers';
 import {
   handleMemApplyMem0Batch,
   handleMemDeleteArchival,
@@ -88,7 +75,6 @@ async function ensureDb(): Promise<PGlite> {
       });
       await db.exec(KB_SCHEMA_SQL);
       await db.exec(MEMORY_SCHEMA_SQL);
-      await db.exec(LAB_SCHEMA_SQL);
       return db;
     })();
   }
@@ -706,40 +692,6 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
           req.payload.active,
         );
         result = true;
-        break;
-      case 'labUpsertProject':
-        result = await handleLabUpsertProject(await ensureDb(), req.payload.project);
-        break;
-      case 'labListProjects':
-        result = await handleLabListProjects(await ensureDb(), req.payload);
-        break;
-      case 'labGetProject':
-        result = await handleLabGetProject(await ensureDb(), req.payload.id);
-        break;
-      case 'labDeleteProject':
-        result = await handleLabDeleteProject(await ensureDb(), req.payload.id);
-        break;
-      case 'labSaveCheckpoint':
-        result = await handleLabSaveCheckpoint(await ensureDb(), req.payload.record);
-        break;
-      case 'labGetLatestCheckpoint':
-        result = await handleLabGetLatestCheckpoint(await ensureDb(), req.payload.projectId);
-        break;
-      case 'labUpsertArtifact':
-        result = await handleLabUpsertArtifact(await ensureDb(), req.payload.artifact);
-        break;
-      case 'labListArtifacts':
-        result = await handleLabListArtifacts(await ensureDb(), req.payload.projectId);
-        break;
-      case 'labExportAll':
-        result = await handleLabExportAll(await ensureDb());
-        break;
-      case 'labRestoreAll':
-        result = await handleLabRestoreAll(
-          await ensureDb(),
-          req.payload.backup,
-          req.payload.mode,
-        );
         break;
     }
 

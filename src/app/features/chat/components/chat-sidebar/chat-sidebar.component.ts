@@ -10,6 +10,8 @@ import {
   LucideDatabase,
   LucideDownload,
   LucideHistory,
+  LucideImage,
+  LucideLayoutGrid,
   LucideMessageCircle,
   LucideMessageSquare,
   LucideMoreHorizontal,
@@ -183,6 +185,36 @@ import type { ChatThread } from '../../chat.models';
               >
                 <lk-icon [icon]="DatabaseIcon" class="size-4" />
                 <span>Knowledge Base</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem data-testid="sidebar-images-item">
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/images"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #imagesLink="routerLinkActive"
+                [isActive]="imagesLink.isActive"
+                [attr.aria-current]="imagesLink.isActive ? 'page' : null"
+                tooltip="Images"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="ImageIcon" class="size-4" />
+                <span>Images</span>
+              </a>
+            </li>
+            <li lkSidebarMenuItem data-testid="sidebar-gallery-item">
+              <a
+                lkSidebarMenuButton
+                routerLink="/app/gallery"
+                routerLinkActive="bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+                #galleryLink="routerLinkActive"
+                [isActive]="galleryLink.isActive"
+                [attr.aria-current]="galleryLink.isActive ? 'page' : null"
+                tooltip="Gallery"
+                (click)="navigateHome.emit()"
+              >
+                <lk-icon [icon]="LayoutGridIcon" class="size-4" />
+                <span>Gallery</span>
               </a>
             </li>
             <li lkSidebarMenuItem>
@@ -421,6 +453,8 @@ export class ChatSidebarComponent {
   protected readonly CpuIcon = LucideCpu;
   protected readonly DatabaseIcon = LucideDatabase;
   protected readonly HistoryIcon = LucideHistory;
+  protected readonly ImageIcon = LucideImage;
+  protected readonly LayoutGridIcon = LucideLayoutGrid;
   protected readonly PencilIcon = LucidePencil;
   protected readonly PlusIcon = LucidePlus;
   protected readonly PlusCircleIcon = LucidePlusCircle;

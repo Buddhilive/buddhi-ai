@@ -1,7 +1,7 @@
 import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, inject, Injectable, InjectionToken, PLATFORM_ID, signal } from '@angular/core';
 import { Subject } from 'rxjs';
-import type { Engine, JsonValue, Schema, ToolWithImplementation } from '@litert-lm/core';
+import type { Conversation, Engine, JsonValue, Schema, ToolWithImplementation } from '@litert-lm/core';
 import { MODEL_CACHE_NAME, MODEL_CATALOG } from '../model-catalog';
 import { buildLiteRtAdapterConfig, trimConversationHistory } from '../ai-persona';
 import type { ManagedModelDefinition } from '../model-management.types';
@@ -11,23 +11,30 @@ import type {
   EngineErrorEvent,
   EngineLifecycleStatus,
   EngineStreamOptions,
+  EngineTurnTelemetry,
   ModelInferenceEngine,
   OpenAiChatCompletionChunk,
   OpenAiChatCompletionRequest,
   OpenAiChatCompletionResponse,
   OpenAiChatMessage,
 } from './ai-engine.types';
-import type {
-  LiteRtWorkerInitPayload,
-  LiteRtWorkerRequest,
-  LiteRtWorkerResponse,
+import {
+  LITERT_DEFAULT_MAX_NUM_TOKENS,
+  type LiteRtWorkerInitPayload,
+  type LiteRtWorkerRequest,
+  type LiteRtWorkerResponse,
 } from './litert-lm.worker';
 import {
   extractTextFromContent,
   toLiteRtContentParts,
   toLiteRtPrefaceContentParts,
 } from './multimodal.utils';
-import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
+import {
+  ensureLiteRtLmWasmLoaded,
+  extractLiteRtMessageText,
+  resolveLiteRtModelInput,
+  toLiteRtFunctionTools,
+} from './litert-model-input.utils';
 
 export interface LiteRtWorkerLike {
   postMessage(message: LiteRtWorkerRequest): void;
@@ -41,6 +48,38 @@ export interface LiteRtWorkerLike {
 export const LITERT_WORKER_FACTORY = new InjectionToken<() => LiteRtWorkerLike | null>(
   'LITERT_WORKER_FACTORY',
 );
+
+/**
+ * Classifies whether an inference error is a recoverable WebGPU device-loss,
+ * worker termination/crash, VRAM allocation failure, or turn hang timeout.
+ */
+export function isWebGpuRecoverableError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return false;
+  if (err instanceof Error && err.name === 'AbortError') return false;
+
+  const raw =
+    err instanceof Error
+      ? `${err.name} ${err.message}`
+      : typeof err === 'object' && err !== null && 'message' in err
+        ? String((err as { message?: unknown }).message ?? '')
+        : String(err);
+  const lower = raw.toLowerCase();
+
+  return (
+    lower.includes('device lost') ||
+    lower.includes('gpudevice') ||
+    lower.includes('webgpu') ||
+    lower.includes('worker error') ||
+    lower.includes('worker crashed') ||
+    lower.includes('worker terminated') ||
+    lower.includes('out of memory') ||
+    lower.includes('oom') ||
+    lower.includes('allocation failed') ||
+    lower.includes('turn timed out') ||
+    lower.includes('inference timeout')
+  );
+}
 
 interface PendingRpc {
   readonly resolve: (value: unknown) => void;
@@ -62,6 +101,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
   readonly engineId = 'litert-lm' as const;
   readonly status = signal<EngineLifecycleStatus>('idle');
+  /** Flipped to false automatically if the loaded LiteRT-LM model rejects constrained tool decoding. */
+  readonly supportsConstrainedTools = signal<boolean>(true);
   readonly activeModelId = signal<string | null>(null);
   readonly lastError = signal<EngineErrorEvent | null>(null);
   readonly usingWorker = signal<boolean>(false);
@@ -72,8 +113,15 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   private worker: LiteRtWorkerLike | null = null;
   private rpcId = 0;
   private readonly pendingRpcs = new Map<number, PendingRpc>();
+  private lastInitOptions:
+    | { readonly maxNumTokens?: number; readonly textOnly?: boolean }
+    | undefined;
+  private inferenceQueue: Promise<void> = Promise.resolve();
+  private inFlightCalls = 0;
 
   private mainThreadEngine: Engine | null = null;
+  private mainThreadPrefixKey: string | null = null;
+  private mainThreadPrefixConversation: Conversation | null = null;
 
   readonly chat = {
     completion: (
@@ -92,7 +140,45 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     });
   }
 
-  async initialize(modelId: string, signal?: AbortSignal): Promise<void> {
+  private runSerialized<T>(fn: () => Promise<T>, label: string): Promise<T> {
+    const run = async () => {
+      this.inFlightCalls++;
+      if (this.inFlightCalls > 1) {
+        console.error(
+          `[LiteRtLmEngine][invariant] Concurrent inference detected (${this.inFlightCalls}) during ${label}.`,
+        );
+      }
+      try {
+        return await fn();
+      } finally {
+        this.inFlightCalls = Math.max(0, this.inFlightCalls - 1);
+      }
+    };
+    const next = this.inferenceQueue.then(run, run);
+    this.inferenceQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async initialize(
+    modelId: string,
+    signal?: AbortSignal,
+    options?: { readonly maxNumTokens?: number; readonly textOnly?: boolean },
+  ): Promise<void> {
+    return this.runSerialized(
+      () => this.initializeInternal(modelId, signal, options),
+      `initialize(${modelId})`,
+    );
+  }
+
+  private async initializeInternal(
+    modelId: string,
+    signal?: AbortSignal,
+    options?: { readonly maxNumTokens?: number; readonly textOnly?: boolean },
+  ): Promise<void> {
+    this.lastInitOptions = options;
     if (!this.isBrowser) {
       throw this.reportError(
         modelId,
@@ -120,12 +206,15 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
       await this.releaseResources();
 
+      const maxNumTokens = options?.maxNumTokens ?? LITERT_DEFAULT_MAX_NUM_TOKENS;
       const worker = this.createWorker();
       if (worker) {
         this.worker = worker;
         this.usingWorker.set(true);
         this.attachWorkerListeners(worker);
-        const modalities = definition.modalityCapabilities?.modalities ?? [];
+        const modalities = options?.textOnly
+          ? []
+          : (definition.modalityCapabilities?.modalities ?? []);
         const initPayload: LiteRtWorkerInitPayload = {
           modelId,
           cacheName: MODEL_CACHE_NAME,
@@ -133,11 +222,12 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
           huggingfaceRepo: definition.huggingfaceRepo,
           enableVision: modalities.includes('image'),
           enableAudio: modalities.includes('audio'),
+          maxNumTokens,
         };
         await this.sendWorkerRpc({ id: 0, type: 'init', payload: initPayload }, signal);
       } else {
         this.usingWorker.set(false);
-        await this.initializeMainThread(definition, signal);
+        await this.initializeMainThread(definition, signal, maxNumTokens);
       }
 
       this.activeModelId.set(modelId);
@@ -159,6 +249,32 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     }
   }
 
+  async flushConversation(signal?: AbortSignal): Promise<void> {
+    if (this.worker) {
+      await this.sendWorkerRpc({ id: 0, type: 'flushConversation' }, signal);
+      return;
+    }
+    await this.clearMainThreadPrefixCache();
+  }
+
+  /**
+   * Tears down the active LiteRT-LM worker / WebGPU context and re-initializes
+   * the target model cleanly to recover from GPU device loss or prevent VRAM fragmentation.
+   */
+  async recycleEngine(
+    modelId?: string,
+    signal?: AbortSignal,
+    options?: { readonly maxNumTokens?: number; readonly textOnly?: boolean },
+  ): Promise<void> {
+    return this.runSerialized(async () => {
+      const targetModelId = modelId ?? this.activeModelId();
+      await this.destroy();
+      if (targetModelId) {
+        await this.initializeInternal(targetModelId, signal, options ?? this.lastInitOptions);
+      }
+    }, `recycleEngine(${modelId ?? this.activeModelId() ?? 'unknown'})`);
+  }
+
   async destroy(): Promise<void> {
     await this.releaseResources();
     this.activeModelId.set(null);
@@ -174,7 +290,20 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         ...request,
         reasoning: request.reasoning ?? { enabled: false },
         litertConfig: {
+          ...(request.litertConfig?.systemInstruction
+            ? { systemInstruction: request.litertConfig.systemInstruction }
+            : {}),
+          ...(request.litertConfig?.fewShotTurns
+            ? { fewShotTurns: request.litertConfig.fewShotTurns }
+            : {}),
+          ...(request.litertConfig?.prefixCacheKey
+            ? { prefixCacheKey: request.litertConfig.prefixCacheKey }
+            : {}),
+          ...(request.litertConfig?.constrainedToolCall !== undefined
+            ? { constrainedToolCall: request.litertConfig.constrainedToolCall }
+            : {}),
           samplerParams: {
+            ...(request.litertConfig?.samplerParams ?? {}),
             ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
             ...(request.top_p !== undefined ? { p: request.top_p } : {}),
           },
@@ -184,7 +313,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
 
     const currentVersion = this.settings.aiSettingsVersion();
     if (this.appliedSettingsVersion !== currentVersion && this.worker) {
-      await this.sendWorkerRpc({ id: 0, type: 'resetConversation' }, signal).catch(() => {});
+      await this.sendWorkerRpc({ id: 0, type: 'flushConversation' }, signal).catch(() => {});
       this.appliedSettingsVersion = currentVersion;
     }
 
@@ -226,6 +355,19 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   } {
     const tools = adaptedRequest.tools ?? [];
     if (tools.length === 0) {
+      // Never send toolDefinitions to the worker AutoToolChat path without a tool executor.
+      if (
+        Array.isArray(adaptedRequest.toolDefinitions) &&
+        adaptedRequest.toolDefinitions.length > 0 &&
+        !adaptedRequest.litertConfig?.constrainedToolCall
+      ) {
+        console.warn(
+          '[LiteRtLmEngine] Dropping toolDefinitions without constrainedToolCall or registered tool executor.',
+        );
+        return {
+          workerPayload: { ...adaptedRequest, toolDefinitions: undefined },
+        };
+      }
       return { workerPayload: adaptedRequest };
     }
     const toolMap = new Map(tools.map((t) => [t.name, t]));
@@ -250,12 +392,22 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     };
   }
 
-  private async runCompletion(
+  private runCompletion(
+    request: OpenAiChatCompletionRequest,
+    options?: EngineCallOptions,
+  ): Promise<OpenAiChatCompletionResponse> {
+    return this.runSerialized(
+      () => this.runCompletionInternal(request, options),
+      `completion(${request.model})`,
+    );
+  }
+
+  private async runCompletionInternal(
     request: OpenAiChatCompletionRequest,
     options?: EngineCallOptions,
   ): Promise<OpenAiChatCompletionResponse> {
     if (this.status() !== 'ready' || this.activeModelId() !== request.model) {
-      await this.initialize(request.model, options?.signal);
+      await this.initializeInternal(request.model, options?.signal, this.lastInitOptions);
     }
 
     try {
@@ -280,16 +432,27 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         this.mapUserError(err, 'LiteRT-LM failed while generating a response.'),
         `LiteRT-LM completion failed for "${request.model}".`,
         err,
+        { keepReady: !isWebGpuRecoverableError(err) && this.worker !== null },
       );
     }
   }
 
-  private async runCompletionStream(
+  private runCompletionStream(
+    request: OpenAiChatCompletionRequest,
+    options?: EngineStreamOptions,
+  ): Promise<OpenAiChatCompletionResponse> {
+    return this.runSerialized(
+      () => this.runCompletionStreamInternal(request, options),
+      `completionStream(${request.model})`,
+    );
+  }
+
+  private async runCompletionStreamInternal(
     request: OpenAiChatCompletionRequest,
     options?: EngineStreamOptions,
   ): Promise<OpenAiChatCompletionResponse> {
     if (this.status() !== 'ready' || this.activeModelId() !== request.model) {
-      await this.initialize(request.model, options?.signal);
+      await this.initializeInternal(request.model, options?.signal, this.lastInitOptions);
     }
 
     try {
@@ -314,6 +477,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         this.mapUserError(err, 'LiteRT-LM failed while generating a response.'),
         `LiteRT-LM streaming completion failed for "${request.model}".`,
         err,
+        { keepReady: !isWebGpuRecoverableError(err) && this.worker !== null },
       );
     }
   }
@@ -359,18 +523,50 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     }
 
     const hasTools = Array.isArray(request.tools) && request.tools.length > 0;
+    const isConstrainedCall =
+      Boolean(request.litertConfig?.constrainedToolCall) &&
+      Array.isArray(request.toolDefinitions) &&
+      request.toolDefinitions.length > 0;
+
     const baseConfig = {
       ...(request.litertConfig?.samplerParams
         ? { sessionConfig: { samplerParams: request.litertConfig.samplerParams } }
         : {}),
+      ...(isConstrainedCall ? { enableConstrainedDecoding: true } : {}),
       preface: {
         ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
+        ...(isConstrainedCall
+          ? {
+              tools: toLiteRtFunctionTools(request.toolDefinitions!),
+            }
+          : {}),
         extra_context: { enable_thinking: enableThinking },
       },
       filterChannelContentFromKvCache: true,
     };
 
-    const conversation = hasTools
+    const prefixCacheKey = request.litertConfig?.prefixCacheKey?.trim();
+    let prefixCacheHit = false;
+    const unconstrainedFallbackConfig = {
+      ...baseConfig,
+      enableConstrainedDecoding: false,
+      preface: {
+        ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
+        extra_context: { enable_thinking: enableThinking },
+      },
+    };
+    let usedConstrainedConversation = isConstrainedCall;
+    let conversation = isConstrainedCall
+      ? await (async () => {
+          try {
+            return await this.mainThreadEngine!.createConversation(baseConfig);
+          } catch {
+            usedConstrainedConversation = false;
+            this.supportsConstrainedTools.set(false);
+            return this.mainThreadEngine!.createConversation(unconstrainedFallbackConfig);
+          }
+        })()
+      : hasTools
       ? await (async () => {
           const { AutoToolChat } = await import('@litert-lm/core');
           const mappedTools: ToolWithImplementation[] = (request.tools ?? []).map((t) => ({
@@ -387,7 +583,33 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
             recurringToolCallLimit: request.maxToolCalls ?? 2,
           });
         })()
-      : await this.mainThreadEngine.createConversation(baseConfig);
+      : await (async () => {
+          if (!prefixCacheKey) {
+            return this.mainThreadEngine!.createConversation(baseConfig);
+          }
+          if (this.mainThreadPrefixKey === prefixCacheKey && this.mainThreadPrefixConversation) {
+            try {
+              const cloned = await this.mainThreadPrefixConversation.clone();
+              prefixCacheHit = true;
+              return cloned;
+            } catch {
+              await this.clearMainThreadPrefixCache();
+            }
+          }
+          await this.clearMainThreadPrefixCache();
+          const baseConv = await this.mainThreadEngine!.createConversation({
+            ...baseConfig,
+            prefillPrefaceOnInit: true,
+          });
+          try {
+            const cloned = await baseConv.clone();
+            this.mainThreadPrefixKey = prefixCacheKey;
+            this.mainThreadPrefixConversation = baseConv;
+            return cloned;
+          } catch {
+            return baseConv;
+          }
+        })();
 
     const lastMessage = nonSystem[nonSystem.length - 1];
     const contentParts = lastMessage
@@ -396,7 +618,9 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     const completionId = `chatcmpl-litert-${Date.now()}`;
 
     try {
-      if (typeof conversation.sendMessageStreaming === 'function' && options?.onChunk) {
+      if (!isConstrainedCall && typeof conversation.sendMessageStreaming === 'function' && options?.onChunk) {
+        const wallStartMs = performance.now();
+        let firstTokenMs: number | null = null;
         const stream = conversation.sendMessageStreaming({
           role: 'user',
           content: contentParts,
@@ -427,6 +651,10 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
                 : '';
             const contentDelta = typeof chunk.content === 'string' ? chunk.content : '';
 
+            if ((reasoningDelta || contentDelta) && firstTokenMs === null) {
+              firstTokenMs = performance.now();
+            }
+
             if (reasoningDelta) fullReasoning += reasoningDelta;
             if (contentDelta) fullContent += contentDelta;
 
@@ -455,9 +683,15 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
           options.signal?.removeEventListener('abort', onAbort);
         }
 
-        if (completionTokens === 0) {
-          completionTokens = await conversation.getTokenCount().catch(() => 0);
-        }
+        const wallEndMs = performance.now();
+        const telemetry = await this.collectMainThreadTelemetry(
+          conversation,
+          completionTokens,
+          wallStartMs,
+          firstTokenMs,
+          wallEndMs,
+          prefixCacheHit,
+        );
 
         return {
           id: completionId,
@@ -475,26 +709,76 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
               finish_reason: 'stop',
             },
           ],
-          ...(completionTokens > 0
-            ? {
-                usage: {
-                  prompt_tokens: 0,
-                  completion_tokens: completionTokens,
-                  total_tokens: completionTokens,
-                },
-              }
-            : {}),
+          usage: {
+            prompt_tokens: telemetry.inputTokens,
+            completion_tokens: telemetry.outputTokens,
+            total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+          },
+          telemetry,
         };
       }
 
-      const reply = await conversation.sendMessage({
-        role: 'user',
-        content: contentParts,
-      });
+      const wallStartMs = performance.now();
+      let reply: Awaited<ReturnType<typeof conversation.sendMessage>>;
+      try {
+        reply = await conversation.sendMessage({
+          role: 'user',
+          content: contentParts,
+        });
+      } catch (err) {
+        if (!usedConstrainedConversation || this.isAbortError(err)) {
+          throw err;
+        }
+        await conversation.delete().catch(() => {});
+        usedConstrainedConversation = false;
+        this.supportsConstrainedTools.set(false);
+        conversation = await this.mainThreadEngine!.createConversation(unconstrainedFallbackConfig);
+        reply = await conversation.sendMessage({
+          role: 'user',
+          content: contentParts,
+        });
+      }
+      const wallEndMs = performance.now();
       const reasoning =
         enableThinking && typeof reply.channels?.['thought'] === 'string'
           ? reply.channels['thought']
           : '';
+      const metrics = reply.executor_stats?.metrics;
+      const fallbackOutputTokens =
+        metrics?.['decode_tokens'] ??
+        metrics?.['completion_tokens'] ??
+        metrics?.['plain_steps'] ??
+        metrics?.['total_tokens'] ??
+        0;
+      const telemetry = await this.collectMainThreadTelemetry(
+        conversation,
+        fallbackOutputTokens,
+        wallStartMs,
+        null,
+        wallEndMs,
+        prefixCacheHit,
+      );
+      const firstToolCall = reply.tool_calls?.[0];
+      const responseText =
+        usedConstrainedConversation && firstToolCall?.function?.name
+          ? JSON.stringify({
+              action: firstToolCall.function.name,
+              ...(firstToolCall.function.arguments &&
+              typeof firstToolCall.function.arguments === 'object'
+                ? firstToolCall.function.arguments
+                : {}),
+            })
+          : extractLiteRtMessageText(reply.content);
+      if (options?.onChunk && (responseText || reasoning)) {
+        options.onChunk({
+          id: completionId,
+          model: request.model,
+          delta: {
+            ...(reasoning ? { reasoning } : {}),
+            ...(responseText ? { content: responseText } : {}),
+          },
+        });
+      }
       return {
         id: completionId,
         object: 'chat.completion',
@@ -505,12 +789,18 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
             index: 0,
             message: {
               role: 'assistant',
-              content: typeof reply.content === 'string' ? reply.content : '',
+              content: responseText,
               reasoning: reasoning || null,
             },
             finish_reason: 'stop',
           },
         ],
+        usage: {
+          prompt_tokens: telemetry.inputTokens,
+          completion_tokens: telemetry.outputTokens,
+          total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+        },
+        telemetry,
       };
     } finally {
       await conversation.delete().catch(() => {});
@@ -541,6 +831,10 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       if (!pending) return;
       if (data.type === 'chunk') {
         pending.onChunk?.(data.payload);
+        return;
+      }
+      if (data.type === 'constrainedUnsupported') {
+        this.supportsConstrainedTools.set(false);
         return;
       }
       if (data.type === 'toolCall') {
@@ -586,6 +880,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     worker.addEventListener('error', (event) => {
       const errEvent = event as ErrorEvent;
       console.error('[LiteRtLmEngine] Worker runtime error:', errEvent.message || errEvent);
+      this.status.set('error');
       for (const pending of this.pendingRpcs.values()) {
         pending.reject(new Error(errEvent.message || 'LiteRT-LM worker crashed.'));
       }
@@ -641,6 +936,7 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
   private async initializeMainThread(
     definition: ManagedModelDefinition,
     signal?: AbortSignal,
+    maxNumTokens = LITERT_DEFAULT_MAX_NUM_TOKENS,
   ): Promise<void> {
     const { Backend, Engine } = await import('@litert-lm/core');
     if (signal?.aborted) {
@@ -663,7 +959,8 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
         model: modelInput,
         ...(enableVision ? { visionBackend: Backend.GPU } : {}),
         ...(enableAudio ? { audioBackend: Backend.CPU } : {}),
-        mainExecutorSettings: { maxNumTokens: 8192 },
+        mainExecutorSettings: { maxNumTokens },
+        benchmarkEnabled: true,
       });
     } catch (multimodalErr) {
       if (!enableVision && !enableAudio) {
@@ -675,25 +972,128 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
       );
       this.mainThreadEngine = await Engine.create({
         model: modelInput,
-        mainExecutorSettings: { maxNumTokens: 8192 },
+        mainExecutorSettings: { maxNumTokens },
+        benchmarkEnabled: true,
       });
     }
   }
 
+  private async clearMainThreadPrefixCache(): Promise<void> {
+    const prev = this.mainThreadPrefixConversation;
+    this.mainThreadPrefixKey = null;
+    this.mainThreadPrefixConversation = null;
+    if (prev) {
+      await prev.delete().catch(() => {});
+    }
+  }
+
+  private async collectMainThreadTelemetry(
+    conversation: Partial<Conversation>,
+    fallbackOutputTokens: number,
+    wallStartMs: number,
+    firstTokenMs: number | null,
+    wallEndMs: number,
+    prefixCacheHit: boolean,
+  ): Promise<EngineTurnTelemetry> {
+    const bench =
+      typeof conversation.getBenchmarkInfo === 'function'
+        ? await conversation.getBenchmarkInfo().catch(() => null)
+        : null;
+    const totalTokens =
+      typeof conversation.getTokenCount === 'function'
+        ? await conversation.getTokenCount().catch(() => 0)
+        : 0;
+
+    let outputTokens =
+      (bench && bench.lastDecodeTokenCount > 0 ? bench.lastDecodeTokenCount : 0) ||
+      fallbackOutputTokens;
+    const inputTokens =
+      bench && bench.lastPrefillTokenCount > 0
+        ? bench.lastPrefillTokenCount
+        : Math.max(0, totalTokens - outputTokens);
+    if (outputTokens === 0 && totalTokens > 0 && inputTokens === 0) {
+      outputTokens = totalTokens;
+    }
+
+    let prefillMs = 0;
+    if (bench && bench.lastPrefillTokenCount > 0 && bench.lastPrefillTokensPerSecond > 0) {
+      prefillMs = Math.round(
+        (bench.lastPrefillTokenCount / bench.lastPrefillTokensPerSecond) * 1000,
+      );
+    } else if (bench && bench.timeToFirstTokenInSecond > 0) {
+      prefillMs = Math.round(bench.timeToFirstTokenInSecond * 1000);
+    } else if (firstTokenMs !== null) {
+      prefillMs = Math.max(0, Math.round(firstTokenMs - wallStartMs));
+    }
+
+    let decodeMs = 0;
+    if (bench && bench.lastDecodeTokenCount > 0 && bench.lastDecodeTokensPerSecond > 0) {
+      decodeMs = Math.round((bench.lastDecodeTokenCount / bench.lastDecodeTokensPerSecond) * 1000);
+    } else if (firstTokenMs !== null) {
+      decodeMs = Math.max(0, Math.round(wallEndMs - firstTokenMs));
+    } else {
+      decodeMs = Math.max(0, Math.round(wallEndMs - wallStartMs - prefillMs));
+    }
+
+    const prefillTokPerSec =
+      bench && bench.lastPrefillTokensPerSecond > 0
+        ? Math.round(bench.lastPrefillTokensPerSecond * 100) / 100
+        : prefillMs > 0 && inputTokens > 0
+          ? Math.round((inputTokens / (prefillMs / 1000)) * 100) / 100
+          : 0;
+    const decodeTokPerSec =
+      bench && bench.lastDecodeTokensPerSecond > 0
+        ? Math.round(bench.lastDecodeTokensPerSecond * 100) / 100
+        : decodeMs > 0 && outputTokens > 0
+          ? Math.round((outputTokens / (decodeMs / 1000)) * 100) / 100
+          : 0;
+
+    return {
+      inputTokens,
+      outputTokens,
+      prefillMs,
+      decodeMs,
+      prefillTokPerSec,
+      decodeTokPerSec,
+      prefixCacheHit,
+    };
+  }
+
   private async releaseResources(): Promise<void> {
+    await this.clearMainThreadPrefixCache();
     for (const pending of this.pendingRpcs.values()) {
       pending.reject(new DOMException('LiteRT-LM engine destroyed.', 'AbortError'));
     }
     this.pendingRpcs.clear();
 
     if (this.worker) {
+      const activeWorker = this.worker;
+      this.worker = null;
+      this.usingWorker.set(false);
       try {
-        this.worker.terminate();
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            const id = ++this.rpcId;
+            this.pendingRpcs.set(id, {
+              resolve: () => resolve(),
+              reject: () => resolve(),
+            });
+            try {
+              activeWorker.postMessage({ id, type: 'destroy' });
+            } catch {
+              this.pendingRpcs.delete(id);
+              resolve();
+            }
+          }),
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch {
+        // Best-effort cleanup before terminating worker.
+      }
+      try {
+        activeWorker.terminate();
       } catch (err) {
         console.warn('[LiteRtLmEngine] Failed to terminate worker cleanly:', err);
-      } finally {
-        this.worker = null;
-        this.usingWorker.set(false);
       }
     }
 
@@ -747,8 +1147,11 @@ export class LiteRtLmEngineService implements ModelInferenceEngine {
     userMessage: string,
     developerMessage: string,
     cause?: unknown,
+    options?: { readonly keepReady?: boolean },
   ): Error {
-    this.status.set('error');
+    if (!options?.keepReady) {
+      this.status.set('error');
+    }
     console.error(`[LiteRtLmEngine] ${developerMessage}`, cause ?? '');
     const event: EngineErrorEvent = {
       engineId: this.engineId,

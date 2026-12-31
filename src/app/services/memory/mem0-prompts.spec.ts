@@ -1,9 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { ensureFactoryWasm } from '../software-factory/factory-wasm-bridge';
 import {
   parseMem0Pass1Output,
   parseMem0Pass2Output,
   safeParseJsonObject,
 } from './mem0-prompts';
+
+interface NodeProcessLike {
+  cwd(): string;
+  getBuiltinModule(id: 'node:fs'): { readFileSync(path: string): Uint8Array };
+  getBuiltinModule(id: 'node:path'): { resolve(...paths: string[]): string };
+}
+
+beforeAll(async () => {
+  const proc = (globalThis as unknown as { process: NodeProcessLike }).process;
+  const fs = proc.getBuiltinModule('node:fs');
+  const path = proc.getBuiltinModule('node:path');
+  const wasmPath = path.resolve(proc.cwd(), 'public/assets/wasm/factory_core/factory_core_bg.wasm');
+  await ensureFactoryWasm({ wasmBytes: new Uint8Array(fs.readFileSync(wasmPath)) });
+});
 
 describe('mem0-prompts', () => {
   it('parses fenced JSON and strips trailing commas', () => {

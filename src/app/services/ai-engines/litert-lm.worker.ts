@@ -13,6 +13,7 @@ import {
   type ToolWithImplementation,
 } from '@litert-lm/core';
 import type {
+  EngineTurnTelemetry,
   OpenAiChatCompletionChunk,
   OpenAiChatCompletionRequest,
   OpenAiChatCompletionResponse,
@@ -23,7 +24,13 @@ import {
   toLiteRtContentParts,
   toLiteRtPrefaceContentParts,
 } from './multimodal.utils';
-import { ensureLiteRtLmWasmLoaded, resolveLiteRtModelInput } from './litert-model-input.utils';
+import {
+  ensureLiteRtLmWasmLoaded,
+  resolveLiteRtModelInput,
+  toLiteRtFunctionTools,
+} from './litert-model-input.utils';
+
+export const LITERT_DEFAULT_MAX_NUM_TOKENS = 8192;
 
 export interface LiteRtWorkerInitPayload {
   readonly modelId: string;
@@ -32,6 +39,7 @@ export interface LiteRtWorkerInitPayload {
   readonly huggingfaceRepo?: string;
   readonly enableVision?: boolean;
   readonly enableAudio?: boolean;
+  readonly maxNumTokens?: number;
 }
 
 export type LiteRtWorkerRequest =
@@ -54,11 +62,17 @@ export type LiteRtWorkerRequest =
       readonly result?: unknown;
       readonly error?: string;
     }
+  | { readonly id: number; readonly type: 'flushConversation' }
   | { readonly id: number; readonly type: 'resetConversation' }
   | { readonly id: number; readonly type: 'destroy' };
 
 export type LiteRtWorkerResponse =
   | { readonly id: number; readonly type: 'chunk'; readonly payload: OpenAiChatCompletionChunk }
+  | {
+      readonly id: number;
+      readonly type: 'constrainedUnsupported';
+      readonly reason?: string;
+    }
   | {
       readonly id: number;
       readonly type: 'toolCall';
@@ -74,7 +88,8 @@ export type LiteRtWorkerResponse =
     };
 
 let activeEngine: Engine | null = null;
-let activeConversation: Conversation | null = null;
+let cachedPrefixKey: string | null = null;
+let cachedPrefixConversation: Conversation | null = null;
 let activeStreamRpcId: number | null = null;
 let activeStreamConversation: { cancel(): void; delete(): Promise<void> } | null = null;
 let activeStreamReader: ReadableStreamDefaultReader<Message> | null = null;
@@ -83,6 +98,13 @@ const pendingWorkerToolCalls = new Map<
   string,
   { readonly resolve: (val: unknown) => void; readonly reject: (err: Error) => void }
 >();
+
+async function clearPrefixCache(): Promise<void> {
+  const prev = cachedPrefixConversation;
+  cachedPrefixKey = null;
+  cachedPrefixConversation = null;
+  await closeConversationSafely(prev);
+}
 
 function executeToolOnMainThread(
   rpcId: number,
@@ -128,11 +150,7 @@ async function closeConversationSafely(
 }
 
 async function cleanupResources(): Promise<void> {
-  try {
-    await closeConversationSafely(activeConversation);
-  } finally {
-    activeConversation = null;
-  }
+  await clearPrefixCache();
 
   try {
     await activeEngine?.delete();
@@ -180,8 +198,8 @@ function extractThoughtContent(message: {
   return typeof thought === 'string' ? thought : '';
 }
 
-function extractCompletionTokens(message: Message): number {
-  const metrics = message.executor_stats?.metrics;
+function extractCompletionTokens(message: Message | null | undefined): number {
+  const metrics = message?.executor_stats?.metrics;
   if (!metrics) return 0;
   return (
     metrics['decode_tokens'] ??
@@ -190,6 +208,85 @@ function extractCompletionTokens(message: Message): number {
     metrics['total_tokens'] ??
     0
   );
+}
+
+async function collectTurnTelemetry(params: {
+  readonly conversation: Conversation | AutoToolChat;
+  readonly finalMessage?: Message | null;
+  readonly fallbackOutputTokens?: number;
+  readonly wallStartMs: number;
+  readonly firstTokenMs: number | null;
+  readonly wallEndMs: number;
+  readonly prefixCacheHit: boolean;
+}): Promise<EngineTurnTelemetry> {
+  const { conversation, finalMessage, wallStartMs, firstTokenMs, wallEndMs, prefixCacheHit } =
+    params;
+
+  const benchConv = conversation as Partial<Conversation>;
+  const bench =
+    typeof benchConv.getBenchmarkInfo === 'function'
+      ? await benchConv.getBenchmarkInfo().catch(() => null)
+      : null;
+  const totalConvTokens =
+    typeof benchConv.getTokenCount === 'function'
+      ? await benchConv.getTokenCount().catch(() => 0)
+      : 0;
+
+  let outputTokens =
+    (bench && bench.lastDecodeTokenCount > 0 ? bench.lastDecodeTokenCount : 0) ||
+    extractCompletionTokens(finalMessage) ||
+    (params.fallbackOutputTokens ?? 0);
+
+  let inputTokens =
+    bench && bench.lastPrefillTokenCount > 0
+      ? bench.lastPrefillTokenCount
+      : Math.max(0, totalConvTokens - outputTokens);
+
+  if (outputTokens === 0 && totalConvTokens > 0 && inputTokens === 0) {
+    outputTokens = totalConvTokens;
+  }
+
+  let prefillMs = 0;
+  if (bench && bench.lastPrefillTokenCount > 0 && bench.lastPrefillTokensPerSecond > 0) {
+    prefillMs = Math.round((bench.lastPrefillTokenCount / bench.lastPrefillTokensPerSecond) * 1000);
+  } else if (bench && bench.timeToFirstTokenInSecond > 0) {
+    prefillMs = Math.round(bench.timeToFirstTokenInSecond * 1000);
+  } else if (firstTokenMs !== null) {
+    prefillMs = Math.max(0, Math.round(firstTokenMs - wallStartMs));
+  }
+
+  let decodeMs = 0;
+  if (bench && bench.lastDecodeTokenCount > 0 && bench.lastDecodeTokensPerSecond > 0) {
+    decodeMs = Math.round((bench.lastDecodeTokenCount / bench.lastDecodeTokensPerSecond) * 1000);
+  } else if (firstTokenMs !== null) {
+    decodeMs = Math.max(0, Math.round(wallEndMs - firstTokenMs));
+  } else {
+    decodeMs = Math.max(0, Math.round(wallEndMs - wallStartMs - prefillMs));
+  }
+
+  const prefillTokPerSec =
+    bench && bench.lastPrefillTokensPerSecond > 0
+      ? Math.round(bench.lastPrefillTokensPerSecond * 100) / 100
+      : prefillMs > 0 && inputTokens > 0
+        ? Math.round((inputTokens / (prefillMs / 1000)) * 100) / 100
+        : 0;
+
+  const decodeTokPerSec =
+    bench && bench.lastDecodeTokensPerSecond > 0
+      ? Math.round(bench.lastDecodeTokensPerSecond * 100) / 100
+      : decodeMs > 0 && outputTokens > 0
+        ? Math.round((outputTokens / (decodeMs / 1000)) * 100) / 100
+        : 0;
+
+  return {
+    inputTokens,
+    outputTokens,
+    prefillMs,
+    decodeMs,
+    prefillTokPerSec,
+    decodeTokPerSec,
+    prefixCacheHit,
+  };
 }
 
 async function buildConversationConfig(
@@ -227,23 +324,80 @@ async function buildConversationConfig(
     });
   }
 
+  const useConstrainedTools =
+    Boolean(req.litertConfig?.constrainedToolCall) &&
+    Array.isArray(req.toolDefinitions) &&
+    req.toolDefinitions.length > 0;
+
   return {
     ...(req.litertConfig?.samplerParams
       ? { sessionConfig: { samplerParams: req.litertConfig.samplerParams } }
       : {}),
+    ...(useConstrainedTools ? { enableConstrainedDecoding: true } : {}),
     preface: {
       ...(prefaceMessages.length > 0 ? { messages: prefaceMessages } : {}),
+      ...(useConstrainedTools
+        ? {
+            tools: toLiteRtFunctionTools(req.toolDefinitions!),
+          }
+        : {}),
       extra_context: { enable_thinking: enableThinking },
     },
     filterChannelContentFromKvCache: true,
   };
 }
 
+function formatConstrainedToolReply(message: Message): string {
+  const firstCall = message.tool_calls?.[0];
+  if (firstCall?.function?.name) {
+    const args =
+      firstCall.function.arguments && typeof firstCall.function.arguments === 'object'
+        ? firstCall.function.arguments
+        : {};
+    return JSON.stringify({
+      action: firstCall.function.name,
+      ...args,
+    });
+  }
+  return extractTextContent(message);
+}
+
 async function createConfiguredConversation(
   engine: Engine,
   req: OpenAiChatCompletionRequest,
-): Promise<Conversation> {
-  return engine.createConversation(await buildConversationConfig(req));
+): Promise<{ readonly conversation: Conversation; readonly prefixCacheHit: boolean }> {
+  const prefixCacheKey = req.litertConfig?.prefixCacheKey?.trim();
+  if (!prefixCacheKey) {
+    return {
+      conversation: await engine.createConversation(await buildConversationConfig(req)),
+      prefixCacheHit: false,
+    };
+  }
+
+  if (cachedPrefixKey === prefixCacheKey && cachedPrefixConversation) {
+    try {
+      const cloned = await cachedPrefixConversation.clone();
+      return { conversation: cloned, prefixCacheHit: true };
+    } catch {
+      await clearPrefixCache();
+    }
+  }
+
+  await clearPrefixCache();
+  const config = await buildConversationConfig(req);
+  const baseConversation = await engine.createConversation({
+    ...config,
+    prefillPrefaceOnInit: true,
+  });
+
+  try {
+    const cloned = await baseConversation.clone();
+    cachedPrefixKey = prefixCacheKey;
+    cachedPrefixConversation = baseConversation;
+    return { conversation: cloned, prefixCacheHit: false };
+  } catch {
+    return { conversation: baseConversation, prefixCacheHit: false };
+  }
 }
 
 async function createAutoToolChat(
@@ -285,12 +439,14 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       const modelInput = await resolveModelInput(data.payload);
       const enableVision = data.payload.enableVision ?? false;
       const enableAudio = data.payload.enableAudio ?? false;
+      const maxNumTokens = data.payload.maxNumTokens ?? LITERT_DEFAULT_MAX_NUM_TOKENS;
       try {
         activeEngine = await Engine.create({
           model: modelInput,
           ...(enableVision ? { visionBackend: Backend.GPU } : {}),
           ...(enableAudio ? { audioBackend: Backend.CPU } : {}),
-          mainExecutorSettings: { maxNumTokens: 8192 },
+          mainExecutorSettings: { maxNumTokens },
+          benchmarkEnabled: true,
         });
       } catch (multimodalErr) {
         if (!enableVision && !enableAudio) {
@@ -302,10 +458,10 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
         );
         activeEngine = await Engine.create({
           model: modelInput,
-          mainExecutorSettings: { maxNumTokens: 8192 },
+          mainExecutorSettings: { maxNumTokens },
+          benchmarkEnabled: true,
         });
       }
-      activeConversation = await activeEngine.createConversation();
       postMessage({ id, type: 'ok' } satisfies LiteRtWorkerResponse);
       return;
     }
@@ -353,17 +509,73 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       }
       const req = data.payload;
       const hasTools = Array.isArray(req.toolDefinitions) && req.toolDefinitions.length > 0;
-      const conversation = hasTools
-        ? await createAutoToolChat(activeEngine, req, id)
-        : await createConfiguredConversation(activeEngine, req);
+      const isConstrainedCall = hasTools && Boolean(req.litertConfig?.constrainedToolCall);
+
+      let conversation: Conversation | AutoToolChat | null = null;
+      let prefixCacheHit = false;
+      let usedConstrained = false;
       try {
         const contentParts = await buildContentParts(req);
-        const reply = await conversation.sendMessage({
-          role: 'user',
-          content: contentParts,
-        });
+        const wallStartMs = performance.now();
+        let reply: Message;
+
+        if (isConstrainedCall) {
+          try {
+            conversation = await activeEngine.createConversation(await buildConversationConfig(req));
+            reply = await conversation.sendMessage({
+              role: 'user',
+              content: contentParts,
+            });
+            usedConstrained = true;
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              throw err;
+            }
+            await closeConversationSafely(conversation);
+            conversation = null;
+            postMessage({
+              id,
+              type: 'constrainedUnsupported',
+              reason: err instanceof Error ? err.message : String(err),
+            } satisfies LiteRtWorkerResponse);
+            const fallbackReq: OpenAiChatCompletionRequest = {
+              ...req,
+              toolDefinitions: undefined,
+              litertConfig: { ...req.litertConfig, constrainedToolCall: false },
+            };
+            const fb = await createConfiguredConversation(activeEngine, fallbackReq);
+            conversation = fb.conversation;
+            prefixCacheHit = fb.prefixCacheHit;
+            reply = await conversation.sendMessage({
+              role: 'user',
+              content: contentParts,
+            });
+          }
+        } else {
+          const acquired = hasTools
+            ? { conversation: await createAutoToolChat(activeEngine, req, id), prefixCacheHit: false }
+            : await createConfiguredConversation(activeEngine, req);
+          conversation = acquired.conversation;
+          prefixCacheHit = acquired.prefixCacheHit;
+          reply = await conversation.sendMessage({
+            role: 'user',
+            content: contentParts,
+          });
+        }
+
+        const wallEndMs = performance.now();
         const reasoning = (req.reasoning?.enabled ?? false) ? extractThoughtContent(reply) : '';
-        const completionTokens = extractCompletionTokens(reply);
+        const telemetry = await collectTurnTelemetry({
+          conversation,
+          finalMessage: reply,
+          wallStartMs,
+          firstTokenMs: null,
+          wallEndMs,
+          prefixCacheHit,
+        });
+        const responseContent = usedConstrained
+          ? formatConstrainedToolReply(reply)
+          : extractTextContent(reply);
         const response: OpenAiChatCompletionResponse = {
           id: `chatcmpl-litert-${Date.now()}`,
           object: 'chat.completion',
@@ -374,21 +586,18 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
               index: 0,
               message: {
                 role: 'assistant',
-                content: extractTextContent(reply),
+                content: responseContent,
                 reasoning: reasoning || null,
               },
               finish_reason: 'stop',
             },
           ],
-          ...(completionTokens > 0
-            ? {
-                usage: {
-                  prompt_tokens: 0,
-                  completion_tokens: completionTokens,
-                  total_tokens: completionTokens,
-                },
-              }
-            : {}),
+          usage: {
+            prompt_tokens: telemetry.inputTokens,
+            completion_tokens: telemetry.outputTokens,
+            total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+          },
+          telemetry,
         };
         postMessage({ id, type: 'ok', payload: response } satisfies LiteRtWorkerResponse);
       } finally {
@@ -404,15 +613,98 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
       const req = data.payload;
       const enableThinking = req.reasoning?.enabled ?? false;
       const hasTools = Array.isArray(req.toolDefinitions) && req.toolDefinitions.length > 0;
-      const conversation = hasTools
-        ? await createAutoToolChat(activeEngine, req, id)
+      const isConstrainedCall = hasTools && Boolean(req.litertConfig?.constrainedToolCall);
+      // Constrained tool capture uses a single non-streaming sendMessage so tool_calls are captured cleanly.
+      if (isConstrainedCall) {
+        let conversation: Conversation | null = null;
+        let prefixCacheHit = false;
+        try {
+          const contentParts = await buildContentParts(req);
+          const wallStartMs = performance.now();
+          let reply: Message;
+          try {
+            conversation = await activeEngine.createConversation(await buildConversationConfig(req));
+            reply = await conversation.sendMessage({ role: 'user', content: contentParts });
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              throw err;
+            }
+            await closeConversationSafely(conversation);
+            conversation = null;
+            postMessage({
+              id,
+              type: 'constrainedUnsupported',
+              reason: err instanceof Error ? err.message : String(err),
+            } satisfies LiteRtWorkerResponse);
+            const fallbackReq: OpenAiChatCompletionRequest = {
+              ...req,
+              toolDefinitions: undefined,
+              litertConfig: { ...req.litertConfig, constrainedToolCall: false },
+            };
+            const fb = await createConfiguredConversation(activeEngine, fallbackReq);
+            conversation = fb.conversation;
+            prefixCacheHit = fb.prefixCacheHit;
+            reply = await conversation.sendMessage({ role: 'user', content: contentParts });
+          }
+          const wallEndMs = performance.now();
+          const telemetry = await collectTurnTelemetry({
+            conversation,
+            finalMessage: reply,
+            wallStartMs,
+            firstTokenMs: null,
+            wallEndMs,
+            prefixCacheHit,
+          });
+          const text = formatConstrainedToolReply(reply);
+          const completionId = `chatcmpl-litert-${Date.now()}`;
+          if (text) {
+            postMessage({
+              id,
+              type: 'chunk',
+              payload: { id: completionId, model: req.model, delta: { content: text } },
+            } satisfies LiteRtWorkerResponse);
+          }
+          postMessage({
+            id,
+            type: 'ok',
+            payload: {
+              id: completionId,
+              object: 'chat.completion',
+              created: Math.floor(Date.now() / 1000),
+              model: req.model,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: text, reasoning: null },
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: {
+                prompt_tokens: telemetry.inputTokens,
+                completion_tokens: telemetry.outputTokens,
+                total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+              },
+              telemetry,
+            } satisfies OpenAiChatCompletionResponse,
+          } satisfies LiteRtWorkerResponse);
+        } finally {
+          await closeConversationSafely(conversation);
+        }
+        return;
+      }
+      const acquired = hasTools
+        ? { conversation: await createAutoToolChat(activeEngine, req, id), prefixCacheHit: false }
         : await createConfiguredConversation(activeEngine, req);
+      const { conversation, prefixCacheHit } = acquired;
       const completionId = `chatcmpl-litert-${Date.now()}`;
       let fullContent = '';
       let fullReasoning = '';
       let completionTokens = 0;
+      let finalChunk: Message | null = null;
+      let firstTokenMs: number | null = null;
 
       const contentParts = await buildContentParts(req);
+      const wallStartMs = performance.now();
       const stream = conversation.sendMessageStreaming({
         role: 'user',
         content: contentParts,
@@ -430,6 +722,10 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
 
           const reasoningDelta = enableThinking ? extractThoughtContent(chunk) : '';
           const contentDelta = extractTextContent(chunk);
+
+          if ((reasoningDelta || contentDelta) && firstTokenMs === null) {
+            firstTokenMs = performance.now();
+          }
 
           if (reasoningDelta) fullReasoning += reasoningDelta;
           if (contentDelta) fullContent += contentDelta;
@@ -450,6 +746,7 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
           }
 
           if (chunk.finish_reason) {
+            finalChunk = chunk;
             completionTokens = extractCompletionTokens(chunk);
           }
         }
@@ -458,9 +755,16 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
           return;
         }
 
-        if (completionTokens === 0) {
-          completionTokens = await conversation.getTokenCount().catch(() => 0);
-        }
+        const wallEndMs = performance.now();
+        const telemetry = await collectTurnTelemetry({
+          conversation,
+          finalMessage: finalChunk,
+          fallbackOutputTokens: completionTokens,
+          wallStartMs,
+          firstTokenMs,
+          wallEndMs,
+          prefixCacheHit,
+        });
 
         const response: OpenAiChatCompletionResponse = {
           id: completionId,
@@ -478,15 +782,12 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
               finish_reason: 'stop',
             },
           ],
-          ...(completionTokens > 0
-            ? {
-                usage: {
-                  prompt_tokens: 0,
-                  completion_tokens: completionTokens,
-                  total_tokens: completionTokens,
-                },
-              }
-            : {}),
+          usage: {
+            prompt_tokens: telemetry.inputTokens,
+            completion_tokens: telemetry.outputTokens,
+            total_tokens: telemetry.inputTokens + telemetry.outputTokens,
+          },
+          telemetry,
         };
         postMessage({ id, type: 'ok', payload: response } satisfies LiteRtWorkerResponse);
       } finally {
@@ -495,14 +796,13 @@ addEventListener('message', async ({ data }: MessageEvent<LiteRtWorkerRequest>) 
           activeStreamConversation = null;
           activeStreamReader = null;
         }
-        await conversation.delete().catch(() => {});
+        await closeConversationSafely(conversation);
       }
       return;
     }
 
-    if (type === 'resetConversation') {
-      await closeConversationSafely(activeConversation);
-      activeConversation = activeEngine ? await activeEngine.createConversation() : null;
+    if (type === 'flushConversation' || type === 'resetConversation') {
+      await clearPrefixCache();
       postMessage({ id, type: 'ok' } satisfies LiteRtWorkerResponse);
       return;
     }

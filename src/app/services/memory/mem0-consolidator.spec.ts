@@ -1,12 +1,27 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { ensureFactoryWasm } from '../software-factory/factory-wasm-bridge';
 import { BuiltInAiEngineService } from '../ai-engines/built-in-ai-engine.service';
 import { LiteRtLmEngineService } from '../ai-engines/litert-lm-engine.service';
 import { SettingsService } from '../settings.service';
 import { Mem0ConsolidatorService } from './mem0-consolidator.service';
 import { MemoryService } from './memory.service';
 import { DEFAULT_MEMGPT_CONFIG } from './memory.types';
+
+interface NodeProcessLike {
+  cwd(): string;
+  getBuiltinModule(id: 'node:fs'): { readFileSync(path: string): Uint8Array };
+  getBuiltinModule(id: 'node:path'): { resolve(...paths: string[]): string };
+}
+
+beforeAll(async () => {
+  const proc = (globalThis as unknown as { process: NodeProcessLike }).process;
+  const fs = proc.getBuiltinModule('node:fs');
+  const path = proc.getBuiltinModule('node:path');
+  const wasmPath = path.resolve(proc.cwd(), 'public/assets/wasm/factory_core/factory_core_bg.wasm');
+  await ensureFactoryWasm({ wasmBytes: new Uint8Array(fs.readFileSync(wasmPath)) });
+});
 
 describe('Mem0ConsolidatorService', () => {
   function setup(opts?: { preferBuiltIn?: boolean; mode?: 'off' | 'memgpt' | 'mem0' | 'hybrid'; interval?: number }) {
