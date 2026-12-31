@@ -17,7 +17,6 @@ const SETTINGS_STORE_NAME = 'settings';
 const HF_TOKEN_KEY = 'hf_token';
 const HF_MIRROR_URL_KEY = 'hf_mirror_url';
 const OPENALEX_API_KEY_KEY = 'openalex_api_key';
-const PYODIDE_MIRROR_URL_KEY = 'pyodide_mirror_url';
 const LOCAL_COMPUTE_BRIDGE_URL_KEY = 'local_compute_bridge_url';
 const SANDBOX_API_KEY_KEY = 'sandbox_api_key';
 const KB_SIMILARITY_THRESHOLD_KEY = 'kb_similarity_threshold';
@@ -81,7 +80,6 @@ export class SettingsService {
   readonly hasHfMirrorUrl = computed(() => this.hfMirrorUrl().trim().length > 0);
   readonly openAlexApiKey = signal<string>('');
   readonly hasOpenAlexApiKey = computed(() => this.openAlexApiKey().trim().length > 0);
-  readonly pyodideMirrorUrl = signal<string>('');
   readonly localComputeBridgeUrl = signal<string>('');
   readonly sandboxApiKey = signal<string>('');
   readonly hasSandboxApiKey = computed(() => this.sandboxApiKey().trim().length > 0);
@@ -112,7 +110,6 @@ export class SettingsService {
         tokenValue,
         mirrorUrlValue,
         openAlexKeyValue,
-        pyodideMirrorValue,
         localBridgeValue,
         sandboxApiKeyValue,
         kbThresholdValue,
@@ -126,7 +123,6 @@ export class SettingsService {
         this.readFromStore<string>(HF_TOKEN_KEY),
         this.readFromStore<string>(HF_MIRROR_URL_KEY),
         this.readFromStore<string>(OPENALEX_API_KEY_KEY),
-        this.readFromStore<string>(PYODIDE_MIRROR_URL_KEY),
         this.readFromStore<string>(LOCAL_COMPUTE_BRIDGE_URL_KEY),
         this.readFromStore<string>(SANDBOX_API_KEY_KEY),
         this.readFromStore<number>(KB_SIMILARITY_THRESHOLD_KEY),
@@ -140,7 +136,6 @@ export class SettingsService {
       this.hfToken.set(typeof tokenValue === 'string' ? tokenValue : '');
       this.hfMirrorUrl.set(typeof mirrorUrlValue === 'string' ? mirrorUrlValue : '');
       this.openAlexApiKey.set(typeof openAlexKeyValue === 'string' ? openAlexKeyValue : '');
-      this.pyodideMirrorUrl.set(typeof pyodideMirrorValue === 'string' ? pyodideMirrorValue : '');
       this.localComputeBridgeUrl.set(typeof localBridgeValue === 'string' ? localBridgeValue : '');
       this.sandboxApiKey.set(typeof sandboxApiKeyValue === 'string' ? sandboxApiKeyValue : '');
       this.kbSimilarityThreshold.set(this.normalizeKbThreshold(kbThresholdValue));
@@ -240,24 +235,6 @@ export class SettingsService {
 
   async clearOpenAlexApiKey(): Promise<void> {
     await this.saveOpenAlexApiKey('');
-  }
-
-  async savePyodideMirrorUrl(url: string): Promise<void> {
-    const normalized = normalizeHfMirrorUrl(url);
-    this.isSaving.set(true);
-    this.error.set(null);
-    try {
-      if (this.isBrowser && this.hasIndexedDb()) {
-        if (normalized.length > 0) {
-          await this.writeToStore(PYODIDE_MIRROR_URL_KEY, normalized);
-        } else {
-          await this.deleteFromStore(PYODIDE_MIRROR_URL_KEY);
-        }
-      }
-      this.pyodideMirrorUrl.set(normalized);
-    } finally {
-      this.isSaving.set(false);
-    }
   }
 
   async saveLocalComputeBridgeUrl(url: string): Promise<void> {

@@ -61,58 +61,6 @@ export const routes: Routes = [
           import('./features/gallery/gallery-page.component').then((m) => m.GalleryPageComponent),
       },
       {
-        path: 'classroom',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'classroom/new',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'classroom/:id',
-        redirectTo: 'chat',
-      },
-      {
-        path: 'factory',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'factory/new',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'factory/project/:id',
-        redirectTo: 'chat',
-      },
-      {
-        path: 'factory/agents',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'factory/capabilities',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'lab',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'lab/new',
-        redirectTo: 'chat',
-        pathMatch: 'full',
-      },
-      {
-        path: 'lab/project/:id',
-        redirectTo: 'chat',
-      },
-      {
         path: 'memory',
         title: 'Memory | BuddhiAI',
         loadComponent: () =>

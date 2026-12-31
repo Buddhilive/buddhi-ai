@@ -35,33 +35,6 @@ import {
   stripNullBytes,
 } from './rag-chunker.utils';
 import { MEMORY_SCHEMA_SQL } from '../memory/memory-db.sql';
-import { LAB_SCHEMA_SQL } from '../lab/lab-db.sql';
-import { CLASSROOM_SCHEMA_SQL } from '../classroom/classroom-db.sql';
-import {
-  handleClassroomAppendTrace,
-  handleClassroomCreateSession,
-  handleClassroomDeleteSession,
-  handleClassroomExportAll,
-  handleClassroomGetSession,
-  handleClassroomListSessions,
-  handleClassroomRestoreAll,
-  handleClassroomSampleChunks,
-  handleClassroomSearchChunksForDocs,
-  handleClassroomUpdateSession,
-  handleClassroomUpsertMastery,
-} from '../classroom/classroom-db-handlers';
-import {
-  handleLabDeleteProject,
-  handleLabExportAll,
-  handleLabGetLatestCheckpoint,
-  handleLabGetProject,
-  handleLabListArtifacts,
-  handleLabListProjects,
-  handleLabRestoreAll,
-  handleLabSaveCheckpoint,
-  handleLabUpsertArtifact,
-  handleLabUpsertProject,
-} from '../lab/lab-worker-handlers';
 import {
   handleMemApplyMem0Batch,
   handleMemDeleteArchival,
@@ -102,8 +75,6 @@ async function ensureDb(): Promise<PGlite> {
       });
       await db.exec(KB_SCHEMA_SQL);
       await db.exec(MEMORY_SCHEMA_SQL);
-      await db.exec(LAB_SCHEMA_SQL);
-      await db.exec(CLASSROOM_SCHEMA_SQL);
       return db;
     })();
   }
@@ -721,77 +692,6 @@ addEventListener('message', async (event: MessageEvent<KbWorkerRequest>) => {
           req.payload.active,
         );
         result = true;
-        break;
-      case 'labUpsertProject':
-        result = await handleLabUpsertProject(await ensureDb(), req.payload.project);
-        break;
-      case 'labListProjects':
-        result = await handleLabListProjects(await ensureDb(), req.payload);
-        break;
-      case 'labGetProject':
-        result = await handleLabGetProject(await ensureDb(), req.payload.id);
-        break;
-      case 'labDeleteProject':
-        result = await handleLabDeleteProject(await ensureDb(), req.payload.id);
-        break;
-      case 'labSaveCheckpoint':
-        result = await handleLabSaveCheckpoint(await ensureDb(), req.payload.record);
-        break;
-      case 'labGetLatestCheckpoint':
-        result = await handleLabGetLatestCheckpoint(await ensureDb(), req.payload.projectId);
-        break;
-      case 'labUpsertArtifact':
-        result = await handleLabUpsertArtifact(await ensureDb(), req.payload.artifact);
-        break;
-      case 'labListArtifacts':
-        result = await handleLabListArtifacts(await ensureDb(), req.payload.projectId);
-        break;
-      case 'labExportAll':
-        result = await handleLabExportAll(await ensureDb());
-        break;
-      case 'labRestoreAll':
-        result = await handleLabRestoreAll(
-          await ensureDb(),
-          req.payload.backup,
-          req.payload.mode,
-        );
-        break;
-      case 'classroomSampleChunks':
-        result = await handleClassroomSampleChunks(await ensureDb(), req.payload);
-        break;
-      case 'classroomSearchChunksForDocs':
-        result = await handleClassroomSearchChunksForDocs(await ensureDb(), req.payload);
-        break;
-      case 'classroomCreateSession':
-        result = await handleClassroomCreateSession(await ensureDb(), req.payload);
-        break;
-      case 'classroomListSessions':
-        result = await handleClassroomListSessions(await ensureDb(), req.payload);
-        break;
-      case 'classroomGetSession':
-        result = await handleClassroomGetSession(await ensureDb(), req.payload.id);
-        break;
-      case 'classroomUpdateSession':
-        result = await handleClassroomUpdateSession(await ensureDb(), req.payload);
-        break;
-      case 'classroomDeleteSession':
-        result = await handleClassroomDeleteSession(await ensureDb(), req.payload.id);
-        break;
-      case 'classroomAppendTrace':
-        result = await handleClassroomAppendTrace(await ensureDb(), req.payload.node);
-        break;
-      case 'classroomUpsertMastery':
-        result = await handleClassroomUpsertMastery(await ensureDb(), req.payload.rows);
-        break;
-      case 'classroomExportAll':
-        result = await handleClassroomExportAll(await ensureDb());
-        break;
-      case 'classroomRestoreAll':
-        result = await handleClassroomRestoreAll(
-          await ensureDb(),
-          req.payload.backup,
-          req.payload.mode,
-        );
         break;
     }
 

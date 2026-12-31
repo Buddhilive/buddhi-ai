@@ -631,7 +631,7 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
                   </div>
                 </div>
 
-                @if (labSettingsMessage(); as msg) {
+                @if (sandboxSettingsMessage(); as msg) {
                   <p
                     class="flex items-center gap-1.5 text-sm text-primary"
                     data-testid="sandbox-settings-saved-msg"
@@ -640,7 +640,7 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
                     <span>{{ msg }}</span>
                   </p>
                 }
-                @if (labSettingsError(); as err) {
+                @if (sandboxSettingsError(); as err) {
                   <p
                     role="alert"
                     class="text-sm text-destructive"
@@ -714,12 +714,11 @@ export class SettingsPageComponent {
   protected readonly openAlexTestOk = signal<boolean>(false);
   protected readonly kbThresholdDraft = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   protected readonly kbThresholdMessage = signal<string | null>(null);
-  protected readonly pyodideMirrorDraft = signal<string>('');
   protected readonly localBridgeDraft = signal<string>('');
   protected readonly sandboxApiKeyDraft = signal<string>('');
   protected readonly showSandboxApiKey = signal<boolean>(false);
-  protected readonly labSettingsMessage = signal<string | null>(null);
-  protected readonly labSettingsError = signal<string | null>(null);
+  protected readonly sandboxSettingsMessage = signal<string | null>(null);
+  protected readonly sandboxSettingsError = signal<string | null>(null);
   protected readonly statusAnnouncement = signal<string>('');
 
   constructor() {
@@ -729,7 +728,6 @@ export class SettingsPageComponent {
         this.mirrorDraft.set(this.settings.hfMirrorUrl());
         this.openAlexKeyDraft.set(this.settings.openAlexApiKey());
         this.kbThresholdDraft.set(this.settings.kbSimilarityThreshold());
-        this.pyodideMirrorDraft.set(this.settings.pyodideMirrorUrl());
         this.localBridgeDraft.set(this.settings.localComputeBridgeUrl());
         this.sandboxApiKeyDraft.set(this.settings.sandboxApiKey());
       }
@@ -895,42 +893,26 @@ export class SettingsPageComponent {
     this.statusAnnouncement.set(msg);
   }
 
-  protected async onPyodideMirrorSubmit(event: Event): Promise<void> {
-    event.preventDefault();
-    this.labSettingsError.set(null);
-    this.labSettingsMessage.set(null);
-    try {
-      await this.settings.savePyodideMirrorUrl(this.pyodideMirrorDraft());
-      const msg = this.settings.pyodideMirrorUrl()
-        ? 'Pyodide mirror URL saved to IndexedDB.'
-        : 'Pyodide URL reset to default jsDelivr CDN.';
-      this.labSettingsMessage.set(msg);
-      this.statusAnnouncement.set(msg);
-    } catch (err) {
-      this.labSettingsError.set(err instanceof Error ? err.message : 'Invalid Pyodide URL.');
-    }
-  }
-
   protected onLocalBridgeInput(event: Event): void {
     const target = event.target as HTMLInputElement;
     this.localBridgeDraft.set(target.value);
-    this.labSettingsMessage.set(null);
-    this.labSettingsError.set(null);
+    this.sandboxSettingsMessage.set(null);
+    this.sandboxSettingsError.set(null);
   }
 
   protected async onLocalBridgeSubmit(event: Event): Promise<void> {
     event.preventDefault();
-    this.labSettingsError.set(null);
-    this.labSettingsMessage.set(null);
+    this.sandboxSettingsError.set(null);
+    this.sandboxSettingsMessage.set(null);
     try {
       await this.settings.saveLocalComputeBridgeUrl(this.localBridgeDraft());
       const msg = this.settings.localComputeBridgeUrl()
         ? 'Local Sandbox Bridge URL saved to IndexedDB.'
         : 'Local Sandbox Bridge URL cleared.';
-      this.labSettingsMessage.set(msg);
+      this.sandboxSettingsMessage.set(msg);
       this.statusAnnouncement.set(msg);
     } catch (err) {
-      this.labSettingsError.set(
+      this.sandboxSettingsError.set(
         err instanceof Error ? err.message : 'Invalid Local Sandbox Bridge URL.',
       );
     }
@@ -938,15 +920,15 @@ export class SettingsPageComponent {
 
   protected async clearLocalBridgeUrl(): Promise<void> {
     this.localBridgeDraft.set('');
-    this.labSettingsError.set(null);
-    this.labSettingsMessage.set(null);
+    this.sandboxSettingsError.set(null);
+    this.sandboxSettingsMessage.set(null);
     try {
       await this.settings.saveLocalComputeBridgeUrl('');
       const msg = 'Local Sandbox Bridge URL cleared.';
-      this.labSettingsMessage.set(msg);
+      this.sandboxSettingsMessage.set(msg);
       this.statusAnnouncement.set(msg);
     } catch (err) {
-      this.labSettingsError.set(
+      this.sandboxSettingsError.set(
         err instanceof Error ? err.message : 'Failed to clear Local Sandbox Bridge URL.',
       );
     }
@@ -955,23 +937,23 @@ export class SettingsPageComponent {
   protected onSandboxApiKeyInput(event: Event): void {
     const target = event.target as HTMLInputElement;
     this.sandboxApiKeyDraft.set(target.value);
-    this.labSettingsMessage.set(null);
-    this.labSettingsError.set(null);
+    this.sandboxSettingsMessage.set(null);
+    this.sandboxSettingsError.set(null);
   }
 
   protected async onSandboxApiKeySubmit(event: Event): Promise<void> {
     event.preventDefault();
-    this.labSettingsError.set(null);
-    this.labSettingsMessage.set(null);
+    this.sandboxSettingsError.set(null);
+    this.sandboxSettingsMessage.set(null);
     try {
       await this.settings.saveSandboxApiKey(this.sandboxApiKeyDraft());
       const msg = this.settings.hasSandboxApiKey()
         ? 'Sandbox API key saved to IndexedDB.'
         : 'Sandbox API key cleared from IndexedDB.';
-      this.labSettingsMessage.set(msg);
+      this.sandboxSettingsMessage.set(msg);
       this.statusAnnouncement.set(msg);
     } catch (err) {
-      this.labSettingsError.set(
+      this.sandboxSettingsError.set(
         err instanceof Error ? err.message : 'Failed to save Sandbox API key.',
       );
     }
@@ -979,15 +961,15 @@ export class SettingsPageComponent {
 
   protected async clearSandboxApiKey(): Promise<void> {
     this.sandboxApiKeyDraft.set('');
-    this.labSettingsError.set(null);
-    this.labSettingsMessage.set(null);
+    this.sandboxSettingsError.set(null);
+    this.sandboxSettingsMessage.set(null);
     try {
       await this.settings.clearSandboxApiKey();
       const msg = 'Sandbox API key cleared from IndexedDB.';
-      this.labSettingsMessage.set(msg);
+      this.sandboxSettingsMessage.set(msg);
       this.statusAnnouncement.set(msg);
     } catch (err) {
-      this.labSettingsError.set(
+      this.sandboxSettingsError.set(
         err instanceof Error ? err.message : 'Failed to clear Sandbox API key.',
       );
     }

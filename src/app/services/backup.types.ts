@@ -13,8 +13,6 @@ import type {
 import type { ColorMode } from './theme.service';
 import type { UsageEventRecord } from './usage-analytics.types';
 import type { MemoryBackup, MemGptConfig } from './memory/memory.types';
-import type { LabBackup } from './lab/lab.types';
-import type { ClassroomBackup } from './classroom/classroom.types';
 
 export const BACKUP_SCHEMA_VERSION = 1 as const;
 export const MAX_BACKUP_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -24,8 +22,6 @@ export type BackupCategory =
   | 'chats'
   | 'knowledgeBase'
   | 'memory'
-  | 'lab'
-  | 'classroom'
   | 'settings'
   | 'usage';
 export type RestoreMode = 'merge' | 'replace';
@@ -34,8 +30,6 @@ export const ALL_BACKUP_CATEGORIES: readonly BackupCategory[] = [
   'chats',
   'knowledgeBase',
   'memory',
-  'lab',
-  'classroom',
   'settings',
   'usage',
 ];
@@ -89,8 +83,6 @@ export interface BuddhiBackupV1 {
   readonly chats?: readonly ChatBackupRecord[];
   readonly knowledgeBase?: KnowledgeBaseBackup;
   readonly memory?: MemoryBackup;
-  readonly lab?: LabBackup;
-  readonly classroom?: ClassroomBackup;
   readonly settings?: SettingsBackup;
   readonly usage?: readonly UsageEventRecord[];
 }
@@ -102,8 +94,6 @@ export interface BackupCategoryCounts {
   readonly memoryCoreBlocks?: number;
   readonly memoryArchivalEntries?: number;
   readonly memoryRecallMessages?: number;
-  readonly labProjects?: number;
-  readonly classroomSessions?: number;
   readonly hasSettings: boolean;
   readonly usageEvents: number;
 }
