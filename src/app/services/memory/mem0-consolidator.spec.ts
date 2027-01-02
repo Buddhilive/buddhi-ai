@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { ensureFactoryWasm } from '../software-factory/factory-wasm-bridge';
+import { ensureMemoryWasm } from './memory-wasm-bridge';
 import { BuiltInAiEngineService } from '../ai-engines/built-in-ai-engine.service';
 import { LiteRtLmEngineService } from '../ai-engines/litert-lm-engine.service';
 import { SettingsService } from '../settings.service';
@@ -19,8 +19,8 @@ beforeAll(async () => {
   const proc = (globalThis as unknown as { process: NodeProcessLike }).process;
   const fs = proc.getBuiltinModule('node:fs');
   const path = proc.getBuiltinModule('node:path');
-  const wasmPath = path.resolve(proc.cwd(), 'public/assets/wasm/factory_core/factory_core_bg.wasm');
-  await ensureFactoryWasm({ wasmBytes: new Uint8Array(fs.readFileSync(wasmPath)) });
+  const wasmPath = path.resolve(proc.cwd(), 'public/assets/wasm/memory_core/memory_core_bg.wasm');
+  await ensureMemoryWasm({ wasmBytes: new Uint8Array(fs.readFileSync(wasmPath)) });
 });
 
 describe('Mem0ConsolidatorService', () => {

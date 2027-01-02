@@ -1,4 +1,4 @@
-import { getLoadedFactoryWasm } from '../software-factory/factory-wasm-bridge';
+import { getLoadedMemoryWasm } from './memory-wasm-bridge';
 import type {
   ArchivalMemoryEntry,
   Mem0FactOperation,
@@ -33,10 +33,10 @@ export interface Mem0ReconcileOutput {
 }
 
 function requireWasm() {
-  const wasm = getLoadedFactoryWasm();
+  const wasm = getLoadedMemoryWasm();
   if (!wasm) {
     throw new Error(
-      'Rust WASM memory kernel (factory-core) is not initialized. Call ensureFactoryWasm() first.',
+      'Rust WASM memory kernel (memory-core) is not initialized. Call ensureMemoryWasm() first.',
     );
   }
   return wasm;

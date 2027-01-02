@@ -5,7 +5,7 @@
 /tmp
 /out-tsc
 /bazel-out
-/wasm/factory-core/target
+/wasm/memory-core/target
 
 # Node
 /node_modules

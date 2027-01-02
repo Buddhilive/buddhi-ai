@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ensureFactoryWasm } from '../software-factory/factory-wasm-bridge';
+import { ensureMemoryWasm } from './memory-wasm-bridge';
 import {
   parseMem0Pass1Output,
   parseMem0Pass2Output,
@@ -16,8 +16,8 @@ beforeAll(async () => {
   const proc = (globalThis as unknown as { process: NodeProcessLike }).process;
   const fs = proc.getBuiltinModule('node:fs');
   const path = proc.getBuiltinModule('node:path');
-  const wasmPath = path.resolve(proc.cwd(), 'public/assets/wasm/factory_core/factory_core_bg.wasm');
-  await ensureFactoryWasm({ wasmBytes: new Uint8Array(fs.readFileSync(wasmPath)) });
+  const wasmPath = path.resolve(proc.cwd(), 'public/assets/wasm/memory_core/memory_core_bg.wasm');
+  await ensureMemoryWasm({ wasmBytes: new Uint8Array(fs.readFileSync(wasmPath)) });
 });
 
 describe('mem0-prompts', () => {

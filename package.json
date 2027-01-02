@@ -6,7 +6,7 @@
     "dev": "ng serve --port 3000",
     "start": "ng serve",
     "sync:version": "node scripts/sync-version.mjs",
-    "build:wasm": "wasm-pack build wasm/factory-core --target web --release --out-dir ../../public/assets/wasm/factory_core --out-name factory_core",
+    "build:wasm": "wasm-pack build wasm/memory-core --target web --release --out-dir ../../public/assets/wasm/memory_core --out-name memory_core",
     "build:webcontainer": "wasm-pack build wasm/webcontainer --target web --release --out-dir ../../public/assets/wasm/webcontainer --out-name webcontainer",
     "build:wasm:all": "pnpm run build:wasm && pnpm run build:webcontainer",
     "prebuild": "pnpm run sync:version",

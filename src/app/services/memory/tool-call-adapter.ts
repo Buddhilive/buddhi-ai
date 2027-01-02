@@ -1,5 +1,5 @@
 import type { EngineToolDefinition } from '../ai-engines/ai-engine.types';
-import { getLoadedFactoryWasm } from '../software-factory/factory-wasm-bridge';
+import { getLoadedMemoryWasm } from './memory-wasm-bridge';
 import type {
   MemGptExecutionMode,
   MemGptToolCall,
@@ -7,10 +7,10 @@ import type {
 } from './memory.types';
 
 function requireWasm() {
-  const wasm = getLoadedFactoryWasm();
+  const wasm = getLoadedMemoryWasm();
   if (!wasm) {
     throw new Error(
-      'Rust WASM memory kernel (factory-core) is not initialized. Call ensureFactoryWasm() first.',
+      'Rust WASM memory kernel (memory-core) is not initialized. Call ensureMemoryWasm() first.',
     );
   }
   return wasm;

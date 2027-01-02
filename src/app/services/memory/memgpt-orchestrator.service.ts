@@ -3,7 +3,7 @@ import { nanoid } from 'nanoid';
 import type { ChatMessage, ChatTraceEvent, ChatTraceSpan } from '../../features/chat/chat.models';
 import type { EngineTool } from '../ai-engines/ai-engine.types';
 import { SettingsService } from '../settings.service';
-import { ensureFactoryWasm } from '../software-factory/factory-wasm-bridge';
+import { ensureMemoryWasm } from './memory-wasm-bridge';
 import { computeContextBudget, formatCoreMemoryBlockXml, truncateToTokenBudget } from './context-budget';
 import { MemoryService } from './memory.service';
 import type {
@@ -79,7 +79,7 @@ export class MemGptOrchestratorService {
     });
 
     try {
-      await ensureFactoryWasm();
+      await ensureMemoryWasm();
       const memoryMode = config.mode ?? (config.enabled ? 'memgpt' : 'off');
       const useCoreAndRecall = memoryMode === 'memgpt' || memoryMode === 'hybrid';
       const useMem0g = memoryMode === 'mem0' || memoryMode === 'hybrid';

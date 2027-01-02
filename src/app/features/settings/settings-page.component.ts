@@ -25,7 +25,6 @@ import { LkInput } from '../../components/ui/input';
 import { LkLabel } from '../../components/ui/label';
 import {
   DEFAULT_KB_SIMILARITY_THRESHOLD,
-  DEFAULT_SANDBOX_BRIDGE_URL,
   SettingsService,
 } from '../../services/settings.service';
 import { OpenAlexSearchService } from '../../services/search/openalex-search.service';
@@ -509,177 +508,6 @@ import { ChatHeaderComponent } from '../chat/components/chat-header/chat-header.
           </div>
         </section>
 
-        <section aria-labelledby="sandbox-bridge-heading">
-          <div lkCard data-testid="sandbox-bridge-card">
-            <div lkCardHeader>
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <lk-icon [icon]="ServerIcon" class="size-4 text-primary" />
-                  <h2 id="sandbox-bridge-heading" lkCardTitle class="text-base">
-                    Local Sandbox Bridge (buddhi-ai-sandbox)
-                  </h2>
-                </div>
-                <span
-                  lkBadge
-                  [variant]="settings.localComputeBridgeUrl() ? 'default' : 'secondary'"
-                  data-testid="sandbox-bridge-status-badge"
-                >
-                  {{ settings.localComputeBridgeUrl() ? 'Configured' : 'Offline Fallback' }}
-                </span>
-              </div>
-              <p lkCardDescription>
-                Optional local daemon URL and API key for Software Factory container builds and
-                test verification (OpenSandbox, Crawl4AI, SearXNG). Credentials are saved in
-                IndexedDB and excluded from backups.
-              </p>
-            </div>
-
-            <div lkCardContent class="space-y-4">
-              <form
-                class="space-y-3"
-                data-testid="sandbox-bridge-url-form"
-                (submit)="onLocalBridgeSubmit($event)"
-              >
-                <div class="space-y-1.5">
-                  <label lkLabel for="sandbox-bridge-url-input">Sandbox Bridge URL</label>
-                  <input
-                    id="sandbox-bridge-url-input"
-                    lkInput
-                    data-testid="sandbox-bridge-url-input"
-                    type="url"
-                    [value]="localBridgeDraft()"
-                    [placeholder]="defaultSandboxBridgeUrl"
-                    autocomplete="off"
-                    spellcheck="false"
-                    (input)="onLocalBridgeInput($event)"
-                  />
-                  <p class="text-xs text-muted-foreground">
-                    Loopback only (<code>http://localhost</code> or <code>http://127.0.0.1</code>).
-                    Leave blank to run Software Factory in offline browser mode.
-                  </p>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-2">
-                  <button
-                    lkButton
-                    type="submit"
-                    size="sm"
-                    data-testid="save-sandbox-bridge-url-btn"
-                    [disabled]="settings.isSaving()"
-                  >
-                    {{ settings.isSaving() ? 'Saving…' : 'Save Bridge URL' }}
-                  </button>
-                  @if (settings.localComputeBridgeUrl()) {
-                    <button
-                      lkButton
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="clear-sandbox-bridge-url-btn"
-                      [disabled]="settings.isSaving()"
-                      (click)="clearLocalBridgeUrl()"
-                    >
-                      <lk-icon [icon]="TrashIcon" class="size-4" />
-                      <span>Clear URL</span>
-                    </button>
-                  }
-                </div>
-              </form>
-
-              <form
-                class="space-y-3 border-t border-border/60 pt-4"
-                data-testid="sandbox-api-key-form"
-                (submit)="onSandboxApiKeySubmit($event)"
-              >
-                <div class="space-y-1.5">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <label lkLabel for="sandbox-api-key-input">Sandbox API Key (Optional)</label>
-                    <span
-                      lkBadge
-                      [variant]="settings.hasSandboxApiKey() ? 'default' : 'secondary'"
-                      data-testid="sandbox-api-key-status-badge"
-                    >
-                      {{ settings.hasSandboxApiKey() ? 'Configured' : 'Not set' }}
-                    </span>
-                  </div>
-                  <div class="flex items-center gap-2">
-                    <input
-                      id="sandbox-api-key-input"
-                      lkInput
-                      data-testid="sandbox-api-key-input"
-                      [type]="showSandboxApiKey() ? 'text' : 'password'"
-                      [value]="sandboxApiKeyDraft()"
-                      placeholder="Optional Bearer API key"
-                      autocomplete="off"
-                      spellcheck="false"
-                      (input)="onSandboxApiKeyInput($event)"
-                    />
-                    <button
-                      lkButton
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      class="shrink-0"
-                      [attr.aria-label]="
-                        showSandboxApiKey() ? 'Hide Sandbox API key' : 'Show Sandbox API key'
-                      "
-                      (click)="showSandboxApiKey.set(!showSandboxApiKey())"
-                    >
-                      <lk-icon [icon]="showSandboxApiKey() ? EyeOffIcon : EyeIcon" class="size-4" />
-                      <span>{{ showSandboxApiKey() ? 'Hide' : 'Show' }}</span>
-                    </button>
-                  </div>
-                </div>
-
-                @if (sandboxSettingsMessage(); as msg) {
-                  <p
-                    class="flex items-center gap-1.5 text-sm text-primary"
-                    data-testid="sandbox-settings-saved-msg"
-                  >
-                    <lk-icon [icon]="CheckIcon" class="size-4" />
-                    <span>{{ msg }}</span>
-                  </p>
-                }
-                @if (sandboxSettingsError(); as err) {
-                  <p
-                    role="alert"
-                    class="text-sm text-destructive"
-                    data-testid="sandbox-settings-error-msg"
-                  >
-                    {{ err }}
-                  </p>
-                }
-
-                <div lkCardFooter class="flex flex-wrap items-center gap-2 px-0 pt-2">
-                  <button
-                    lkButton
-                    type="submit"
-                    size="sm"
-                    data-testid="save-sandbox-api-key-btn"
-                    [disabled]="settings.isSaving()"
-                  >
-                    {{ settings.isSaving() ? 'Saving…' : 'Save API Key' }}
-                  </button>
-                  @if (settings.hasSandboxApiKey()) {
-                    <button
-                      lkButton
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="clear-sandbox-api-key-btn"
-                      [disabled]="settings.isSaving()"
-                      (click)="clearSandboxApiKey()"
-                    >
-                      <lk-icon [icon]="TrashIcon" class="size-4" />
-                      <span>Clear Key</span>
-                    </button>
-                  }
-                </div>
-              </form>
-            </div>
-          </div>
-        </section>
-
       </div>
     </div>
   `,
@@ -696,7 +524,6 @@ export class SettingsPageComponent {
   protected readonly CheckIcon = LucideCheck;
   protected readonly TrashIcon = LucideTrash2;
   protected readonly defaultKbThreshold = DEFAULT_KB_SIMILARITY_THRESHOLD;
-  protected readonly defaultSandboxBridgeUrl = DEFAULT_SANDBOX_BRIDGE_URL;
 
   protected readonly tokenDraft = signal<string>('');
   protected readonly showToken = signal<boolean>(false);
@@ -714,11 +541,6 @@ export class SettingsPageComponent {
   protected readonly openAlexTestOk = signal<boolean>(false);
   protected readonly kbThresholdDraft = signal<number>(DEFAULT_KB_SIMILARITY_THRESHOLD);
   protected readonly kbThresholdMessage = signal<string | null>(null);
-  protected readonly localBridgeDraft = signal<string>('');
-  protected readonly sandboxApiKeyDraft = signal<string>('');
-  protected readonly showSandboxApiKey = signal<boolean>(false);
-  protected readonly sandboxSettingsMessage = signal<string | null>(null);
-  protected readonly sandboxSettingsError = signal<string | null>(null);
   protected readonly statusAnnouncement = signal<string>('');
 
   constructor() {
@@ -728,8 +550,6 @@ export class SettingsPageComponent {
         this.mirrorDraft.set(this.settings.hfMirrorUrl());
         this.openAlexKeyDraft.set(this.settings.openAlexApiKey());
         this.kbThresholdDraft.set(this.settings.kbSimilarityThreshold());
-        this.localBridgeDraft.set(this.settings.localComputeBridgeUrl());
-        this.sandboxApiKeyDraft.set(this.settings.sandboxApiKey());
       }
     });
   }
@@ -891,87 +711,5 @@ export class SettingsPageComponent {
     const msg = `Knowledge Base similarity threshold reset to ${DEFAULT_KB_SIMILARITY_THRESHOLD.toFixed(2)}.`;
     this.kbThresholdMessage.set(msg);
     this.statusAnnouncement.set(msg);
-  }
-
-  protected onLocalBridgeInput(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.localBridgeDraft.set(target.value);
-    this.sandboxSettingsMessage.set(null);
-    this.sandboxSettingsError.set(null);
-  }
-
-  protected async onLocalBridgeSubmit(event: Event): Promise<void> {
-    event.preventDefault();
-    this.sandboxSettingsError.set(null);
-    this.sandboxSettingsMessage.set(null);
-    try {
-      await this.settings.saveLocalComputeBridgeUrl(this.localBridgeDraft());
-      const msg = this.settings.localComputeBridgeUrl()
-        ? 'Local Sandbox Bridge URL saved to IndexedDB.'
-        : 'Local Sandbox Bridge URL cleared.';
-      this.sandboxSettingsMessage.set(msg);
-      this.statusAnnouncement.set(msg);
-    } catch (err) {
-      this.sandboxSettingsError.set(
-        err instanceof Error ? err.message : 'Invalid Local Sandbox Bridge URL.',
-      );
-    }
-  }
-
-  protected async clearLocalBridgeUrl(): Promise<void> {
-    this.localBridgeDraft.set('');
-    this.sandboxSettingsError.set(null);
-    this.sandboxSettingsMessage.set(null);
-    try {
-      await this.settings.saveLocalComputeBridgeUrl('');
-      const msg = 'Local Sandbox Bridge URL cleared.';
-      this.sandboxSettingsMessage.set(msg);
-      this.statusAnnouncement.set(msg);
-    } catch (err) {
-      this.sandboxSettingsError.set(
-        err instanceof Error ? err.message : 'Failed to clear Local Sandbox Bridge URL.',
-      );
-    }
-  }
-
-  protected onSandboxApiKeyInput(event: Event): void {
-    const target = event.target as HTMLInputElement;
-    this.sandboxApiKeyDraft.set(target.value);
-    this.sandboxSettingsMessage.set(null);
-    this.sandboxSettingsError.set(null);
-  }
-
-  protected async onSandboxApiKeySubmit(event: Event): Promise<void> {
-    event.preventDefault();
-    this.sandboxSettingsError.set(null);
-    this.sandboxSettingsMessage.set(null);
-    try {
-      await this.settings.saveSandboxApiKey(this.sandboxApiKeyDraft());
-      const msg = this.settings.hasSandboxApiKey()
-        ? 'Sandbox API key saved to IndexedDB.'
-        : 'Sandbox API key cleared from IndexedDB.';
-      this.sandboxSettingsMessage.set(msg);
-      this.statusAnnouncement.set(msg);
-    } catch (err) {
-      this.sandboxSettingsError.set(
-        err instanceof Error ? err.message : 'Failed to save Sandbox API key.',
-      );
-    }
-  }
-
-  protected async clearSandboxApiKey(): Promise<void> {
-    this.sandboxApiKeyDraft.set('');
-    this.sandboxSettingsError.set(null);
-    this.sandboxSettingsMessage.set(null);
-    try {
-      await this.settings.clearSandboxApiKey();
-      const msg = 'Sandbox API key cleared from IndexedDB.';
-      this.sandboxSettingsMessage.set(msg);
-      this.statusAnnouncement.set(msg);
-    } catch (err) {
-      this.sandboxSettingsError.set(
-        err instanceof Error ? err.message : 'Failed to clear Sandbox API key.',
-      );
-    }
   }
 }

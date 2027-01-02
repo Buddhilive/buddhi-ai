@@ -1,4 +1,4 @@
-import { getLoadedFactoryWasm } from '../software-factory/factory-wasm-bridge';
+import { getLoadedMemoryWasm } from './memory-wasm-bridge';
 import type { ContextBudgetBreakdown, CoreMemoryBlock, MemGptConfig } from './memory.types';
 
 export const SYSTEM_AND_CORE_RATIO = 0.2;
@@ -7,10 +7,10 @@ export const RETRIEVED_RATIO = 0.15;
 export const FIFO_RATIO = 0.5;
 
 function requireWasm() {
-  const wasm = getLoadedFactoryWasm();
+  const wasm = getLoadedMemoryWasm();
   if (!wasm) {
     throw new Error(
-      'Rust WASM memory kernel (factory-core) is not initialized. Call ensureFactoryWasm() first.',
+      'Rust WASM memory kernel (memory-core) is not initialized. Call ensureMemoryWasm() first.',
     );
   }
   return wasm;

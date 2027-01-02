@@ -1,0 +1,16 @@
+{
+  "name": "memory-core",
+  "type": "module",
+  "description": "Embedded Rust WASM deterministic CPU kernel for Buddhi AI memory and tokenization",
+  "version": "0.1.0",
+  "files": [
+    "memory_core_bg.wasm",
+    "memory_core.js",
+    "memory_core.d.ts"
+  ],
+  "main": "memory_core.js",
+  "types": "memory_core.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
